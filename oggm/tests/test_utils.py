@@ -870,12 +870,11 @@ class TestFuncs(object):
         t2 = timeit.timeit('utils.clip_min(a, 15)', number=n, setup=s2)
         assert t2 < t1
 
-    def test_cook_rgidf(self):
+    def test_cook_rgidf(self, tmp_path):
         from oggm import workflow
         cfg.initialize()
         cfg.PARAMS['use_intersects'] = False
-        working_dir = utils.get_temp_dir(dirname='test_cook_rgidf')
-        cfg.PATHS['working_dir'] = utils.mkdir(working_dir, reset=True)
+        cfg.PATHS['working_dir'] = str(tmp_path)
         path = utils.get_demo_file('cgi2.shp')
         cgidf = gpd.read_file(path)
         rgidf = utils.cook_rgidf(cgidf, o1_region='13',
