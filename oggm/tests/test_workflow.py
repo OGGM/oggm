@@ -801,8 +801,7 @@ def with_class_wd(request, tmp_path_factory, hef_gdir):
 @pytest.mark.usefixtures('with_class_wd')
 class TestClassWorkingDir:
 
-    # ``get_test_dir()`` outlives the session, so files left there leak
-    # into later tests and sessions.
+    # Test for file leaks across sessions
     def test_is_temporary(self, tmp_path_factory):
         wd = cfg.PATHS['working_dir']
         assert wd.startswith(str(tmp_path_factory.getbasetemp()))

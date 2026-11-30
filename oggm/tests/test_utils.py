@@ -26,6 +26,7 @@ from oggm import cfg
 from oggm.cfg import SEC_IN_YEAR
 from oggm.utils._workflow import compile_to_netcdf
 from oggm.tests import TEMP_BIAS_FILE_W5E5_RGI6, GEODETIC_MB_REGIONAL_AVG
+from oggm.tests import funcs
 from oggm.tests.funcs import (TempEnvironmentVariable,
                               characs_apply_func, init_columbia,
                               init_columbia_eb)
@@ -5394,11 +5395,64 @@ class TestELAComputation:
         assert_allclose(ela1, ela2, rtol=1e-3)
 
 
-class TestHefBase:
+@pytest.fixture
+def isolated_config(tmp_path, monkeypatch):
+    """Points ``cfg.oggm_static_paths`` at a config file in ``tmp_path``.
 
-    def test_built_fresh_per_session(self, hef_gdir_base, tmp_path_factory):
-        # get_test_dir() outlives the session, so a base built there can carry
-        # files from earlier tests or builds from older library code
+    ``oggm_static_paths`` writes to the user's home and fills the global
+    ``cfg.PATHS``, so redirect the first and restore the second.
+    """
+    paths = dict(cfg.PATHS)
+    params = {k: cfg.PARAMS[k] for k in ("has_internet", "dl_cache_readonly")}
+    monkeypatch.setattr(cfg, "CONFIG_FILE", str(tmp_path / ".oggm_config"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    for var in (
+        "OGGM_DOWNLOAD_CACHE",
+        "OGGM_DOWNLOAD_CACHE_RO",
+        "OGGM_EXTRACT_DIR",
+        "OGGM_RGI_DIR",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    yield tmp_path
+    cfg.PATHS.clear()
+    cfg.PATHS.update(paths)
+    cfg.PARAMS.do_log = False
+    cfg.PARAMS.update(params)
+    cfg.PARAMS.do_log = True
+
+
+def _write_config(tmp_path, **extra):
+    lines = [f"{k} = {tmp_path / k}" for k in ("dl_cache_dir", "tmp_dir", "rgi_dir")]
+    lines += ["dl_cache_readonly = False", "has_internet = True"]
+    lines += [f"{k} = {v}" for k, v in extra.items()]
+    (tmp_path / ".oggm_config").write_text("\n".join(lines) + "\n")
+
+
+class TestStaticPaths:
+    def test_config_without_test_dir_loads(self, isolated_config):
+        _write_config(isolated_config)
+        cfg.oggm_static_paths()
+        assert cfg.PATHS["tmp_dir"] == str(isolated_config / "tmp_dir")
+
+    def test_config_with_test_dir_loads(self, isolated_config):
+        # Configs written before test_dir was dropped still have this key
+        _write_config(isolated_config, test_dir=isolated_config / "tests")
+        cfg.oggm_static_paths()
+        assert cfg.PATHS["tmp_dir"] == str(isolated_config / "tmp_dir")
+
+    def test_new_config_omits_test_dir(self, isolated_config):
+        from configobj import ConfigObj
+
+        cfg.oggm_static_paths()
+        written = ConfigObj(str(isolated_config / ".oggm_config"))
+        assert "tmp_dir" in written
+        assert "test_dir" not in written
+
+
+class TestHefBase:
+    def test_non_persistent_hef_gdir_base(self, hef_gdir_base, tmp_path_factory):
+        # check that base dirs are not persistent across sessions
         basetemp = str(tmp_path_factory.getbasetemp())
         assert hef_gdir_base.dir.startswith(basetemp)
 
@@ -5417,15 +5471,33 @@ class TestColumbiaHelpers:
         ],
     )
     def test_builds_in_base_dir(self, init, tmp_path):
-        # Builds in get_test_dir() are reused by later tests and sessions
+        # Builds in a persistent dir are reused by later tests and sessions
         gdir = init(base_dir=str(tmp_path))
         assert gdir.dir.startswith(str(tmp_path))
+
+
+class TestBuildHelpersRequireBaseDir:
+
+    @pytest.mark.parametrize(
+        "init",
+        [
+            pytest.param(funcs.init_hef, id="init_hef"),
+            pytest.param(funcs.init_columbia, id="init_columbia"),
+            pytest.param(
+                lambda: funcs.init_columbia_eb("eb"), id="init_columbia_eb"
+            ),
+        ],
+    )
+    def test_missing_base_dir_raises(self, init):
+        # A default would send builds to a dir that outlives the session
+        with pytest.raises(TypeError, match="base_dir"):
+            init()
 
 
 class TestCaseDirs:
     """Tests that the case directories are temporary."""
 
-    # ``get_test_dir()`` returns persistent directories.
+    # Files left in a persistent dir leak into later tests and sessions.
     def test_case_dir_is_temporary(self, case_dir, tmp_path_factory):
         assert case_dir.startswith(str(tmp_path_factory.getbasetemp()))
 
