@@ -958,24 +958,6 @@ class FlowlineModel(object):
             # memory (e.g. like the SfcTypeTIModel)
             return self._mb_model
 
-    def _get_mb_of_past_step(self, heights, year, fl_id):
-        """The mass balance of a step the model has already run through.
-
-        MB models with a memory of the past (e.g. SfcTypeTIModel) can not go
-        back in time, but they store the values they have computed: with
-        ``use_previous_mbs`` these are returned (and the heights are ignored,
-        i.e. we get the mass balance which was applied during the run).
-        """
-        fl_mb_model = self._get_fl_mb_model(fl_id)
-        if not hasattr(fl_mb_model, 'use_previous_mbs'):
-            return self.get_mb(heights, year, fl_id=fl_id)
-        use_previous_mbs = fl_mb_model.use_previous_mbs
-        fl_mb_model.use_previous_mbs = True
-        try:
-            return self.get_mb(heights, year, fl_id=fl_id)
-        finally:
-            fl_mb_model.use_previous_mbs = use_previous_mbs
-
     def _get_along_fl_thickness_firn_m(self, fl_id):
         fl_mb_model = self._get_fl_mb_model(fl_id)
         if hasattr(fl_mb_model, 'columns_thickness_m'):
@@ -1817,9 +1799,11 @@ class FlowlineModel(object):
                         if 'climatic_mb' in ovars_fl and (yr > self.y0) and (i != 0):
                             # yr - 1 to use the mb which lead to the current
                             # state, also using previous surface height
-                            val = self._get_mb_of_past_step(
+                            val = self._get_mb_of_period(
                                 surface_h_previous[fl_id],
-                                monthly_time[i-1], fl_id=fl_id)
+                                monthly_time[i-1], fl_id=fl_id,
+                                monthly_period=store_monthly_step,
+                                past_period=True)
                             # only save climatic mb where dhdt is non zero,
                             # isclose for avoiding numeric represention artefacts
                             dhdt_zero = np.isclose(ds['dhdt'].data[i, :],
