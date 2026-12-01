@@ -413,6 +413,16 @@ Bug fixes
   ``glen_a_factor`` and ``fs``. ``calibrate_inversion_from_volume`` now
   also includes the firn volume when it decides to use sliding.
   By `Fabien Maussion <https://github.com/fmaussion>`_
+- ``find_inversion_calving_from_any_mb`` stored the surface slope at the
+  calving front as ``calving_front_slope`` in the glacier settings, which
+  overwrote the parameter of the same name (the slope of the ocean floor
+  beyond the front, default 0.05). ``init_present_time_glacier`` then used
+  the surface slope to extend the bed of tidewater glaciers. The diagnostic
+  is now called ``calving_front_surface_slope`` (in the settings, the
+  diagnostics and the output of the task), and the parameter
+  ``calving_front_bed_slope`` (see breaking changes below)
+  (:issue:`2041`, :pull:`2053`).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - :py:func:`utils.get_rgi_glacier_entities` now returns the glacier outlines
   in the same order as the input list of RGI ids. They were previously
   sorted by RGI region and by their order in the RGI files (:issue:`1005`).
@@ -704,6 +714,12 @@ Breaking changes
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - OGGM now requires Python 3.12 or newer (:pull:`1951`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
+- The ``calving_front_slope`` parameter (the slope of the ocean floor beyond
+  the calving front) is renamed to ``calving_front_bed_slope``, to
+  distinguish it from the new ``calving_front_surface_slope`` diagnostic.
+  Setting the old name (in a parameter file or in ``cfg.PARAMS``) raises an
+  ``InvalidParamsError`` (:pull:`2053`).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - OGGM no longer uses or requires the ``test_dir`` entry in ``~/.oggm_config``.
   Test helpers marked ``init_*`` in ``oggm.tests.funcs`` now require the keyword argument ``base_dir``, and ``get_test_dir`` has been removed (:pull:`2022`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_

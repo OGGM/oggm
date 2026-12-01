@@ -3873,7 +3873,7 @@ def init_present_time_glacier(gdir, settings_filesuffix='',
         if gdir.is_tidewater and inv['is_last']:
             # Continue the bed a little
             n_points = gdir.settings['calving_line_extension']
-            cf_slope = gdir.settings['calving_front_slope']
+            cf_slope = gdir.settings['calving_front_bed_slope']
             deepening = n_points * cl.dx * map_dx * cf_slope
 
             line = calving_glacier_downstream_line(line, n_points=n_points)
