@@ -402,7 +402,9 @@ Bug fixes
   beyond the front, default 0.05). ``init_present_time_glacier`` then used
   the surface slope to extend the bed of tidewater glaciers. The diagnostic
   is now called ``calving_front_surface_slope`` (in the settings, the
-  diagnostics and the output of the task) (:issue:`2041`).
+  diagnostics and the output of the task), and the parameter
+  ``calving_front_bed_slope`` (see breaking changes below)
+  (:issue:`2041`, :pull:`2053`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - :py:func:`utils.get_rgi_glacier_entities` now returns the glacier outlines
   in the same order as the input list of RGI ids. They were previously
@@ -691,6 +693,12 @@ Breaking changes
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - OGGM now requires Python 3.12 or newer (:pull:`1951`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
+- The ``calving_front_slope`` parameter (the slope of the ocean floor beyond
+  the calving front) is renamed to ``calving_front_bed_slope``, to
+  distinguish it from the new ``calving_front_surface_slope`` diagnostic.
+  Setting the old name (in a parameter file or in ``cfg.PARAMS``) raises an
+  ``InvalidParamsError`` (:pull:`2053`).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 
 
 v1.6.3 (April 13, 2026)

@@ -3235,9 +3235,9 @@ class TestCoxeCalving:
 
         # The surface slope diagnostic of the inversion must not overwrite
         # the ocean floor slope parameter (GH2041)
-        cf_slope = cfg.PARAMS['calving_front_slope']
-        assert 'calving_front_slope' not in out
-        assert gdir.settings['calving_front_slope'] == cf_slope
+        cf_slope = cfg.PARAMS['calving_front_bed_slope']
+        assert 'calving_front_bed_slope' not in out
+        assert gdir.settings['calving_front_bed_slope'] == cf_slope
         surf_slope = gdir.settings['calving_front_surface_slope']
         assert surf_slope == out['calving_front_surface_slope']
         assert surf_slope != cf_slope

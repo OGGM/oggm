@@ -111,7 +111,15 @@ class ParamsLoggingDict(ResettingOrderedDict):
 
     do_log = False
 
+    # Parameters which were renamed: {old_name: new_name}
+    renamed_params = {'calving_front_slope': 'calving_front_bed_slope'}
+
     def __setitem__(self, key, value):
+        if key in self.renamed_params:
+            raise InvalidParamsError(
+                "The parameter `{}` was renamed to `{}`: please update your "
+                "parameter file or script.".format(key,
+                                                   self.renamed_params[key]))
         # Overrides the original dic to log the change
         if self.do_log:
             self._log_param_change(key, value)
