@@ -377,6 +377,13 @@ Enhancements
 - Documentation changes in ``docs/`` no longer trigger the entire test
   suite if the previous commit passed its tests (:pull:`2028`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_.
+- Faster creation of the temperature-index mass-balance models
+  (``MonthlyTIModel``, ``DailyTIModel`` and everything built on them): the
+  time axis of the climate file is now decoded with numpy instead of one
+  ``cftime`` object per time step, with the new
+  :py:func:`utils.decode_time_axis`. Creating a ``DailyTIModel`` is about
+  nine times faster, with identical results.
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 
 Bug fixes
 ~~~~~~~~~

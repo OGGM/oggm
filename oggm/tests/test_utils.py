@@ -1,3 +1,4 @@
+import datetime
 import glob
 import json
 import logging
@@ -352,6 +353,97 @@ class TestFuncs(object):
             assert isinstance(y, np.int64) and isinstance(m, np.int64)
             assert (y, m) == (2000, 7)
         assert utils.floatyear_to_date(2000) == (2000, 1)
+
+    # 1899-12-22 to 1900-03-11 (1900 is not a leap year) and 1999-12-22 to
+    # 2000-03-10 (2000 is one), in days since 1801-01-01
+    _days_1801 = np.append(np.arange(36149, 36229), np.arange(72673, 72753))
+
+    @pytest.mark.parametrize('units, calendar, values, use_cftime', [
+        # the files written by OGGM
+        ('days since 1801-01-01 00:00:00', 'standard', _days_1801, False),
+        ('days since 1801-01-01 00:00:00', 'gregorian', _days_1801, False),
+        ('days since 1801-01-01 00:00:00', 'proleptic_gregorian', _days_1801,
+         False),
+        # no calendar attribute: standard
+        ('days since 1801-01-01 00:00:00', None, _days_1801, False),
+        # other ways to write midnight
+        ('days since 1801-01-01', 'standard', _days_1801, False),
+        ('days since 1801-1-1 00:00', 'standard', _days_1801, False),
+        ('days since 1801-01-01T00:00:00.0', 'standard', _days_1801, False),
+        # whole days as floats, and negative days
+        ('days since 1801-01-01 00:00:00', 'standard',
+         _days_1801.astype(np.float64), False),
+        ('days since 2000-03-01 00:00:00', 'standard', np.arange(-70, 400),
+         False),
+        # the first day of the Gregorian calendar
+        ('days since 1582-10-15 00:00:00', 'standard', np.arange(0, 100),
+         False),
+        # other calendars
+        ('days since 1801-01-01 00:00:00', 'noleap', _days_1801, True),
+        ('days since 1801-01-01 00:00:00', '360_day', _days_1801, True),
+        ('days since 1801-01-01 00:00:00', 'julian', _days_1801, True),
+        # parts of days
+        ('days since 1801-01-01 00:00:00', 'standard', _days_1801 + 0.75,
+         True),
+        # reference which is not at midnight, or with a time zone
+        ('days since 1801-01-01 12:00:00', 'standard', _days_1801, True),
+        ('days since 1801-01-01 00:00:00 -06:00', 'standard', _days_1801,
+         True),
+        # other units
+        ('hours since 1801-01-01 00:00:00', 'standard', _days_1801 * 24,
+         True),
+        # dates before the Gregorian reform
+        ('days since 1500-01-01 00:00:00', 'standard', np.arange(0, 400),
+         True),
+        ('days since 1582-10-15 00:00:00', 'standard', np.arange(-10, 10),
+         True),
+        # reference before the reform, dates after: the calendars count the
+        # days in between differently
+        ('days since 0001-01-01 00:00:00', 'standard',
+         np.arange(730000, 730400), True),
+        ('days since 0001-01-01 00:00:00', 'proleptic_gregorian',
+         np.arange(730000, 730400), True),
+    ])
+    def test_decode_time_axis(self, tmp_path, units, calendar, values,
+                              use_cftime):
+        fpath = tmp_path / 'time.nc'
+        with utils.ncDataset(fpath, 'w') as nc:
+            nc.createDimension('time', None)
+            v = nc.createVariable('time', values.dtype, ('time',))
+            v.units = units
+            if calendar is not None:
+                v.calendar = calendar
+            v[:] = values
+
+        with utils.ncDataset(fpath) as nc:
+            time = nc.variables['time']
+            # this is how it was done before
+            ref = cftime.num2date(time[:], units,
+                                  calendar=calendar or 'standard')
+            with mock.patch('cftime.num2date',
+                            wraps=cftime.num2date) as num2date:
+                years, months, days = utils.decode_time_axis(time)
+            assert num2date.called == use_cftime
+
+        for out, attr in [(years, 'year'), (months, 'month'), (days, 'day')]:
+            assert out.dtype == np.int64
+            assert_array_equal(out, [getattr(t, attr) for t in ref])
+
+        if calendar in (None, 'standard') and not use_cftime:
+            # we know what to expect here
+            y, m, d = units.split()[2].split('T')[0].split('-')
+            d0 = datetime.date(int(y), int(m), int(d))
+            dates = [d0 + datetime.timedelta(days=int(v)) for v in values]
+            assert_array_equal(years, [t.year for t in dates])
+            assert_array_equal(months, [t.month for t in dates])
+            assert_array_equal(days, [t.day for t in dates])
+            if values is self._days_1801:
+                assert (years[0], months[0], days[0]) == (1899, 12, 22)
+                # no 29th of February in 1900, one in 2000
+                feb29 = (months == 2) & (days == 29)
+                assert_array_equal(years[feb29], [2000])
+                # year boundaries
+                assert_array_equal(np.nonzero(np.diff(years))[0], [9, 79, 89])
 
     def test_date_to_floatyear_scalar(self):
         # the scalar fast path must give the same results as the vectorized one

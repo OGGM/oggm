@@ -9,7 +9,6 @@ from datetime import date, timedelta
 import calendar
 from functools import partial
 # External libs
-import cftime
 import numpy as np
 import xarray as xr
 import pandas as pd
@@ -22,7 +21,7 @@ from oggm.cfg import SEC_IN_YEAR, SEC_IN_DAY
 from oggm.utils import (SuperclassMeta, get_geodetic_mb_dataframe,
                         floatyear_to_date, date_to_floatyear, get_demo_file,
                         float_years_timeseries, ncDataset, get_temp_bias_dataframe,
-                        hydrodate_to_calendardate,
+                        hydrodate_to_calendardate, decode_time_axis,
                         clip_min, clip_max, clip_array, clip_scalar,
                         weighted_average_1d, lazy_property, set_array_type, rmsd,
                         get_days_of_year, get_seconds_of_year, get_days_of_month,
@@ -775,11 +774,9 @@ class MonthlyTIModel(MassBalanceModel):
         # Read climate file
         fpath = gdir.get_filepath(filename, filesuffix=input_filesuffix)
         with ncDataset(fpath, mode='r') as nc:
-            time = nc.variables["time"]
-            time = cftime.num2date(time[:], time.units, calendar=time.calendar)
+            years, months, days = decode_time_axis(nc.variables["time"])
 
             # only use defined years
-            years = np.array(list(map(lambda x: x.year, time)))
             pok = slice(None)  # take all is default (optim)
             if ys is not None:
                 pok = years >= ys
@@ -790,8 +787,8 @@ class MonthlyTIModel(MassBalanceModel):
                     pok = years <= ye
 
             self.years = years[pok]
-            self.months = np.array(list(map(lambda x: x.month, time)))[pok]
-            self.days = np.array(list(map(lambda x: x.day, time)))[pok]
+            self.months = months[pok]
+            self.days = days[pok]
 
             if check_climate_data:
                 # check for full years, this is overwritten for daily

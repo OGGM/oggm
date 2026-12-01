@@ -741,6 +741,59 @@ class TestMassBalanceModels:
                                             check_calib_params=False)
         assert mb_mod.__repr__() == expected
 
+    def test_time_axis(self, hef_gdir, case_dir):
+        # The dates of the models must be the ones cftime decodes from the
+        # climate file, for the monthly, the daily and a GCM file
+        import cftime
+        from oggm.utils import ncDataset
+
+        # an own copy: the files added here are not for the rest of the class
+        gdir = tasks.copy_to_basedir(hef_gdir, base_dir=case_dir, setup='all')
+
+        f = get_demo_file('cesm.TREFHT.160001-200512.selection.nc')
+        cfg.PATHS['cesm_temp_file'] = f
+        f = get_demo_file('cesm.PRECC.160001-200512.selection.nc')
+        cfg.PATHS['cesm_precc_file'] = f
+        f = get_demo_file('cesm.PRECL.160001-200512.selection.nc')
+        cfg.PATHS['cesm_precl_file'] = f
+        gcm_climate.process_cesm_data(gdir)
+        tasks.process_gswp3_w5e5_data(gdir, daily=True)
+
+        ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
+        models = [
+            (massbalance.MonthlyTIModel, 'climate_historical', '', 'standard',
+             dict()),
+            (massbalance.DailyTIModel, 'climate_historical', '_daily',
+             'standard',
+             dict(settings_filesuffix='_daily', check_calib_params=False)),
+            (massbalance.MonthlyTIModel, 'gcm_data', '', 'noleap',
+             dict(filename='gcm_data')),
+        ]
+        for mb_model_class, filename, suffix, cal, kwargs in models:
+            fpath = gdir.get_filepath(filename, filesuffix=suffix)
+            with ncDataset(fpath) as nc:
+                time = nc.variables['time']
+                assert time.calendar == cal
+                ref = cftime.num2date(time[:], time.units,
+                                      calendar=time.calendar)
+            ref_y = np.array([t.year for t in ref])
+            ref_m = np.array([t.month for t in ref])
+            ref_d = np.array([t.day for t in ref])
+
+            mb_mod = mb_model_class(gdir, **kwargs)
+            np.testing.assert_array_equal(mb_mod.years, ref_y)
+            np.testing.assert_array_equal(mb_mod.months, ref_m)
+            np.testing.assert_array_equal(mb_mod.days, ref_d)
+
+            # a selection of years
+            ys, ye = ref_y[0] + 10, ref_y[-1] - 10
+            pok = (ref_y >= ys) & (ref_y <= ye)
+            mb_mod = mb_model_class(gdir, ys=ys, ye=ye, **kwargs)
+            np.testing.assert_array_equal(mb_mod.years, ref_y[pok])
+            np.testing.assert_array_equal(mb_mod.months, ref_m[pok])
+            np.testing.assert_array_equal(mb_mod.days, ref_d[pok])
+            assert (mb_mod.ys, mb_mod.ye) == (ys, ye)
+
     def test_check_calib_params_climate_source(self, hef_gdir):
         # The baseline climate source check should fire when the baseline
         # climate of the gdir was swapped after calibration, but not when
