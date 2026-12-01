@@ -613,6 +613,525 @@ class LinearMassBalance(MassBalanceModel):
         return True
 
 
+def _nodes_from_slope_changes(period, x, dslope, y_left):
+    """Nodes of piecewise linear functions, from their changes of slope.
+
+    There is one function per period. Each event changes the slope of the
+    function of its period by ``dslope`` at the coordinate ``x``. Left of all
+    its events, the function of period ``p`` is constant (``y_left[p]``).
+
+    The nodes of all periods are computed at once: the events are sorted by
+    (period, x), a first cumulative sum of the slope changes gives the slope
+    right of each node, and a second one (of slope times distance) the value
+    at each node.
+
+    Parameters
+    ----------
+    period : array of int
+        the period (0 to ``len(y_left) - 1``) of each event.
+    x : array
+        the coordinate of each event.
+    dslope : array
+        the change of slope at each event.
+    y_left : array
+        the value of the function of each period left of its events.
+
+    Returns
+    -------
+    (x, y, start) : the flat node arrays, as used by ``_ProfileNodes``
+    """
+    n_periods = len(y_left)
+
+    # every period needs at least one node
+    empty = np.setdiff1d(np.arange(n_periods), period)
+    period = np.concatenate([period, empty])
+    x = np.concatenate([x, np.zeros(len(empty))])
+    dslope = np.concatenate([dslope, np.zeros(len(empty))])
+
+    order = np.lexsort((x, period))
+    period, x, dslope = period[order], x[order], dslope[order]
+    # first node of its period
+    first = np.ones(len(x), dtype=bool)
+    first[1:] = period[1:] != period[:-1]
+    # events at the same coordinate become one node
+    new = first.copy()
+    new[1:] |= x[1:] != x[:-1]
+    dslope = np.bincount(np.cumsum(new) - 1, weights=dslope)
+    period, x, first = period[new], x[new], first[new]
+
+    start = np.append(np.flatnonzero(first), len(x))
+    counts = np.diff(start)
+    # slope right of each node: cumulative sum, restarted for each period
+    slope = np.cumsum(dslope)
+    slope -= np.repeat((slope - dslope)[start[:-1]], counts)
+    # value at each node: add up slope * distance, restarted for each period
+    inc = np.zeros(len(x))
+    inc[1:] = slope[:-1] * np.diff(x)
+    inc[first] = 0
+    y = np.cumsum(inc)
+    y_first = y_left[period[start[:-1]]]
+    y += np.repeat(y_first - y[start[:-1]], counts)
+    # exactly, not only up to round-off
+    y[start[:-1]] = y_first
+    return x, y, start
+
+
+class _ProfileNodes:
+    """Piecewise linear functions of many periods, in flat arrays.
+
+    The number of nodes differs between the periods, so the nodes of all
+    periods are stored one after another: the nodes of period ``i`` are
+    ``x[start[i]:start[i + 1]]`` (increasing) and ``y[start[i]:start[i + 1]]``.
+
+    Outside of its nodes the function of a period is constant. If ``slope``
+    is given, it instead continues linearly right of its last node, with the
+    slope ``slope[i]``.
+    """
+
+    def __init__(self, x, y, start, slope=None):
+        self.x = np.asarray(x, dtype=np.float64)
+        self.y = np.asarray(y, dtype=np.float64)
+        self.start = np.asarray(start, dtype=np.int64)
+        self.slope = None
+        if slope is not None:
+            self.slope = np.asarray(slope, dtype=np.float64)
+        self._search = None
+
+    def __len__(self):
+        """Number of periods."""
+        return len(self.start) - 1
+
+    def __getitem__(self, i):
+        """The nodes (x, y) of period i."""
+        if not -len(self) <= i < len(self):
+            raise IndexError(i)
+        i = i % len(self)
+        sl = slice(self.start[i], self.start[i + 1])
+        return self.x[sl], self.y[sl]
+
+    def interp(self, i, x):
+        """Values of period ``i`` at the coordinates ``x`` (1D array)."""
+        x = np.asarray(x, dtype=np.float64)
+        xn, yn = self[i]
+        # np.interp is constant outside the nodes
+        out = np.interp(x, xn, yn)
+        if self.slope is not None:
+            out += self.slope[i] * np.maximum(x - xn[-1], 0)
+        return out
+
+    def _search_key(self):
+        """All nodes as one increasing array, for ``interp_many``.
+
+        The nodes of each period are shifted by a multiple of a constant
+        "stride" which is larger than the range of all coordinates. One
+        search in this array then finds the segments of all periods at once.
+        """
+        if self._search is None:
+            stride = 2 * (self.x.max() - self.x.min()) + 1
+            period = np.repeat(np.arange(len(self)), np.diff(self.start))
+            self._search = self.x + period * stride, stride
+        return self._search
+
+    def interp_many(self, idx, x):
+        """Values of several periods at once.
+
+        Parameters
+        ----------
+        idx : array of int, shape (n_periods,)
+            the indices of the periods.
+        x : array, shape (n_x,)
+            the coordinates, the same for all periods.
+
+        Returns
+        -------
+        array of shape (n_periods, n_x)
+        """
+        idx = np.atleast_1d(np.asarray(idx, dtype=np.int64))[:, None]
+        x = np.atleast_1d(np.asarray(x, dtype=np.float64))
+        if x.ndim != 1:
+            raise ValueError('The coordinates have to be one-dimensional.')
+        if len(x) > 1 and np.any(x[1:] < x[:-1]):
+            # the search is faster for increasing coordinates: sort, compute
+            # and restore the order
+            order = np.argsort(x)
+            out = np.empty((len(idx), len(x)))
+            out[:, order] = self.interp_many(idx[:, 0], x[order])
+            return out
+        x = x[None, :]
+        lo = self.start[idx]  # first node of each period
+        last = self.start[idx + 1] - 1  # last node of each period
+        # one search for all periods in the shifted nodes. j is the node at
+        # the right end of the segment, limited to the nodes of the period
+        key, stride = self._search_key()
+        j = np.searchsorted(key, (x + idx * stride).ravel())
+        j = np.minimum(np.maximum(j.reshape(len(idx), -1), lo + 1), last)
+        j0 = np.maximum(j - 1, lo)
+        x0, y0 = self.x[j0], self.y[j0]
+        dx = self.x[j] - x0
+        dx[dx == 0] = 1  # periods with a single node
+        # t is outside of [0, 1] only outside of the nodes: constant there
+        t = np.clip((x - x0) / dx, 0, 1)
+        out = y0 + t * (self.y[j] - y0)
+        if self.slope is not None:
+            out += self.slope[idx] * np.maximum(x - self.x[last], 0)
+        return out
+
+
+class _ProfilePeriods:
+    """The profiles of all periods of one kind (all months or all years).
+
+    Attributes
+    ----------
+    key : array of int
+        identifies each period (increasing): the year for annual profiles,
+        ``year * 12 + month - 1`` for monthly ones.
+    n_days : array
+        number of days of each period.
+    temp_mean : array
+        mean temperature of each period (degC).
+    prcp_sum : array
+        precipitation sum of each period.
+    melt, sol : _ProfileNodes
+        the nodes of ``tempformelt`` and of the solid precipitation.
+    """
+
+    def __init__(self, key, n_days, temp_mean, prcp_sum, melt, sol):
+        self.key = np.asarray(key, dtype=np.int64)
+        self.n_days = np.asarray(n_days, dtype=np.float64)
+        self.temp_mean = np.asarray(temp_mean, dtype=np.float64)
+        self.prcp_sum = np.asarray(prcp_sum, dtype=np.float64)
+        self.melt = melt
+        self.sol = sol
+
+    def index(self, key):
+        """Indices of the periods with the given keys (scalar or array)."""
+        key = np.asarray(key, dtype=np.int64)
+        i = np.clip(np.searchsorted(self.key, key), 0, len(self.key) - 1)
+        if np.any(self.key[i] != key):
+            raise ValueError('Some of the requested periods are not available '
+                             'in the profiles.')
+        return i
+
+
+class MBProfiles:
+    """Monthly and annual sums of the daily climate of a temperature index
+    model, as a function of the temperature offset to the reference height.
+
+    A daily temperature index model needs, for each month or year, the sum
+    over all days of the temperature above the melt threshold
+    (``tempformelt``) and of the solid precipitation (``prcpsol``), at each
+    height of the glacier. For one day, both are piecewise linear functions
+    of the temperature offset ``tau`` to the temperature at the reference
+    height of the climate data::
+
+        tau = temp_bias + temp_gradient * (height - ref_hgt)
+
+    With ``T`` and ``P`` the temperature and precipitation of the day at the
+    reference height:
+
+    - ``tempformelt`` is ``max(T + tau - temp_melt, 0)``: its slope changes
+      by one at ``tau = temp_melt - T``.
+    - ``prcpsol`` is ``P`` for ``tau <= temp_all_solid - T``, zero for
+      ``tau >= temp_all_liq - T`` and linear in between: its slope changes at
+      these two values of ``tau``.
+
+    The sum over a period is therefore piecewise linear too, and it can only
+    change its slope where one of its days does. This class computes the
+    value of the sums at these "nodes", once. The climate of a period at any
+    height is then a linear interpolation between its nodes, instead of a
+    computation with all its days. The result is the same, up to round-off.
+
+    All values are for the uncorrected climate (``temp_bias = 0``,
+    ``prcp_fac = 1``). The temperature bias is part of ``tau``, and
+    precipitation is proportional to the precipitation factor, so they are
+    applied when the profiles are used. The profiles depend on the three
+    temperature thresholds, and require a temperature gradient which is
+    constant over a period.
+
+    Attributes
+    ----------
+    annual : _ProfilePeriods
+        the profiles of each calendar year.
+    monthly : _ProfilePeriods
+        the profiles of each month. If the profiles were read from a file
+        with ``lazy=True``, they are read at the first access.
+    temp_melt, temp_all_solid, temp_all_liq : float
+        the temperature thresholds the profiles were built with.
+    """
+
+    # is changed when the layout of the file changes
+    _file_version = 1
+
+    def __init__(self, temp, prcp, years, months, temp_melt, temp_all_solid,
+                 temp_all_liq):
+        """Build the profiles from the daily climate time series.
+
+        Parameters
+        ----------
+        temp : array
+            temperature of each day at the reference height (degC), without
+            temperature bias.
+        prcp : array
+            precipitation of each day, without precipitation factor.
+        years, months : array of int
+            calendar year and month of each day.
+        temp_melt : float
+            temperature threshold above which melt occurs (degC).
+        temp_all_solid : float
+            temperature below which all precipitation is solid (degC).
+        temp_all_liq : float
+            temperature above which all precipitation is liquid (degC).
+        """
+        self.temp_melt = float(temp_melt)
+        self.temp_all_solid = float(temp_all_solid)
+        self.temp_all_liq = float(temp_all_liq)
+        if not self.temp_all_liq > self.temp_all_solid:
+            raise InvalidParamsError('temp_all_liq has to be larger than '
+                                     'temp_all_solid.')
+
+        temp = np.asarray(temp, dtype=np.float64)
+        prcp = np.asarray(prcp, dtype=np.float64)
+        years = np.asarray(years, dtype=np.int64)
+        months = np.asarray(months, dtype=np.int64)
+        if (not len(temp) == len(prcp) == len(years) == len(months) or
+                len(temp) == 0):
+            raise InvalidParamsError('temp, prcp, years and months need the '
+                                     'same (non-zero) length.')
+        # The nodes are computed with cumulative sums over the whole record:
+        # one invalid day would make all following periods invalid
+        if not (np.all(np.isfinite(temp)) and np.all(np.isfinite(prcp))):
+            raise InvalidParamsError('temp and prcp must not contain invalid '
+                                     '(NaN or infinite) values.')
+        if prcp.min() < 0:
+            raise InvalidParamsError('prcp must not contain negative values.')
+
+        self.attrs = dict()
+        self._path = None
+        self._monthly = self._build(temp, prcp, self.month_key(years, months))
+        self.annual = self._build(temp, prcp, years)
+
+    def _build(self, temp, prcp, step_key):
+        """Profiles of all periods (the days with the same key)."""
+        key, period = np.unique(step_key, return_inverse=True)
+        n = len(key)
+        n_days = np.bincount(period, minlength=n)
+        temp_mean = np.bincount(period, weights=temp, minlength=n) / n_days
+        prcp_sum = np.bincount(period, weights=prcp, minlength=n)
+
+        # tempformelt: zero left of all nodes, and the slope increases by
+        # one at the node of each day
+        melt = _nodes_from_slope_changes(period, self.temp_melt - temp,
+                                         np.ones(len(temp)), np.zeros(n))
+        # Right of all nodes, all days melt: linear continuation
+        melt = _ProfileNodes(*melt, slope=n_days)
+
+        # prcpsol: the precipitation sum left of all nodes, then each day
+        # decreases to zero between its two nodes. Days without
+        # precipitation need no nodes.
+        wet = prcp > 0
+        dslope = prcp[wet] / (self.temp_all_liq - self.temp_all_solid)
+        x, y, start = _nodes_from_slope_changes(
+            np.concatenate([period[wet], period[wet]]),
+            np.concatenate([self.temp_all_solid - temp[wet],
+                            self.temp_all_liq - temp[wet]]),
+            np.concatenate([-dslope, dslope]), prcp_sum)
+        # it ends at zero, but only up to round-off: no negative values
+        sol = _ProfileNodes(x, clip_min(y, 0), start)
+        return _ProfilePeriods(key, n_days, temp_mean, prcp_sum, melt, sol)
+
+    @property
+    def monthly(self):
+        if self._monthly is None:
+            # read from a file with lazy=True
+            with ncDataset(self._path) as nc:
+                nc.set_auto_mask(False)
+                self._monthly = self._read_periods(nc, 'monthly')
+        return self._monthly
+
+    @staticmethod
+    def month_key(years, months):
+        """The key of the monthly periods: ``year * 12 + month - 1``."""
+        return (np.asarray(years, dtype=np.int64) * 12 +
+                np.asarray(months, dtype=np.int64) - 1)
+
+    @staticmethod
+    def _climate(periods, i, tau):
+        tau = np.atleast_1d(np.asarray(tau, dtype=np.float64))
+        return (periods.temp_mean[i] + tau,
+                periods.melt.interp(i, tau),
+                np.full(len(tau), periods.prcp_sum[i]),
+                periods.sol.interp(i, tau))
+
+    def get_monthly_climate(self, tau, year, month):
+        """Climate of one month.
+
+        Parameters
+        ----------
+        tau : array
+            temperature offsets to the reference height (K):
+            ``temp_bias + temp_gradient * (heights - ref_hgt)``.
+        year, month : int
+            the month.
+
+        Returns
+        -------
+        (temp, tempformelt, prcp, prcpsol) : the mean temperature (degC), and
+        the monthly sums of the temperature above the melt threshold (K day),
+        of the precipitation and of the solid precipitation.
+        Precipitation is for a precipitation factor of one.
+        """
+        periods = self.monthly
+        return self._climate(periods,
+                             periods.index(self.month_key(year, month)), tau)
+
+    def get_annual_climate(self, tau, year):
+        """Climate of one calendar year.
+
+        Parameters
+        ----------
+        tau : array
+            temperature offsets to the reference height (K):
+            ``temp_bias + temp_gradient * (heights - ref_hgt)``. The
+            temperature bias has to be the same for the whole year.
+        year : int
+            the calendar year.
+
+        Returns
+        -------
+        (temp, tempformelt, prcp, prcpsol) : the mean temperature (degC), and
+        the annual sums of the temperature above the melt threshold (K day),
+        of the precipitation and of the solid precipitation.
+        Precipitation is for a precipitation factor of one.
+        """
+        return self._climate(self.annual, self.annual.index(year), tau)
+
+    def get_monthly_series(self, tau, years, months):
+        """``tempformelt`` and solid precipitation of several months.
+
+        Parameters
+        ----------
+        tau : array, shape (n_tau,)
+            temperature offsets to the reference height (K), the same for
+            all months.
+        years, months : array of int, shape (n_months,)
+            the months.
+
+        Returns
+        -------
+        (tempformelt, prcpsol) : two arrays of shape (n_months, n_tau).
+        Precipitation is for a precipitation factor of one.
+        """
+        periods = self.monthly
+        idx = periods.index(self.month_key(years, months))
+        return (periods.melt.interp_many(idx, tau),
+                periods.sol.interp_many(idx, tau))
+
+    def get_annual_series(self, tau, years):
+        """``tempformelt`` and solid precipitation of several calendar years.
+
+        Parameters
+        ----------
+        tau : array, shape (n_tau,)
+            temperature offsets to the reference height (K), the same for
+            all years.
+        years : array of int, shape (n_years,)
+            the calendar years.
+
+        Returns
+        -------
+        (tempformelt, prcpsol) : two arrays of shape (n_years, n_tau).
+        Precipitation is for a precipitation factor of one.
+        """
+        idx = self.annual.index(years)
+        return (self.annual.melt.interp_many(idx, tau),
+                self.annual.sol.interp_many(idx, tau))
+
+    def to_netcdf(self, path, attrs=None):
+        """Write the profiles to a netCDF file.
+
+        For each kind of period ('annual', 'monthly') the file contains the
+        variables ``*_key``, ``*_n_days``, ``*_temp_mean`` and ``*_prcp_sum``
+        (one value per period). For each quantity ('melt', 'sol'), ``*_x``
+        and ``*_y`` contain the nodes of all periods one after another, and
+        ``*_start`` (one more value than periods) the index of the first
+        node of each period.
+
+        Parameters
+        ----------
+        path : str
+            the path of the file.
+        attrs : dict, optional
+            global attributes to add to the file. They are available as
+            ``attrs`` after reading.
+        """
+        kinds = [('annual', self.annual), ('monthly', self.monthly)]
+        with ncDataset(path, 'w', format='NETCDF4') as nc:
+            nc.setncatts(attrs or {})
+            nc.mb_profiles_version = self._file_version
+            nc.temp_melt = self.temp_melt
+            nc.temp_all_solid = self.temp_all_solid
+            nc.temp_all_liq = self.temp_all_liq
+
+            def write(name, dim, values):
+                if dim not in nc.dimensions:
+                    nc.createDimension(dim, len(values))
+                v = nc.createVariable(name, values.dtype, (dim,), zlib=True,
+                                      complevel=4)
+                v[:] = values
+
+            for p, periods in kinds:
+                write(f'{p}_key', p, periods.key)
+                write(f'{p}_n_days', p, periods.n_days)
+                write(f'{p}_temp_mean', p, periods.temp_mean)
+                write(f'{p}_prcp_sum', p, periods.prcp_sum)
+                for q, nodes in [('melt', periods.melt), ('sol', periods.sol)]:
+                    write(f'{p}_{q}_x', f'{p}_{q}_node', nodes.x)
+                    write(f'{p}_{q}_y', f'{p}_{q}_node', nodes.y)
+                    write(f'{p}_{q}_start', f'{p}_bound', nodes.start)
+
+    @classmethod
+    def from_netcdf(cls, path, lazy=True):
+        """Read the profiles from a file written by ``to_netcdf``.
+
+        Parameters
+        ----------
+        path : str
+            the path of the file.
+        lazy : bool
+            read the monthly profiles only when they are used for the first
+            time (default). The annual profiles are always read.
+        """
+        self = cls.__new__(cls)
+        self._path = path
+        self._monthly = None
+        with ncDataset(path) as nc:
+            nc.set_auto_mask(False)
+            attrs = {k: nc.getncattr(k) for k in nc.ncattrs()}
+            version = attrs.pop('mb_profiles_version', None)
+            if version != cls._file_version:
+                raise InvalidWorkflowError(
+                    f'The mass balance profiles in {path} were not written '
+                    'by this version of OGGM. Please compute them again.')
+            self.temp_melt = float(attrs.pop('temp_melt'))
+            self.temp_all_solid = float(attrs.pop('temp_all_solid'))
+            self.temp_all_liq = float(attrs.pop('temp_all_liq'))
+            self.attrs = attrs
+            self.annual = cls._read_periods(nc, 'annual')
+            if not lazy:
+                self._monthly = cls._read_periods(nc, 'monthly')
+        return self
+
+    @staticmethod
+    def _read_periods(nc, p):
+        v = {k[len(p) + 1:]: nc.variables[k][:]
+             for k in nc.variables if k.startswith(p + '_')}
+        melt = _ProfileNodes(v['melt_x'], v['melt_y'], v['melt_start'],
+                             slope=v['n_days'])
+        sol = _ProfileNodes(v['sol_x'], v['sol_y'], v['sol_start'])
+        return _ProfilePeriods(v['key'], v['n_days'], v['temp_mean'],
+                               v['prcp_sum'], melt, sol)
+
+
 class MonthlyTIModel(MassBalanceModel):
     """Monthly temperature index model."""
 

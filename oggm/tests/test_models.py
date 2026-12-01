@@ -503,6 +503,392 @@ class TestInitFlowlineOtherGlacier:
         np.testing.assert_allclose(v * 1e-9, vol, rtol=rtol)
 
 
+def _brute_force_climate(temp, prcp, tau, temp_melt, temp_all_solid,
+                         temp_all_liq):
+    """Summed tempformelt and prcpsol of one period at the temperature
+    offsets tau, straight from the formulas of the TI models."""
+    t = np.asarray(temp)[:, None] + np.atleast_1d(tau)[None, :]
+    tempformelt = np.clip(t - temp_melt, 0, None).sum(axis=0)
+    fac = 1 - (t - temp_all_solid) / (temp_all_liq - temp_all_solid)
+    prcpsol = (np.asarray(prcp)[:, None] * np.clip(fac, 0, 1)).sum(axis=0)
+    return tempformelt, prcpsol
+
+
+def _direct_profile_nodes(temp, prcp, temp_melt, temp_all_solid, temp_all_liq):
+    """Nodes of one period, the slow way: all time steps are evaluated at
+    each temperature offset where one of them changes its slope."""
+    x_melt = np.unique(temp_melt - temp)
+    y_melt = _brute_force_climate(temp, prcp, x_melt, temp_melt,
+                                  temp_all_solid, temp_all_liq)[0]
+    wet = prcp > 0
+    if not np.any(wet):
+        return (x_melt, y_melt), (np.zeros(1), np.zeros(1))
+    x_sol = np.unique(np.concatenate([temp_all_solid - temp[wet],
+                                      temp_all_liq - temp[wet]]))
+    y_sol = _brute_force_climate(temp, prcp, x_sol, temp_melt,
+                                 temp_all_solid, temp_all_liq)[1]
+    return (x_melt, y_melt), (x_sol, y_sol)
+
+
+@pytest.mark.test_env("models_mb")
+class TestMBProfiles:
+    """The profiles give the same climate as the sum over all days."""
+
+    temp_melt = -1.
+    temp_all_solid = 0.
+    temp_all_liq = 2.
+    thresholds = (temp_melt, temp_all_solid, temp_all_liq)
+
+    @pytest.fixture(scope='class')
+    def forcing(self):
+        """Two years of daily data (2000 is a leap year)."""
+        rng = np.random.default_rng(42)
+        dates = pd.date_range('1999-01-01', '2000-12-31', freq='D')
+        years, months = dates.year.values, dates.month.values
+        doy = dates.dayofyear.values
+        # one decimal only: days with the same temperature are frequent, and
+        # so are days where temp_all_solid of one day is temp_all_liq of
+        # another one
+        temp = np.round(-3 - 9 * np.cos(2 * np.pi * (doy - 20) / 365) +
+                        rng.normal(0, 4, len(dates)), 1)
+        temp[10] = temp[11]
+        assert len(np.unique(temp)) < len(temp) / 2
+        # dry days, and a completely dry month
+        prcp = rng.gamma(0.8, 6, len(dates)) * (rng.random(len(dates)) > 0.4)
+        prcp[(years == 1999) & (months == 8)] = 0
+        assert np.sum(prcp == 0) > 250
+        return temp, prcp, years, months
+
+    @pytest.fixture(scope='class')
+    def profiles(self, forcing):
+        return massbalance.MBProfiles(*forcing, *self.thresholds)
+
+    @pytest.fixture(scope='class')
+    def tau(self):
+        """Temperature offsets: within the nodes and far outside of them."""
+        rng = np.random.default_rng(1)
+        return np.concatenate([rng.uniform(-30, 30, 200), [-500., 500.]])
+
+    def _periods(self, forcing, profiles):
+        """Both kinds of periods, each with the days of all its periods."""
+        temp, prcp, years, months = forcing
+        out = []
+        for periods, key in [(profiles.annual, years),
+                             (profiles.monthly, years * 12 + months - 1)]:
+            assert_allclose(periods.key, np.unique(key))
+            out.append((periods, [key == k for k in periods.key]))
+        return out
+
+    def test_periods(self, forcing, profiles):
+        temp, prcp, years, months = forcing
+
+        annual, monthly = profiles.annual, profiles.monthly
+        np.testing.assert_array_equal(annual.key, [1999, 2000])
+        np.testing.assert_array_equal(annual.n_days, [365, 366])
+        assert len(monthly.key) == 24
+        np.testing.assert_array_equal(monthly.key[[0, -1]],
+                                      [1999 * 12, 2000 * 12 + 11])
+        # February in a normal and in a leap year
+        np.testing.assert_array_equal(monthly.n_days[[1, 13]], [28, 29])
+        assert profiles.month_key(2000, 2) == monthly.key[13]
+
+        for periods, days in self._periods(forcing, profiles):
+            for i, d in enumerate(days):
+                assert periods.n_days[i] == d.sum()
+                assert_allclose(periods.temp_mean[i], temp[d].mean(),
+                                rtol=1e-12)
+                assert_allclose(periods.prcp_sum[i], prcp[d].sum(), rtol=1e-12)
+
+        assert (profiles.temp_melt, profiles.temp_all_solid,
+                profiles.temp_all_liq) == self.thresholds
+
+    def test_against_brute_force(self, forcing, profiles, tau):
+        temp, prcp, years, months = forcing
+
+        for periods, days in self._periods(forcing, profiles):
+            for i, d in enumerate(days):
+                ref_melt, ref_sol = _brute_force_climate(temp[d], prcp[d], tau,
+                                                         *self.thresholds)
+                assert_allclose(periods.melt.interp(i, tau), ref_melt,
+                                rtol=1e-12, atol=1e-9)
+                assert_allclose(periods.sol.interp(i, tau), ref_sol,
+                                rtol=1e-12, atol=1e-9)
+
+        # the same with the public methods
+        for yr in [1999, 2000]:
+            d = years == yr
+            ref_melt, ref_sol = _brute_force_climate(temp[d], prcp[d], tau,
+                                                     *self.thresholds)
+            t, tmelt, p, psol = profiles.get_annual_climate(tau, yr)
+            assert_allclose(t, temp[d].mean() + tau, rtol=1e-12)
+            assert_allclose(tmelt, ref_melt, rtol=1e-12, atol=1e-9)
+            assert_allclose(p, np.full(len(tau), prcp[d].sum()), rtol=1e-12)
+            assert_allclose(psol, ref_sol, rtol=1e-12, atol=1e-9)
+            for m in range(1, 13):
+                d = (years == yr) & (months == m)
+                ref_melt, ref_sol = _brute_force_climate(
+                    temp[d], prcp[d], tau, *self.thresholds)
+                t, tmelt, p, psol = profiles.get_monthly_climate(tau, yr, m)
+                assert_allclose(t, temp[d].mean() + tau, rtol=1e-12)
+                assert_allclose(tmelt, ref_melt, rtol=1e-12, atol=1e-9)
+                assert_allclose(p, np.full(len(tau), prcp[d].sum()),
+                                rtol=1e-12)
+                assert_allclose(psol, ref_sol, rtol=1e-12, atol=1e-9)
+
+        # a single offset, and the dry month
+        t, tmelt, p, psol = profiles.get_monthly_climate(0.5, 1999, 8)
+        assert t.shape == tmelt.shape == p.shape == psol.shape == (1,)
+        assert p[0] == 0 and psol[0] == 0
+
+    def test_against_direct_construction(self, forcing, profiles):
+        temp, prcp, years, months = forcing
+
+        for periods, days in self._periods(forcing, profiles):
+            n_melt = n_sol = 0
+            for i, d in enumerate(days):
+                melt, sol = _direct_profile_nodes(temp[d], prcp[d],
+                                                  *self.thresholds)
+                for nodes, (x, y) in [(periods.melt, melt),
+                                      (periods.sol, sol)]:
+                    assert len(nodes[i][0]) == len(x)
+                    assert_allclose(nodes[i][0], x, rtol=1e-12, atol=1e-12)
+                    assert_allclose(nodes[i][1], y, rtol=1e-12, atol=1e-9)
+                    assert np.all(np.diff(nodes[i][0]) > 0)
+                n_melt += len(melt[0])
+                n_sol += len(sol[0])
+            assert len(periods.melt) == len(periods.sol) == len(days)
+            assert len(periods.melt.x) == len(periods.melt.y) == n_melt
+            assert len(periods.sol.x) == len(periods.sol.y) == n_sol
+            # days with the same temperature share a node
+            assert n_melt < len(temp)
+
+        # the dry month has one node
+        x, y = profiles.monthly.sol[7]
+        np.testing.assert_array_equal(x, [0])
+        np.testing.assert_array_equal(y, [0])
+        with pytest.raises(IndexError):
+            profiles.monthly.sol[24]
+
+    def test_outside_of_nodes(self, forcing, profiles):
+        temp, prcp, years, months = forcing
+
+        for periods, days in self._periods(forcing, profiles):
+            for i, d in enumerate(days):
+                xm, ym = periods.melt[i]
+                xs, ys = periods.sol[i]
+                # cold side: no melt, all precipitation is solid
+                cold = np.array([-1000., -100., xm[0] - 1e-3, xm[0]])
+                np.testing.assert_array_equal(periods.melt.interp(i, cold), 0)
+                cold = np.array([-1000., -100., xs[0] - 1e-3, xs[0]])
+                np.testing.assert_array_equal(periods.sol.interp(i, cold),
+                                              periods.prcp_sum[i])
+                # warm side: all days melt, all precipitation is liquid
+                warm = np.array([xm[-1], xm[-1] + 1e-3, 100., 1000.])
+                assert_allclose(periods.melt.interp(i, warm),
+                                np.sum(temp[d][:, None] + warm -
+                                       self.temp_melt, axis=0), rtol=1e-12)
+                assert_allclose(np.diff(periods.melt.interp(i, warm[-2:])),
+                                900 * d.sum(), rtol=1e-12)
+                warm = np.array([xs[-1], xs[-1] + 1e-3, 100., 1000.])
+                assert_allclose(periods.sol.interp(i, warm), 0, atol=1e-9)
+            # never negative, also not by round-off
+            assert periods.melt.y.min() == 0
+            assert periods.sol.y.min() >= 0
+
+    @pytest.mark.parametrize('order', ['increasing', 'decreasing', 'unsorted',
+                                       'single'])
+    def test_interp_many(self, forcing, profiles, tau, order):
+        if order == 'increasing':
+            tau = np.sort(tau)
+        elif order == 'decreasing':
+            tau = np.sort(tau)[::-1]
+        elif order == 'single':
+            tau = tau[:1]
+
+        rng = np.random.default_rng(3)
+        for periods, days in self._periods(forcing, profiles):
+            n = len(days)
+            for nodes in [periods.melt, periods.sol]:
+                ref = np.array([nodes.interp(i, tau) for i in range(n)])
+                assert ref.shape == (n, len(tau))
+                # all periods, some of them in another order (and twice),
+                # and a single one
+                for idx in [np.arange(n), rng.integers(0, n, 7), [n - 1]]:
+                    out = nodes.interp_many(idx, tau)
+                    assert out.shape == (len(idx), len(tau))
+                    assert_allclose(out, ref[idx], rtol=1e-12, atol=1e-9)
+
+        # the dry month: a period with a single node
+        out = profiles.monthly.sol.interp_many([6, 7, 8], tau)
+        np.testing.assert_array_equal(out[1], 0)
+        assert out[0].max() > 0 and out[2].max() > 0
+
+    def test_series(self, forcing, profiles, tau):
+        temp, prcp, years, months = forcing
+
+        tmelt, psol = profiles.get_annual_series(tau, [2000, 1999])
+        assert tmelt.shape == psol.shape == (2, len(tau))
+        for i, yr in enumerate([2000, 1999]):
+            _, ref_melt, _, ref_sol = profiles.get_annual_climate(tau, yr)
+            assert_allclose(tmelt[i], ref_melt, rtol=1e-12, atol=1e-9)
+            assert_allclose(psol[i], ref_sol, rtol=1e-12, atol=1e-9)
+
+        # the months of a "hydrological year" across the year boundary
+        yrs = np.repeat([1999, 2000], [3, 9])
+        mths = np.append(np.arange(10, 13), np.arange(1, 10))
+        tmelt, psol = profiles.get_monthly_series(tau, yrs, mths)
+        assert tmelt.shape == psol.shape == (12, len(tau))
+        for i, (yr, m) in enumerate(zip(yrs, mths)):
+            _, ref_melt, _, ref_sol = profiles.get_monthly_climate(tau, yr, m)
+            assert_allclose(tmelt[i], ref_melt, rtol=1e-12, atol=1e-9)
+            assert_allclose(psol[i], ref_sol, rtol=1e-12, atol=1e-9)
+
+        # the months of a year add up to the year
+        tmelt, psol = profiles.get_monthly_series(tau, np.full(12, 2000),
+                                                  np.arange(1, 13))
+        ref_melt, ref_sol = profiles.get_annual_series(tau, [2000])
+        assert_allclose(tmelt.sum(axis=0), ref_melt[0], rtol=1e-12, atol=1e-9)
+        assert_allclose(psol.sum(axis=0), ref_sol[0], rtol=1e-12, atol=1e-9)
+
+        # one period only
+        tmelt, psol = profiles.get_annual_series(tau, 2000)
+        assert tmelt.shape == psol.shape == (1, len(tau))
+
+        # periods which are not there
+        with pytest.raises(ValueError, match='not available'):
+            profiles.get_annual_climate(tau, 1998)
+        with pytest.raises(ValueError, match='not available'):
+            profiles.get_annual_series(tau, [2000, 2001])
+        with pytest.raises(ValueError, match='not available'):
+            profiles.get_monthly_climate(tau, 2001, 1)
+        with pytest.raises(ValueError, match='not available'):
+            profiles.get_monthly_series(tau, [1998, 1999], [12, 1])
+
+    def test_wrong_input(self, forcing):
+        temp, prcp, years, months = forcing
+        with pytest.raises(InvalidParamsError, match='temp_all_liq'):
+            massbalance.MBProfiles(temp, prcp, years, months, -1., 2., 2.)
+        with pytest.raises(InvalidParamsError, match='same'):
+            massbalance.MBProfiles(temp, prcp[:-1], years, months,
+                                   *self.thresholds)
+        with pytest.raises(InvalidParamsError, match='same'):
+            massbalance.MBProfiles(temp, prcp, years[:-1], months,
+                                   *self.thresholds)
+        with pytest.raises(InvalidParamsError, match='same'):
+            massbalance.MBProfiles([], [], [], [], *self.thresholds)
+        # one invalid day would make all following periods invalid
+        for i, value in [(0, np.nan), (0, np.inf), (1, np.nan), (1, -np.inf)]:
+            data = [temp.copy(), prcp.copy()]
+            data[i][400] = value
+            with pytest.raises(InvalidParamsError, match='invalid'):
+                massbalance.MBProfiles(*data, years, months, *self.thresholds)
+        # and precipitation is not negative
+        neg = prcp.copy()
+        neg[10] = -1e-6
+        with pytest.raises(InvalidParamsError, match='negative'):
+            massbalance.MBProfiles(temp, neg, years, months, *self.thresholds)
+
+    def test_special_input(self, forcing, profiles, tau):
+        temp, prcp, years, months = forcing
+
+        # the order of the days does not matter
+        order = np.random.default_rng(5).permutation(len(temp))
+        shuffled = massbalance.MBProfiles(temp[order], prcp[order],
+                                          years[order], months[order],
+                                          *self.thresholds)
+        yrs, mths = np.full(12, 2000), np.arange(1, 13)
+        assert_allclose(shuffled.get_monthly_series(tau, yrs, mths),
+                        profiles.get_monthly_series(tau, yrs, mths),
+                        rtol=1e-12, atol=1e-9)
+
+        # a single day
+        one = massbalance.MBProfiles([1.5], [3.], [2000], [6],
+                                     *self.thresholds)
+        ref = _brute_force_climate(np.array([1.5]), np.array([3.]), tau,
+                                   *self.thresholds)
+        assert_allclose(one.get_annual_series(tau, [2000]),
+                        np.array(ref)[:, None, :], rtol=1e-12, atol=1e-12)
+        assert_allclose(one.get_monthly_climate(tau, 2000, 6)[1::2], ref,
+                        rtol=1e-12, atol=1e-12)
+
+        # no precipitation at all
+        dry = massbalance.MBProfiles(temp, prcp * 0, years, months,
+                                     *self.thresholds)
+        tmelt, psol = dry.get_annual_series(tau, [1999, 2000])
+        np.testing.assert_array_equal(psol, 0)
+        assert_allclose(tmelt, profiles.get_annual_series(tau, [1999, 2000])[0])
+
+        # a single offset and a single period, as scalars
+        tmelt, psol = profiles.get_annual_series(0.5, 2000)
+        assert tmelt.shape == psol.shape == (1, 1)
+        ref = profiles.get_annual_climate(0.5, 2000)
+        assert_allclose([tmelt[0, 0], psol[0, 0]], [ref[1][0], ref[3][0]],
+                        rtol=1e-12)
+        tmelt, psol = profiles.get_monthly_series(0.5, 2000, 2)
+        assert tmelt.shape == psol.shape == (1, 1)
+        # offsets with more than one dimension are not supported
+        with pytest.raises(ValueError, match='one-dimensional'):
+            profiles.get_annual_series(tau.reshape(2, -1), [2000])
+
+    def test_file_round_trip(self, profiles, tau, tmp_path):
+        from oggm.utils import ncDataset
+
+        assert profiles.attrs == {}
+        fpath = str(tmp_path / 'profiles.nc')
+        attrs = {'ref_hgt': 2252., 'climate_source': 'fake'}
+        profiles.to_netcdf(fpath, attrs=attrs)
+
+        def same(p1, p2):
+            for name in ['key', 'n_days', 'temp_mean', 'prcp_sum']:
+                a1, a2 = getattr(p1, name), getattr(p2, name)
+                assert a1.dtype == a2.dtype
+                np.testing.assert_array_equal(a1, a2)
+            for q in ['melt', 'sol']:
+                n1, n2 = getattr(p1, q), getattr(p2, q)
+                for name in ['x', 'y', 'start']:
+                    a1, a2 = getattr(n1, name), getattr(n2, name)
+                    assert a1.dtype == a2.dtype
+                    np.testing.assert_array_equal(a1, a2)
+            np.testing.assert_array_equal(p1.melt.slope, p2.melt.slope)
+            assert p1.sol.slope is None and p2.sol.slope is None
+
+        for lazy in [True, False]:
+            read = massbalance.MBProfiles.from_netcdf(fpath, lazy=lazy)
+            assert read.attrs == attrs
+            assert (read.temp_melt, read.temp_all_solid,
+                    read.temp_all_liq) == self.thresholds
+            same(read.annual, profiles.annual)
+            ref = profiles.get_annual_series(tau, [1999, 2000])
+            out = read.get_annual_series(tau, [1999, 2000])
+            np.testing.assert_array_equal(out, ref)
+            # the monthly profiles are read when needed
+            assert (read._monthly is None) == lazy
+            same(read.monthly, profiles.monthly)
+            assert read._monthly is not None
+            ref = profiles.get_monthly_climate(tau, 2000, 2)
+            out = read.get_monthly_climate(tau, 2000, 2)
+            np.testing.assert_array_equal(out, ref)
+
+        # writing profiles which were read gives the same file content
+        fpath2 = str(tmp_path / 'profiles_2.nc')
+        massbalance.MBProfiles.from_netcdf(fpath).to_netcdf(
+            fpath2, attrs=attrs)
+        with ncDataset(fpath) as nc1, ncDataset(fpath2) as nc2:
+            assert set(nc1.variables) == set(nc2.variables)
+            assert len(nc1.variables) == 20
+            for vn in nc1.variables:
+                np.testing.assert_array_equal(nc1.variables[vn][:],
+                                              nc2.variables[vn][:])
+            assert ({k: nc1.getncattr(k) for k in nc1.ncattrs()} ==
+                    {k: nc2.getncattr(k) for k in nc2.ncattrs()})
+
+        # a file of another version is not read
+        with ncDataset(fpath, 'a') as nc:
+            nc.mb_profiles_version = 0
+        with pytest.raises(InvalidWorkflowError, match='compute them again'):
+            massbalance.MBProfiles.from_netcdf(fpath)
+
+
 @pytest.mark.test_env("models_mb")
 class TestMassBalanceModels:
     def test_past_mb_model(self, hef_gdir):
