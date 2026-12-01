@@ -681,7 +681,6 @@ def oggm_static_paths():
         config['dl_cache_readonly'] = False
         config['tmp_dir'] = os.path.join(dldir, 'tmp')
         config['rgi_dir'] = os.path.join(dldir, 'rgi')
-        config['test_dir'] = os.path.join(dldir, 'tests')
         config['has_internet'] = True
         config.filename = CONFIG_FILE
         config.write()
@@ -696,7 +695,7 @@ def oggm_static_paths():
 
     # Check that all keys are here
     for k in ['dl_cache_dir', 'dl_cache_readonly', 'tmp_dir',
-              'rgi_dir', 'test_dir', 'has_internet']:
+              'rgi_dir', 'has_internet']:
         if k not in config:
             raise InvalidParamsError('The oggm config file ({}) should have '
                                      'an entry for {}.'.format(CONFIG_FILE, k))
