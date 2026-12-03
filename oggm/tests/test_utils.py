@@ -4060,6 +4060,61 @@ class TestDownloadCacheAtomicity:
         with open(out) as f:
             assert f.read() == "complete"
 
+    def _orphan(self, path, age_h):
+        """Write a temp file with the given path and age."""
+        utils.mkdir(os.path.dirname(path))
+        with open(path, "w") as f:
+            f.write("rubbish")
+        old = time.time() - age_h * 3600
+        os.utime(path, (old, old))
+        return path
+
+    @staticmethod
+    def _successful_write(path):
+        with open(path, "w") as f:
+            f.write("complete")
+        return path
+
+    def test_sweeping_of_old_orphans(self):
+        orphan = self._orphan(f"{self.final}.tmp{os.getpid() + 1}", 25)
+        _downloads._cached_download_helper(self.name, self._successful_write)
+        assert not os.path.exists(orphan)
+
+        # # cache hit
+        self._successful_write(self._orphan(self.final, 0))
+        orphan = self._orphan(f"{self.final}.tmp{os.getpid() + 1}", 25)
+
+        def never(path):
+            raise AssertionError("cache hit must not download")
+
+        assert _downloads._cached_download_helper(self.name, never) == (
+            self.final
+        )
+        assert not os.path.exists(orphan)
+
+    @pytest.mark.parametrize("cached", [False, True])
+    def test_live_download_is_never_swept(self, cached):
+        # a slow download in another process, written to 23 h ago
+        if cached:
+            self._successful_write(self._orphan(self.final, 0))
+        live = self._orphan(f"{self.final}.tmp{os.getpid() + 1}", 23)
+        _downloads._cached_download_helper(self.name, self._successful_write)
+        assert os.path.exists(live)
+
+    def test_sweep_only_touches_its_own_entry(self):
+        other = self._orphan(
+            os.path.join(os.path.dirname(self.final), "other.txt.tmp1"), 25
+        )
+        _downloads._cached_download_helper(self.name, self._successful_write)
+        assert os.path.exists(other)
+
+    def test_readonly_cache_is_never_swept(self):
+        self._successful_write(self._orphan(self.final, 0))
+        orphan = self._orphan(f"{self.final}.tmp{os.getpid() + 1}", 25)
+        cfg.PARAMS["dl_cache_readonly"] = True
+        _downloads._cached_download_helper(self.name, self._successful_write)
+        assert os.path.exists(orphan)
+
     def test_two_writers_one_entry(self, monkeypatch):
         """Check concurrent downloads don't write to the same file."""
         pid = os.getpid()

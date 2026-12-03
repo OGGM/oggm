@@ -219,6 +219,29 @@ def _is_complete(path: str) -> bool:
             return f.read() == bytes(1024)
     return True
 
+_CACHE_MAX_AGE = 24 * 3600  # Set high enough to not delete an ongoing download
+
+
+def _delete_stale_cache(path: str) -> None:
+    """Delete stale temporary files from the cache.
+
+    Catches files leftover from ``SIGKILL`` or OOM. Age is measured from
+    the last write.
+
+    Parameters
+    ----------
+    path : str
+        The path to the cached file.
+    """
+    cutoff = time.time() - _CACHE_MAX_AGE
+    for tmp in glob.glob(glob.escape(path) + ".tmp*"):
+        try:
+            if os.path.getmtime(tmp) < cutoff:
+                os.remove(tmp)
+        except OSError:
+            # another process got there first
+            pass
+
 
 def _is_cache_hit(path: str) -> bool:
     """Check if a cached file exists and is complete.
@@ -309,10 +332,15 @@ def _cached_download_helper(
 
     fb_path = os.path.join(fb_cache_dir, cache_obj_name)
     if not reset and _is_cache_hit(fb_path):
+        _delete_stale_cache(fb_path)
         return fb_path
 
     cache_path = os.path.join(cache_dir, cache_obj_name)
     if not reset and _is_cache_hit(cache_path):
+        # A job resubmitted soon after a kill re-downloads while its
+        # orphan is still young, and every later call is a hit.
+        if not cache_ro:
+            _delete_stale_cache(cache_path)
         return cache_path
 
     if cache_ro:
@@ -328,6 +356,7 @@ def _cached_download_helper(
                                   "`has_internet` is False.")
 
     mkdir(os.path.dirname(cache_path))
+    _delete_stale_cache(cache_path)
 
     # so a killed process can never leave a truncated file in cache, and
     # prevent concurrent downloads by using the pid
