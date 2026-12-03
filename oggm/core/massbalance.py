@@ -1762,6 +1762,25 @@ class MonthlyTIModel(MassBalanceModel):
         return out
 
 
+def _check_for_full_daily_years(years, months, days, use_leap_years=True):
+    """Checks that daily data covers full calendar years (01.01. - 31.12.)."""
+    nr_of_days = 0
+    for yr in np.arange(years[0], years[-1] + 1):
+        nr_of_days += get_days_of_year(yr, use_leap_years=use_leap_years)
+    len_data_ok = len(years) == nr_of_days
+    months_ok = (months[0] == 1) and (months[-1] == 12)
+    days_ok = (days[0] == 1) and (days[-1] == 31)
+    if not months_ok or not days_ok or not len_data_ok:
+        raise InvalidWorkflowError(
+            "We now work exclusively with full calendar years (01.01. - "
+            "31.12.). Check provided climate data!\nYour current selection: "
+            f"{days[0]:02d}.{months[0]:02d}.{years[0]:04d} - "
+            f"{days[-1]:02d}.{months[-1]:02d}.{years[-1]:04d}"
+            f"\nYour data has {len(years)} timestamps, but we expect "
+            f"{nr_of_days}."
+        )
+
+
 class DailyTIModel(MonthlyTIModel):
     """Daily temperature index model."""
 
@@ -1868,22 +1887,8 @@ class DailyTIModel(MonthlyTIModel):
         )
 
     def _check_for_full_years(self):
-        # We check for full calendar years
-        nr_of_days = 0
-        for yr in np.arange(self.years[0], self.years[-1] + 1):
-            nr_of_days += self.days_in_year(yr)
-        len_data_ok = len(self.years) == nr_of_days
-        months_ok = (self.months[0] == 1) and (self.months[-1] == 12)
-        days_ok = (self.days[0] == 1) and (self.days[-1] == 31)
-        if not months_ok or not days_ok or not len_data_ok:
-            raise InvalidWorkflowError(
-                "We now work exclusively with full calendar years (01.01. - "
-                "31.12.). Check provided climate data!\nYour current selection: "
-                f"{self.days[0]:02d}.{self.months[0]:02d}.{self.years[0]:04d} - "
-                f"{self.days[-1]:02d}.{self.months[-1]:02d}.{self.years[-1]:04d}"
-                f"\nYour data has {len(self.years)} timestamps, but we expect "
-                f"{nr_of_days}."
-            )
+        _check_for_full_daily_years(self.years, self.months, self.days,
+                                    use_leap_years=self.use_leap_years)
 
     def get_annual_climate(self, heights, year=None):
         t, tmelt, prcp, prcpsol = self._get_2d_annual_climate(heights, year)
@@ -6329,6 +6334,134 @@ def apparent_mb_from_any_mb(gdir, settings_filesuffix='',
                                 float(firn_volume_m3))
 
     gdir.write_store(fls, 'inversion_flowlines', filesuffix=output_filesuffix)
+
+
+def _mb_profiles_filepath(gdir, filename='climate_historical',
+                          input_filesuffix='_daily'):
+    """Path of the mass balance profiles of a climate file.
+
+    Each climate file has its own profiles file, named after it: e.g.
+    ``mb_profiles_climate_historical_daily.nc``.
+    """
+    return gdir.get_filepath('mb_profiles',
+                             filesuffix=f'_{filename}{input_filesuffix}')
+
+
+def _climate_file_stamp(fpath):
+    """Size (bytes) and modification time (s) of a climate file.
+
+    Stored in the mass balance profiles, to recognize later if the climate
+    file they were computed from is still the same.
+    """
+    st = os.stat(fpath)
+    return st.st_size, st.st_mtime
+
+
+def _mb_profiles_fit_climate_file(attrs, fpath):
+    """If mass balance profiles were computed from this climate file.
+
+    Parameters
+    ----------
+    attrs : dict
+        the attributes of the profiles (``MBProfiles.attrs``).
+    fpath : str
+        the path to the climate file.
+
+    Returns
+    -------
+    True if the climate file has the size and the modification time it had
+    when the profiles were computed. The time has to agree within two
+    seconds only: copies and archives do not always keep it exactly.
+    """
+    try:
+        size, mtime = _climate_file_stamp(fpath)
+        return (int(attrs['climate_file_size']) == size and
+                abs(float(attrs['climate_file_mtime']) - mtime) <= 2)
+    except (OSError, KeyError):
+        # no climate file, or no information about it
+        return False
+
+
+@entity_task(log, writes=['mb_profiles'])
+def process_mb_profiles(gdir, settings_filesuffix='',
+                        filename='climate_historical',
+                        input_filesuffix='_daily', temp_melt=0.,
+                        use_leap_years=True, check_climate_data=True):
+    """Computes the mass balance profiles of a daily climate file.
+
+    The profiles (:py:class:`oggm.core.massbalance.MBProfiles`) contain the
+    monthly and annual sums of the daily climate needed by the
+    :py:class:`oggm.core.massbalance.DailyTIModel`, so that monthly and annual
+    mass balance can be computed without going through all the days. They
+    are written to the glacier directory, in a file named after the climate
+    file (e.g. ``mb_profiles_climate_historical_daily.nc``).
+
+    The profiles depend on the temperature thresholds ``temp_melt`` (given
+    here), ``temp_all_solid`` and ``temp_all_liq`` (from the settings), and
+    on the climate file. If one of them changes, run this task again.
+
+    Parameters
+    ----------
+    gdir : :py:class:`oggm.GlacierDirectory`
+        the glacier directory to process
+    settings_filesuffix : str
+        You can use a different set of settings by providing a filesuffix.
+        This is useful for sensitivity experiments. Code-wise the
+        settings_filesuffix is set in the @entity-task decorater.
+    filename : str, default 'climate_historical'
+        the BASENAME of the daily climate file.
+    input_filesuffix : str, default '_daily'
+        the filesuffix of the daily climate file.
+    temp_melt : float, default 0.0
+        the threshold for the air temperature above which melt is assumed to
+        occur (the default is the one of the ``DailyTIModel``).
+    use_leap_years : bool, default True
+        if the calendar of the climate file uses leap years (the default is
+        the one of the ``DailyTIModel``). Only used to check the climate
+        data.
+    check_climate_data : bool, default True
+        if True, check that the climate file covers full calendar years
+        (01.01. - 31.12.) without missing days. If False, the profiles of
+        the first and last year (or month) only contain the days which are
+        in the file.
+    """
+    fpath = gdir.get_filepath(filename, filesuffix=input_filesuffix)
+    if not os.path.exists(fpath):
+        raise InvalidWorkflowError(f'The climate file {fpath} does not '
+                                   'exist: the mass balance profiles cannot '
+                                   'be computed.')
+    size, mtime = _climate_file_stamp(fpath)
+    with ncDataset(fpath, mode='r') as nc:
+        years, months, days = decode_time_axis(nc.variables['time'])
+        # missing values must not be used as numbers
+        temp = np.ma.filled(nc.variables['temp'][:].astype(np.float64), np.nan)
+        prcp = np.ma.filled(nc.variables['prcp'][:].astype(np.float64), np.nan)
+        ref_hgt = nc.ref_hgt
+        climate_source = nc.climate_source
+    if check_climate_data:
+        _check_for_full_daily_years(years, months, days,
+                                    use_leap_years=use_leap_years)
+
+    profiles = MBProfiles(temp, prcp, years, months,
+                          temp_melt=temp_melt,
+                          temp_all_solid=gdir.settings['temp_all_solid'],
+                          temp_all_liq=gdir.settings['temp_all_liq'])
+    attrs = {
+        'description': 'Monthly and annual profiles of the daily climate, '
+                       'for the DailyTIModel',
+        'oggm_version': __version__,
+        'climate_filename': filename,
+        'climate_input_filesuffix': input_filesuffix,
+        'climate_source': climate_source,
+        'climate_file_size': np.int64(size),
+        'climate_file_mtime': np.float64(mtime),
+        'ref_hgt': ref_hgt,
+        # netCDF has no boolean attributes
+        'use_leap_years': int(use_leap_years),
+    }
+    fp = _mb_profiles_filepath(gdir, filename=filename,
+                               input_filesuffix=input_filesuffix)
+    profiles.to_netcdf(fp, attrs=attrs)
 
 
 @entity_task(log)

@@ -268,6 +268,12 @@ BASENAMES['inversion_flowlines'] = ('inversion_flowlines.pkl', _doc)
 _doc = 'The historical monthly climate timeseries stored in a netCDF file.'
 BASENAMES['climate_historical'] = ('climate_historical.nc', _doc)
 
+_doc = ('The monthly and annual mass balance profiles of a daily climate '
+        'file, computed by ``process_mb_profiles`` and used by the '
+        '``DailyTIModel``. One file per daily climate file, named after it '
+        '(e.g. ``mb_profiles_climate_historical_daily.nc``).')
+BASENAMES['mb_profiles'] = ('mb_profiles.nc', _doc)
+
 _doc = "A dict containing the glacier's mass balance calibration parameters."
 BASENAMES['mb_calib'] = ('mb_calib.json', _doc)
 

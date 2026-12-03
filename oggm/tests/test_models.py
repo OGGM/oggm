@@ -890,6 +890,291 @@ class TestMBProfiles:
 
 
 @pytest.mark.test_env("models_mb")
+class TestMBProfilesTask:
+    """The task writing the profiles of a daily climate file."""
+
+    @pytest.fixture
+    def gdir(self, hef_gdir, case_dir):
+        """An own copy for each test: they add and change files."""
+        gdir = tasks.copy_to_basedir(hef_gdir, base_dir=case_dir, setup='all')
+        tasks.process_gswp3_w5e5_data(gdir, daily=True)
+        tasks.process_mb_profiles(gdir)
+        return gdir
+
+    @staticmethod
+    def _fpath(gdir, name='climate_historical_daily'):
+        return os.path.join(gdir.dir, f'mb_profiles_{name}.nc')
+
+    def test_profiles(self, gdir):
+        # one file, named after the climate file
+        assert glob.glob(os.path.join(gdir.dir, 'mb_profiles*')) == [
+            self._fpath(gdir)]
+        assert massbalance._mb_profiles_filepath(gdir) == self._fpath(gdir)
+
+        fp_clim = gdir.get_filepath('climate_historical', filesuffix='_daily')
+        profiles = massbalance.MBProfiles.from_netcdf(self._fpath(gdir))
+        assert profiles.temp_melt == 0
+        assert profiles.temp_all_solid == gdir.settings['temp_all_solid']
+        assert profiles.temp_all_liq == gdir.settings['temp_all_liq']
+        np.testing.assert_array_equal(profiles.annual.key,
+                                      np.arange(1901, 2020))
+        assert len(profiles.monthly.key) == 119 * 12
+        assert profiles.annual.n_days.sum() == 43464
+        attrs = profiles.attrs
+        with utils.ncDataset(fp_clim) as nc:
+            assert attrs['ref_hgt'] == nc.ref_hgt
+            assert attrs['climate_source'] == nc.climate_source
+        assert attrs['climate_source'] == 'GSWP3_W5E5_daily'
+        assert attrs['climate_filename'] == 'climate_historical'
+        assert attrs['climate_input_filesuffix'] == '_daily'
+        assert attrs['use_leap_years'] == 1
+        assert attrs['oggm_version'] == oggm.__version__
+        assert attrs['climate_file_size'] == os.path.getsize(fp_clim)
+        assert_allclose(attrs['climate_file_mtime'], os.path.getmtime(fp_clim))
+        assert massbalance._mb_profiles_fit_climate_file(attrs, fp_clim)
+
+        # They give the climate of the daily model
+        ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
+        temp_bias, prcp_fac = -0.7, 1.8
+        mb_mod = massbalance.DailyTIModel(gdir, settings_filesuffix='_daily',
+                                          check_calib_params=False,
+                                          temp_bias=temp_bias,
+                                          prcp_fac=prcp_fac)
+        heights = np.linspace(1500, 4500, 31)
+        tau = temp_bias + mb_mod.grad[0] * (heights - attrs['ref_hgt'])
+        for yr in [1901, 1960, 2000, 2019]:
+            ref = mb_mod.get_annual_climate(heights, year=yr)
+            t, tmelt, prcp, prcpsol = profiles.get_annual_climate(tau, yr)
+            for r, o in zip(ref, [t, tmelt, prcp * prcp_fac,
+                                  prcpsol * prcp_fac]):
+                assert_allclose(o, r, rtol=1e-10, atol=1e-8)
+            for m in [1, 2, 7, 12]:
+                ref = mb_mod.get_monthly_climate(
+                    heights, year=date_to_floatyear(yr, m))
+                t, tmelt, prcp, prcpsol = profiles.get_monthly_climate(tau, yr,
+                                                                       m)
+                for r, o in zip(ref, [t, tmelt, prcp * prcp_fac,
+                                      prcpsol * prcp_fac]):
+                    assert_allclose(o, r, rtol=1e-10, atol=1e-8)
+
+    def test_task(self, gdir):
+        from oggm.utils import ncDataset
+
+        def content():
+            with ncDataset(self._fpath(gdir)) as nc:
+                nc.set_auto_mask(False)
+                return ({k: nc.variables[k][:] for k in nc.variables},
+                        {k: nc.getncattr(k) for k in nc.ncattrs()})
+
+        # Running it again changes nothing
+        ref_vars, ref_attrs = content()
+        assert len(ref_vars) == 20
+        tasks.process_mb_profiles(gdir)
+        workflow.execute_entity_task(tasks.process_mb_profiles, [gdir])
+        out_vars, out_attrs = content()
+        assert out_attrs == ref_attrs
+        for k in ref_vars:
+            np.testing.assert_array_equal(out_vars[k], ref_vars[k])
+
+        # also with multiprocessing
+        os.remove(self._fpath(gdir))
+        cfg.PARAMS['use_multiprocessing'] = True
+        cfg.PARAMS['mp_processes'] = 2
+        workflow.execute_entity_task(tasks.process_mb_profiles, [gdir])
+        cfg.PARAMS['use_multiprocessing'] = False
+        out_vars, out_attrs = content()
+        assert out_attrs == ref_attrs
+        for k in ref_vars:
+            np.testing.assert_array_equal(out_vars[k], ref_vars[k])
+
+        # Other thresholds give other profiles, in the same file
+        ModelSettings(gdir, filesuffix='_cold', parent_filesuffix='')
+        gdir.settings_filesuffix = '_cold'
+        gdir.settings['temp_all_solid'] = -1.
+        gdir.settings['temp_all_liq'] = 3.
+        gdir.settings_filesuffix = ''
+        tasks.process_mb_profiles(gdir, settings_filesuffix='_cold',
+                                  temp_melt=-1.5, use_leap_years=True)
+        out_vars, out_attrs = content()
+        assert (out_attrs['temp_melt'], out_attrs['temp_all_solid'],
+                out_attrs['temp_all_liq']) == (-1.5, -1., 3.)
+        assert_allclose(out_vars['annual_melt_x'],
+                        ref_vars['annual_melt_x'] - 1.5)
+        # the solid precipitation of a year starts to decrease at
+        # temp_all_solid - (temperature of its warmest wet day) and is zero
+        # from temp_all_liq - (temperature of its coldest wet day) on
+        s_ref = ref_vars['annual_sol_start']
+        s_out = out_vars['annual_sol_start']
+        assert_allclose(out_vars['annual_sol_x'][s_out[:-1]],
+                        ref_vars['annual_sol_x'][s_ref[:-1]] - 1)
+        assert_allclose(out_vars['annual_sol_x'][s_out[1:] - 1],
+                        ref_vars['annual_sol_x'][s_ref[1:] - 1] + 1)
+        np.testing.assert_array_equal(out_vars['annual_prcp_sum'],
+                                      ref_vars['annual_prcp_sum'])
+        assert glob.glob(os.path.join(gdir.dir, 'mb_profiles*')) == [
+            self._fpath(gdir)]
+
+    def test_other_climate_files(self, gdir):
+        ref = massbalance.MBProfiles.from_netcdf(self._fpath(gdir))
+
+        # another filesuffix
+        tasks.process_gswp3_w5e5_data(gdir, daily=True, y0=2000, y1=2009,
+                                      output_filesuffix='_short')
+        tasks.process_mb_profiles(gdir, input_filesuffix='_daily_short')
+        fp = self._fpath(gdir, 'climate_historical_daily_short')
+        assert os.path.exists(fp)
+        assert massbalance._mb_profiles_filepath(
+            gdir, input_filesuffix='_daily_short') == fp
+        short = massbalance.MBProfiles.from_netcdf(fp)
+        np.testing.assert_array_equal(short.annual.key, np.arange(2000, 2010))
+        assert short.attrs['climate_input_filesuffix'] == '_daily_short'
+        tau = np.linspace(-10, 10, 21)
+        assert_allclose(short.get_annual_series(tau, [2000, 2009]),
+                        ref.get_annual_series(tau, [2000, 2009]),
+                        rtol=1e-10, atol=1e-8)
+
+        # another file
+        fp_clim = gdir.get_filepath('gcm_data', filesuffix='_fake_daily')
+        shutil.copyfile(gdir.get_filepath('climate_historical',
+                                          filesuffix='_daily_short'), fp_clim)
+        with utils.ncDataset(fp_clim, 'a') as nc:
+            nc.climate_source = 'FAKE-GCM_ssp585'
+        tasks.process_mb_profiles(gdir, filename='gcm_data',
+                                  input_filesuffix='_fake_daily')
+        fp = self._fpath(gdir, 'gcm_data_fake_daily')
+        assert massbalance._mb_profiles_filepath(
+            gdir, filename='gcm_data', input_filesuffix='_fake_daily') == fp
+        gcm = massbalance.MBProfiles.from_netcdf(fp)
+        assert gcm.attrs['climate_source'] == 'FAKE-GCM_ssp585'
+        assert gcm.attrs['climate_filename'] == 'gcm_data'
+        assert massbalance._mb_profiles_fit_climate_file(gcm.attrs, fp_clim)
+        np.testing.assert_array_equal(gcm.annual.melt.y, short.annual.melt.y)
+
+        # each climate file has its own profiles, the first ones are as before
+        assert len(glob.glob(os.path.join(gdir.dir, 'mb_profiles*'))) == 3
+        out = massbalance.MBProfiles.from_netcdf(self._fpath(gdir))
+        assert out.attrs == ref.attrs
+        np.testing.assert_array_equal(out.annual.sol.y, ref.annual.sol.y)
+
+    def test_fit_climate_file(self, gdir, case_dir):
+        fit = massbalance._mb_profiles_fit_climate_file
+        fp_clim = gdir.get_filepath('climate_historical', filesuffix='_daily')
+        attrs = massbalance.MBProfiles.from_netcdf(self._fpath(gdir)).attrs
+        assert fit(attrs, fp_clim)
+
+        # Copies of the directory keep the profiles valid
+        for setup in ['run', 'inversion', 'all']:
+            base_dir = os.path.join(case_dir, 'copy_' + setup)
+            new_gdir = tasks.copy_to_basedir(gdir, base_dir=base_dir,
+                                             setup=setup)
+            assert os.path.exists(self._fpath(new_gdir))
+            assert fit(
+                massbalance.MBProfiles.from_netcdf(self._fpath(new_gdir)).attrs,
+                new_gdir.get_filepath('climate_historical',
+                                      filesuffix='_daily'))
+        # ... and so does a tar file
+        base_dir = os.path.join(case_dir, 'from_tar')
+        utils.gdir_to_tar(gdir, base_dir=base_dir, delete=False)
+        new_gdir = oggm.GlacierDirectory(gdir.rgi_id, base_dir=base_dir,
+                                         from_tar=True)
+        assert new_gdir.dir != gdir.dir
+        assert fit(
+            massbalance.MBProfiles.from_netcdf(self._fpath(new_gdir)).attrs,
+            new_gdir.get_filepath('climate_historical', filesuffix='_daily'))
+
+        # The time of the file only has to fit within two seconds
+        mtime = os.path.getmtime(fp_clim)
+        os.utime(fp_clim, (mtime + 1.5, mtime + 1.5))
+        assert fit(attrs, fp_clim)
+        os.utime(fp_clim, (mtime - 1.5, mtime - 1.5))
+        assert fit(attrs, fp_clim)
+        os.utime(fp_clim, (mtime + 10, mtime + 10))
+        assert not fit(attrs, fp_clim)
+        os.utime(fp_clim, (mtime - 10, mtime - 10))
+        assert not fit(attrs, fp_clim)
+        os.utime(fp_clim, (mtime, mtime))
+        assert fit(attrs, fp_clim)
+
+        # A new climate file needs new profiles
+        tasks.process_gswp3_w5e5_data(gdir, daily=True, y0=1950)
+        assert not fit(attrs, fp_clim)
+        # the profiles in the directory are the old ones, until the task
+        # is run again
+        assert not fit(
+            massbalance.MBProfiles.from_netcdf(self._fpath(gdir)).attrs,
+            fp_clim)
+        tasks.process_mb_profiles(gdir)
+        new_attrs = massbalance.MBProfiles.from_netcdf(
+            self._fpath(gdir)).attrs
+        assert fit(new_attrs, fp_clim)
+        # also if it was written at the same time
+        os.utime(fp_clim, (mtime, mtime))
+        assert not fit(attrs, fp_clim)
+
+        # No climate file, or profiles which know nothing about it
+        os.remove(fp_clim)
+        assert not fit(new_attrs, fp_clim)
+        assert not fit({}, self._fpath(gdir))
+        assert not fit({'climate_file_size': 1}, self._fpath(gdir))
+
+    def test_wrong_climate_files(self, gdir):
+        from oggm.utils import ncDataset
+
+        # no file
+        with pytest.raises(InvalidWorkflowError, match='does not exist'):
+            tasks.process_mb_profiles(gdir, input_filesuffix='_not_there')
+        # monthly data
+        with pytest.raises(InvalidWorkflowError, match='full calendar years'):
+            tasks.process_mb_profiles(gdir, input_filesuffix='')
+        # a calendar without leap years is not what the file has
+        with pytest.raises(InvalidWorkflowError, match='full calendar years'):
+            tasks.process_mb_profiles(gdir, use_leap_years=False)
+
+        # not full years
+        fp_clim = gdir.get_filepath('climate_historical', filesuffix='_daily')
+        with xr.open_dataset(fp_clim) as ds:
+            ds = ds.isel(time=slice(0, -10)).load()
+        gdir.write_climate_file(ds.time.values, ds.prcp.values, ds.temp.values,
+                                ds.ref_hgt, ds.ref_pix_lon, ds.ref_pix_lat,
+                                source='cut', filesuffix='_daily_cut',
+                                daily=True)
+        with pytest.raises(InvalidWorkflowError, match='full calendar years'):
+            tasks.process_mb_profiles(gdir, input_filesuffix='_daily_cut')
+        # the check can be switched off: the last year (and month) then
+        # only has the days of the file
+        tasks.process_mb_profiles(gdir, input_filesuffix='_daily_cut',
+                                  check_climate_data=False)
+        fp_cut = self._fpath(gdir, 'climate_historical_daily_cut')
+        cut = massbalance.MBProfiles.from_netcdf(fp_cut)
+        ref = massbalance.MBProfiles.from_netcdf(self._fpath(gdir))
+        np.testing.assert_array_equal(cut.annual.key, ref.annual.key)
+        np.testing.assert_array_equal(cut.annual.n_days[:-1],
+                                      ref.annual.n_days[:-1])
+        assert cut.annual.n_days[-1] == 355
+        assert cut.monthly.n_days[-1] == 21
+        tau = np.linspace(-10, 10, 21)
+        assert_allclose(cut.get_annual_series(tau, [1901, 2018]),
+                        ref.get_annual_series(tau, [1901, 2018]),
+                        rtol=1e-10, atol=1e-8)
+        os.remove(fp_cut)
+
+        # invalid values
+        for vn, value, match in [('temp', np.nan, 'invalid'),
+                                 ('prcp', np.nan, 'invalid'),
+                                 ('prcp', -1., 'negative')]:
+            fp_bad = gdir.get_filepath('climate_historical',
+                                       filesuffix='_daily_bad')
+            shutil.copyfile(fp_clim, fp_bad)
+            with ncDataset(fp_bad, 'a') as nc:
+                nc.variables[vn][1000] = value
+            with pytest.raises(InvalidParamsError, match=match):
+                tasks.process_mb_profiles(gdir, input_filesuffix='_daily_bad')
+        # the failed calls have written nothing
+        assert glob.glob(os.path.join(gdir.dir, 'mb_profiles*')) == [
+            self._fpath(gdir)]
+
+
+@pytest.mark.test_env("models_mb")
 class TestMassBalanceModels:
     def test_past_mb_model(self, hef_gdir):
 
