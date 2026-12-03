@@ -603,7 +603,8 @@ def oggm_urlretrieve(
     InvalidParamsError
         If the URL is not in ``cfg.PARAMS['download_url_allowlist']``.
     DownloadOutageError
-        If the URL's host failed within the last 120 s (see
+        On a cache miss, if the URL or its host failed within the last
+        ``_DEAD_HOST_TTL`` seconds (see ``_DEAD_URLS`` and
         ``_DEAD_HOSTS``).
     HttpDownloadError, HttpContentTooShortError
         From the underlying download, see
@@ -619,12 +620,17 @@ def oggm_urlretrieve(
         # here rather than in file_downloader, so cache hits still work.
         # The fast-fail is an outage too, so it is recorded in OUTAGES.
         host = urlparse(url).netloc
-        if _DEAD_HOSTS.get(host, 0) > time.monotonic():
-            # If the host is dead, raise an error
-            err = DownloadOutageError(url, 0, f"{host} failed recently")
+        now = time.monotonic()
+        dead = (
+            host
+            if _DEAD_HOSTS.get(host, 0) > now
+            else url if _DEAD_URLS.get(url, 0) > now else None
+        )
+        if dead:
+            err = DownloadOutageError(url, 0, f"{dead} failed recently")
             OUTAGES.append((url, str(err)))
             raise err
-        logger.info("Downloading %s to %s..." % (url, cache_path))
+        logger.info(f"Downloading {url} to {cache_path}...")
         try:
             _requests_urlretrieve(url, cache_path, reporthook, auth, timeout)
         except requests.exceptions.InvalidSchema:
@@ -700,7 +706,9 @@ def _aws_file_download_unlocked(aws_path, cache_name=None, reset=False):
     return _cached_download_helper(cache_obj_name, _dlf, reset)
 
 
-_DEAD_HOSTS = {} # netloc -> time.monotonic() until which to fail fast
+_DEAD_HOST_TTL = 120  # Timeout when host is unreachable
+_DEAD_HOSTS = {}  # file misbehaviour (5xx, truncation, stalled read)
+_DEAD_URLS = {}
 
 # (url, message) is appended per-process before every
 # `raise DownloadOutageError`, so the test suite can label failures
@@ -720,10 +728,16 @@ def file_downloader(
     """A slightly better downloader: it tries more than once.
     
     Downloads a file, retrying transient errors and signalling outages.
-    Transient errors (5xx, connection errors, timeouts, truncated bodies,
-    and FTPS errors) are retried. Once the retries are exhausted, the
-    host is marked dead for 120 s and a :py:class:`DownloadOutageError`
-    is raised. Until then, any download from that host fails at once.
+    Transient errors (5xx, connection errors, timeouts, truncated
+    bodies, and FTPS errors) are retried. Once the retries are
+    exhausted, a host or URL is marked dead for 120 seconds and a :py:class:`DownloadOutageError` is raised. During this time,
+    improperly cached downloads fail at once.
+    
+    .. note::
+        What is marked as "dead" depends on the last error:
+            
+            - host: connection errors, timeouts, unreachable server
+            - URL: 5xx responses, truncated bodies and read timeouts
 
     Parameters
     ----------
@@ -755,7 +769,8 @@ def file_downloader(
     ------
     DownloadOutageError
         If a transient error persists over ``retry_max`` attempts, or
-        (with ``attempts=0``) if the host failed within the last 120 s.
+        (with ``attempts=0``) if the URL or its host failed within the
+        last ``_DEAD_HOST_TTL`` seconds.
     HttpDownloadError
         On any other 4xx response, without retrying.
     InvalidParamsError
@@ -814,7 +829,14 @@ def file_downloader(
             )
             time.sleep(wait)
 
-    _DEAD_HOSTS[urlparse(www_path).netloc] = time.monotonic() + 120
+    deadline = time.monotonic() + _DEAD_HOST_TTL
+    if isinstance(
+        last,
+        (HttpDownloadError, HttpContentTooShortError, requests.ReadTimeout),
+    ):
+        _DEAD_URLS[www_path] = deadline
+    else:
+        _DEAD_HOSTS[urlparse(www_path).netloc] = deadline
     err = DownloadOutageError(www_path, retry_max, last)
     OUTAGES.append((www_path, str(err)))
     raise err from last

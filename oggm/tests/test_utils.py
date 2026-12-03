@@ -34,7 +34,7 @@ from oggm.exceptions import (InvalidParamsError, InvalidDEMError,
                              InvalidWorkflowError,
                              DownloadVerificationFailedException,
                              DownloadOutageError, HttpDownloadError,
-                             HttpContentTooShortError)
+                             HttpContentTooShortError, FTPSDownloadError)
 from oggm.core import flowline
 
 salem = pytest.importorskip('salem')
@@ -4180,6 +4180,7 @@ class TestDownloadCacheAtomicity:
         cfg.PARAMS["download_url_allowlist"] = []
         monkeypatch.setattr(_downloads.time, "sleep", lambda s: None)
         monkeypatch.setattr(_downloads, "_DEAD_HOSTS", {})
+        monkeypatch.setattr(_downloads, "_DEAD_URLS", {}, raising=False)
         url = f"http://127.0.0.1:{server.server_port}/short.bin"
         try:
             with pytest.raises(DownloadOutageError):
@@ -4214,6 +4215,7 @@ class TestDownloadRetries:
         utils.mkdir(cfg.PATHS["dl_cache_dir"])
         utils.mkdir(cfg.PATHS["working_dir"])
         monkeypatch.setattr(_downloads, "_DEAD_HOSTS", {})
+        monkeypatch.setattr(_downloads, "_DEAD_URLS", {}, raising=False)
         self.sleeps = []
         monkeypatch.setattr(_downloads.time, "sleep", self.sleeps.append)
 
@@ -4307,16 +4309,22 @@ class TestDownloadRetries:
             utils.file_downloader(self.URL)
         assert len(calls) == 3
 
-    def test_dead_host_fails_fast_but_serves_cache(self, monkeypatch):
-        import requests
-
+    @pytest.mark.parametrize(
+        "make_err",
+        [
+            lambda: __import__("requests").ConnectionError("down"),
+            lambda: __import__("requests").ConnectTimeout("no answer"),
+            lambda: FTPSDownloadError("refused"),
+        ],
+    )
+    def test_dead_host_fails_fast_but_serves_cache(self, monkeypatch, make_err):
         cfg.PARAMS["has_internet"] = True
         cfg.PARAMS["download_url_allowlist"] = []
         calls = []
 
         def net(url, *args):
             calls.append(url)
-            raise requests.ConnectionError("down")
+            raise make_err()
 
         monkeypatch.setattr(_downloads, "_requests_urlretrieve", net)
         with pytest.raises(DownloadOutageError):
@@ -4337,6 +4345,78 @@ class TestDownloadRetries:
         url = "https://example.com/dir/cached.txt"
         assert utils.file_downloader(url) == cached
         assert len(calls) == 3
+
+    @pytest.mark.parametrize(
+        "make_err",
+        [
+            lambda url: HttpDownloadError(503, url),
+            lambda url: HttpContentTooShortError(url),
+            lambda url: __import__("requests").ReadTimeout("stalled"),
+        ],
+    )
+    def test_url_level_failure_blocks_only_that_url(
+        self, monkeypatch, make_err
+    ):
+        """Check fast failures for URLs."""
+        cfg.PARAMS["has_internet"] = True
+        cfg.PARAMS["download_url_allowlist"] = []
+        calls = []
+
+        def net(url, *args):
+            calls.append(url)
+            raise make_err(url)
+
+        monkeypatch.setattr(_downloads, "_requests_urlretrieve", net)
+        with pytest.raises(DownloadOutageError):
+            utils.file_downloader(self.URL)
+        assert len(calls) == 3
+
+        # same URL, fails fast, no network call
+        with pytest.raises(DownloadOutageError) as exc:
+            utils.file_downloader(self.URL)
+        assert exc.value.attempts == 0
+        assert self.URL in str(exc.value)
+        assert len(calls) == 3
+
+        # another file on the same host still reaches the network
+        other = "https://example.com/dir/other.txt"
+        with pytest.raises(DownloadOutageError):
+            utils.file_downloader(other)
+        assert calls[3:] == [other] * 3
+
+    @pytest.mark.parametrize(
+        "make_err",
+        [
+            lambda url: HttpDownloadError(503, url),
+            lambda url: __import__("requests").ConnectionError("down"),
+        ],
+    )
+    def test_dead_url_and_host_expire_after_120_s(self, monkeypatch, make_err):
+        cfg.PARAMS["has_internet"] = True
+        cfg.PARAMS["download_url_allowlist"] = []
+        clock = [1000.0]
+        monkeypatch.setattr(_downloads.time, "monotonic", lambda: clock[0])
+        calls = []
+
+        def net(url, *args):
+            calls.append(url)
+            raise make_err(url)
+
+        monkeypatch.setattr(_downloads, "_requests_urlretrieve", net)
+        with pytest.raises(DownloadOutageError):
+            utils.file_downloader(self.URL)
+        assert len(calls) == 3
+
+        clock[0] += 119
+        with pytest.raises(DownloadOutageError) as exc:
+            utils.file_downloader(self.URL)
+        assert exc.value.attempts == 0
+
+        clock[0] += 2
+        with pytest.raises(DownloadOutageError) as exc:
+            utils.file_downloader(self.URL)
+        assert exc.value.attempts == 3
+        assert len(calls) == 6
 
     def test_classic_urlretrieve_takes_the_default_timeout(
         self, tmp_path, monkeypatch

@@ -68,8 +68,8 @@ class DownloadOutageError(RuntimeError):
     url : str
         The URL that failed.
     attempts : int
-        The number of attempts made. Zero means the host failed recently
-        and the download was skipped.
+        The number of attempts made. Zero means the URL or its host
+        failed recently and the download was skipped.
     last_error : str or Exception
         The last error. An exception is stored as its ``repr``.
     """
