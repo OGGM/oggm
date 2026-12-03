@@ -406,8 +406,9 @@ def _requests_urlretrieve(
     HttpDownloadError
         On any status other than 200.
     HttpContentTooShortError
-        If the body is shorter than its Content-Length or the connection
-        drops mid-body (``ChunkedEncodingError``).
+        If the body is shorter than its Content-Length, the connection
+        drops mid-body (``ChunkedEncodingError``), or the body stalls
+        past the read timeout (a ``ConnectionError`` in requests).
     """
 
     chunk_size = 128 * 1024
@@ -433,9 +434,15 @@ def _requests_urlretrieve(
                     chunk_count += 1
                     if reporthook:
                         reporthook(chunk_count, chunk_size, size)
-            except requests.exceptions.ChunkedEncodingError as err:
-                # urllib3 enforces Content-Length and raises this on a
-                # short body, so only one retry is needed
+            except (
+                requests.exceptions.ChunkedEncodingError,
+                requests.exceptions.ConnectionError,
+            ) as err:
+                # urllib3 enforces Content-Length and raises
+                # ChunkedEncodingError on a short body. requests raises a
+                # plain ConnectionError when the body stalls past the
+                # read timeout. The server answered, so both are a
+                # problem with this file, not the host.
                 raise HttpContentTooShortError(url) from err
             n_bytes = f.tell()
 

@@ -4690,6 +4690,45 @@ class TestDownloadRetries:
             utils.file_downloader(other)
         assert calls[3:] == [other] * 3
 
+    def test_stalled_body_blocks_only_that_url(self):
+        """A body that stalls past the read timeout reaches requests as a
+        plain ConnectionError, but it must block the URL, not the host."""
+        import http.server
+        import threading
+
+        release = threading.Event()
+
+        class StalledBody(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "1000000")
+                self.end_headers()
+                self.wfile.write(bytes(1000))
+                self.wfile.flush()
+                release.wait(10)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), StalledBody)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        cfg.PARAMS["has_internet"] = True
+        cfg.PARAMS["download_url_allowlist"] = []
+        host = f"127.0.0.1:{server.server_port}"
+        url = f"http://{host}/stalled.bin"
+        try:
+            with pytest.raises(DownloadOutageError) as exc:
+                utils.file_downloader(url, retry_max=2, timeout=0.5)
+        finally:
+            release.set()
+            server.shutdown()
+            server.server_close()
+
+        assert isinstance(exc.value.__cause__, HttpContentTooShortError)
+        assert url in _downloads._DEAD_URLS
+        assert host not in _downloads._DEAD_HOSTS
+
     @pytest.mark.parametrize(
         "make_err",
         [
