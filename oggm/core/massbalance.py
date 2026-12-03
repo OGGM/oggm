@@ -1775,6 +1775,283 @@ class MonthlyTIModel(MassBalanceModel):
             out[:, sl] = (mb - self.bias) / sec_in_year[sl] / self.ice_density
         return out
 
+    def _width_weighted_climate(self, heights, widths, years,
+                                time_resolution):
+        """Sums over the heights of ``width * climate``, for each time step.
+
+        Returns
+        -------
+        (prcpsol, tempformelt) : two arrays of shape (len(years),), with the
+        solid precipitation for a precipitation factor of one.
+        """
+        prcpsol = np.empty(len(years))
+        tempformelt = np.empty(len(years))
+
+        if self.has_fast_mb_series(time_resolution):
+            # All the time steps at once, as get_*_mb_series do
+            ny = len(years)
+            if time_resolution == 'annual':
+                iyears = np.floor(years).astype(np.int64)
+                months = np.tile(np.arange(1, 13), ny)
+                pok = self._climate_index(
+                    np.repeat(self._validated_years(iyears), 12), months)
+                # the length of the months of the requested years
+                myr = date_to_floatyear(np.repeat(iyears, 12), months)
+                n_per_step = 12
+            else:
+                y, m = floatyear_to_date(years)
+                pok = self._climate_index(self._validated_years(y), m)
+                myr = years
+                n_per_step = 1
+            days = np.asarray(self.days_in_month(myr))
+            w = widths[:, None]
+            step = max(1, _MB_SERIES_CHUNK_SIZE // (n_per_step * len(heights)))
+            for i0 in range(0, ny, step):
+                sl = slice(i0 * n_per_step, (i0 + step) * n_per_step)
+                _, tm, _, ps = self._get_2d_climate_for_index(heights, pok[sl])
+                tm = np.sum(tm * w, axis=0) * days[sl]
+                ps = np.sum(ps * w, axis=0)
+                sl = slice(i0, i0 + step)
+                prcpsol[sl] = ps.reshape(-1, n_per_step).sum(axis=1)
+                tempformelt[sl] = tm.reshape(-1, n_per_step).sum(axis=1)
+            return prcpsol / self._prcp_fac, tempformelt
+
+        # One call per time step
+        if time_resolution == 'annual':
+            get_climate = self.get_annual_climate
+        else:
+            get_climate = self.get_monthly_climate
+        for i, yr in enumerate(years):
+            _, tm, _, ps = get_climate(heights, year=yr)
+            prcpsol[i] = np.sum(ps * widths)
+            tempformelt[i] = np.sum(tm * widths)
+        return prcpsol / self._prcp_fac, tempformelt
+
+    def get_specific_mb_climate(self, heights=None, widths=None, fls=None,
+                                year=None, time_resolution='annual'):
+        """Glacier wide climate, from which the specific mass balance follows.
+
+        For a given glacier geometry, the specific mass balance of a time
+        step is linear in the melt factor and the precipitation factor::
+
+            specific_mb = prcp_fac * prcpsol - melt_f * tempformelt - bias
+
+        ``prcpsol`` and ``tempformelt`` are the width-weighted averages
+        over the glacier of the solid precipitation (for a precipitation
+        factor of one) and of the temperature above the melt threshold.
+        This method returns these two time series, in an object which also
+        applies the equation
+        (:py:meth:`SpecificMBClimate.get_specific_mb`). They depend on the
+        geometry, on the time steps and on the temperature bias, but not on
+        ``melt_f`` and ``prcp_fac``: a routine which evaluates many values
+        of these two parameters can get the series once and use the
+        equation, instead of calling ``get_specific_mb`` of the model each
+        time. The result is the same (up to round-off). With another
+        temperature bias or geometry, the series have to be computed again.
+
+        The specific mass balance is the one of ``get_specific_mb``, in mm
+        w.e. per year or month. ``bias`` is the residual bias of the model
+        for annual values; for a month it is its share of it
+        (``bias * sec_in_month / sec_in_year``).
+
+        The temperature bias and the precipitation factor of the model have
+        to be single values.
+
+        Parameters
+        ----------
+        heights : array_like, default None
+            Altitudes at which the climate will be computed.
+            Overridden by ``fls`` if provided.
+        widths : array_like, default None
+            Widths of the flowline (necessary for the weighted average).
+            Overridden by ``fls`` if provided.
+        fls : list[oggm.Flowline], default None
+            List of flowline instances. Alternative to heights and
+            widths, and overrides them if provided.
+        year : array_like[float] or float, default None
+            Year, or a range of years in "floating year" convention.
+        time_resolution : str
+            The resolution of the provided "floating year". Options are
+            'annual' or 'monthly'. Default is 'annual'.
+
+        Returns
+        -------
+        SpecificMBClimate
+            with the two series as attributes ``prcpsol`` (kg m-2, i.e. mm
+            w.e., per year or month) and ``tempformelt`` (K day per year or
+            month), the ``bias`` of each time step, and the method
+            ``get_specific_mb(melt_f, prcp_fac)`` which applies the
+            equation above.
+        """
+        if fls is not None:
+            heights = [fl.surface_h for fl in fls]
+            widths = [_specific_mb_widths(fl) for fl in fls]
+        else:
+            heights, widths = [heights], [widths]
+        return _specific_mb_climate([self] * len(heights), heights, widths,
+                                    year, time_resolution)
+
+
+def _specific_mb_widths(fl):
+    """The widths of a flowline, as weights of the specific mass balance."""
+    widths = fl.widths
+    try:
+        # For rect and parabola don't compute spec mb
+        widths = np.where(fl.thick > 0, widths, 0)
+    except AttributeError:
+        pass
+    return widths
+
+
+class SpecificMBClimate:
+    """The glacier wide climate of a fixed geometry, and the equation which
+    gives the specific mass balance from it.
+
+    Returned by ``get_specific_mb_climate`` of the temperature index models.
+    For each time step::
+
+        specific_mb = prcp_fac * prcpsol - melt_f * tempformelt - bias
+
+    which is what :py:meth:`get_specific_mb` computes, so that the equation
+    does not have to be written again. It is linear in the two parameters:
+    the derivative of the specific mass balance with respect to ``prcp_fac``
+    is ``prcpsol``, and with respect to ``melt_f`` it is ``-tempformelt``.
+
+    Attributes
+    ----------
+    years : array
+        the time steps (in the "floating year" convention).
+    time_resolution : str
+        'annual' or 'monthly'.
+    prcpsol : array
+        glacier wide (width-weighted) solid precipitation of each time
+        step, for a precipitation factor of one (kg m-2, i.e. mm w.e.).
+    tempformelt : array
+        glacier wide (width-weighted) temperature above the melt threshold
+        of each time step, summed over its days (K day).
+    bias : array
+        the residual bias of the model for each time step (mm w.e.): the
+        ``bias`` of the model for a year, and its share of it for a month.
+    temp_bias : float
+        the temperature bias the two series were computed with. They are
+        not valid for another one.
+    melt_f, prcp_fac : float
+        the parameters of the model when the series were computed: the
+        defaults of ``get_specific_mb``.
+    """
+
+    def __init__(self, years, time_resolution, prcpsol, tempformelt, bias,
+                 temp_bias, melt_f, prcp_fac):
+        self.years = years
+        self.time_resolution = time_resolution
+        self.prcpsol = prcpsol
+        self.tempformelt = tempformelt
+        self.bias = bias
+        self.temp_bias = temp_bias
+        self.melt_f = melt_f
+        self.prcp_fac = prcp_fac
+
+    def __repr__(self):
+        return ('<oggm.SpecificMBClimate>\n'
+                f'  {len(self.years)} time steps ({self.time_resolution}), '
+                f'{self.years[0]} to {self.years[-1]}\n'
+                f'  temp_bias: {self.temp_bias}\n'
+                '  specific_mb = prcp_fac * prcpsol - melt_f * tempformelt '
+                '- bias\n')
+
+    def get_specific_mb(self, melt_f=None, prcp_fac=None):
+        """The specific mass balance for a melt factor and a precipitation
+        factor.
+
+        The same as ``get_specific_mb`` of the mass balance model with
+        these two parameters (and the geometry, the time steps and the
+        temperature bias of this object), without calling the model.
+
+        Parameters
+        ----------
+        melt_f : float or array_like, optional
+            the melt factor (kg m-2 day-1 K-1). Defaults to the one of the
+            model.
+        prcp_fac : float or array_like, optional
+            the precipitation factor. Defaults to the one of the model.
+
+        Returns
+        -------
+        The specific mass balance of each time step (mm w.e. per year or
+        month). If the parameters are arrays (which have to fit to each
+        other), the time steps are the last dimension: e.g. shape
+        (n, len(years)) for n values of each parameter.
+        """
+        if melt_f is None:
+            melt_f = self.melt_f
+        if prcp_fac is None:
+            prcp_fac = self.prcp_fac
+        scalar = np.ndim(melt_f) == 0 and np.ndim(prcp_fac) == 0
+        melt_f = np.asarray(melt_f, dtype=np.float64)[..., None]
+        prcp_fac = np.asarray(prcp_fac, dtype=np.float64)[..., None]
+        out = prcp_fac * self.prcpsol - melt_f * self.tempformelt - self.bias
+        return out.reshape(-1) if scalar else out
+
+
+def _specific_mb_climate(models, heights, widths, year, time_resolution):
+    """The work of ``get_specific_mb_climate``.
+
+    Parameters
+    ----------
+    models : list
+        the temperature index model of each flowline
+    heights, widths : list of arrays
+        the heights and widths of each flowline
+    year : array_like or float
+        the time steps (in the "floating year" convention)
+    time_resolution : str
+        'annual' or 'monthly'
+    """
+    if time_resolution not in ['annual', 'monthly']:
+        raise ValueError(f"time_resolution {time_resolution} not supported. "
+                         "Options are 'annual' or 'monthly'.")
+    years = np.atleast_1d(np.asarray(year, dtype=np.float64))
+    prcpsol = np.zeros(len(years))
+    tempformelt = np.zeros(len(years))
+    scl = 0.
+    for mod, h, w in zip(models, heights, widths):
+        if not hasattr(mod, '_width_weighted_climate'):
+            raise NotImplementedError(
+                'get_specific_mb_climate is available for the temperature '
+                f'index models only, not for {type(mod).__name__}.')
+        if np.ndim(mod.temp_bias) != 0 or np.ndim(mod.prcp_fac) != 0:
+            raise InvalidParamsError('get_specific_mb_climate needs a single '
+                                     'value for the temperature bias and '
+                                     'for the precipitation factor.')
+        h = np.atleast_1d(np.asarray(h, dtype=np.float64))
+        w = np.atleast_1d(np.asarray(w, dtype=np.float64))
+        ps, tm = mod._width_weighted_climate(h, w, years, time_resolution)
+        prcpsol += ps
+        tempformelt += tm
+        scl += np.sum(w)
+    if scl == 0:
+        raise ZeroDivisionError("Weights sum to zero, can't be normalized")
+
+    # The equation needs the same parameters for all flowlines
+    mod = models[0]
+    for k in ['melt_f', 'prcp_fac', 'bias']:
+        if any(getattr(m, k) != getattr(mod, k) for m in models[1:]):
+            raise InvalidParamsError(
+                f'get_specific_mb_climate needs the same {k} for all '
+                'flowlines.')
+    if time_resolution == 'annual':
+        bias = np.full(len(years), float(mod.bias))
+    else:
+        bias = (mod.bias * np.asarray(mod.sec_in_month(years)) /
+                np.asarray(mod.sec_in_year(years)))
+    temp_bias = models[0].temp_bias
+    if any(m.temp_bias != temp_bias for m in models[1:]):
+        # each flowline with its own: fine, but there is not one value
+        temp_bias = [m.temp_bias for m in models]
+    return SpecificMBClimate(years, time_resolution, prcpsol / scl,
+                             tempformelt / scl, bias, temp_bias,
+                             mod.melt_f, mod.prcp_fac)
+
 
 def _check_for_full_daily_years(years, months, days, use_leap_years=True):
     """Checks that daily data covers full calendar years (01.01. - 31.12.)."""
@@ -1996,10 +2273,9 @@ class DailyTIModel(MonthlyTIModel):
         _check_for_full_daily_years(self.years, self.months, self.days,
                                     use_leap_years=self.use_leap_years)
 
-    # The climate: from the mass balance profiles, and from the daily
-    # climate file only if needed
-
     def _init_climate(self, ys, ye, check_climate_data):
+        # The climate comes from the mass balance profiles, and from the
+        # daily climate file only if needed
         self._climate_file_args = (ys, ye, check_climate_data)
         self._climate_series = {}
         if not self.use_mb_profiles:
@@ -2102,10 +2378,6 @@ class DailyTIModel(MonthlyTIModel):
         return (self._temp_bias +
                 self.temp_default_gradient * (heights - self.ref_hgt))
 
-    # As long as the time series are not read, a new (single) temperature
-    # bias or precipitation factor is only stored: it is applied when the
-    # profiles are used, and when the time series are read.
-
     @property
     def prcp_fac(self):
         """Precipitation factor (default: gdir.settings['prcp_fac'])
@@ -2120,6 +2392,9 @@ class DailyTIModel(MonthlyTIModel):
         if self._climate_series_loaded or np.ndim(new_prcp_fac) != 0:
             MonthlyTIModel.prcp_fac.fset(self, new_prcp_fac)
             return
+        # The time series are not read: a single value is only stored. It
+        # is applied when the profiles are used, and when the series are
+        # read
         if new_prcp_fac <= 0:
             raise InvalidParamsError('prcp_fac has to be above zero!')
         self._prcp_fac = new_prcp_fac
@@ -2134,6 +2409,7 @@ class DailyTIModel(MonthlyTIModel):
         if self._climate_series_loaded or np.ndim(new_temp_bias) != 0:
             MonthlyTIModel.temp_bias.fset(self, new_temp_bias)
             return
+        # only stored, as for prcp_fac
         self._temp_bias = new_temp_bias
 
     def get_annual_climate(self, heights, year=None):
@@ -2378,9 +2654,8 @@ class DailyTIModel(MonthlyTIModel):
             return mb_annual, t, tmelt, prcp, prcpsol
         return mb_annual
 
-    # All the time steps at once, from the profiles
-
     def has_fast_mb_series(self, time_resolution='annual'):
+        # With the profiles, all the time steps are computed at once
         if self._use_profiles and time_resolution in ('annual', 'monthly'):
             return True
         return super().has_fast_mb_series(time_resolution)
@@ -2499,6 +2774,29 @@ class DailyTIModel(MonthlyTIModel):
             mb = prcpsol.T * self._prcp_fac - self.melt_f * tmelt.T
             out[:, sl] = (mb - self.bias) / sec_in_year[sl] / self.ice_density
         return out
+
+    def _width_weighted_climate(self, heights, widths, years,
+                                time_resolution):
+        if not self._use_profiles:
+            return super()._width_weighted_climate(heights, widths, years,
+                                                   time_resolution)
+        # The profiles give all the time steps at once
+        if time_resolution == 'annual':
+            y = self._validated_years(np.floor(years).astype(np.int64))
+            m = None
+        else:
+            y, m = floatyear_to_date(years)
+            y = self._validated_years(y)
+        prcpsol = np.empty(len(years))
+        tempformelt = np.empty(len(years))
+        step = max(1, _MB_SERIES_CHUNK_SIZE // len(heights))
+        for i0 in range(0, len(years), step):
+            sl = slice(i0, i0 + step)
+            tm, ps = self._profiles_series_climate(
+                time_resolution, heights, y[sl], None if m is None else m[sl])
+            prcpsol[sl] = np.sum(ps * widths, axis=1)
+            tempformelt[sl] = np.sum(tm * widths, axis=1)
+        return prcpsol, tempformelt
 
 
 class SfcTypeTIModel(MassBalanceModel):
@@ -5028,6 +5326,49 @@ class MultipleFlowlineMassBalance(MassBalanceModel):
         # get_daily_mb as defined in MultipleFlowlineMassBalance
         return super().get_specific_mb(fls=fls, year=year,
                                        time_resolution=time_resolution,)
+
+    def get_specific_mb_climate(self, heights=None, widths=None, fls=None,
+                                year=None, time_resolution='annual'):
+        """Glacier wide climate, from which the specific mass balance follows.
+
+        See :py:meth:`MonthlyTIModel.get_specific_mb_climate`: the specific
+        mass balance of each time step is
+        ``prcp_fac * prcpsol - melt_f * tempformelt - bias``, with the two
+        time series returned here. Only available if the mass balance
+        models of the flowlines are temperature index models
+        (``MonthlyTIModel``, ``DailyTIModel``). The equation needs the same
+        ``melt_f``, ``prcp_fac`` and ``bias`` for all flowlines.
+
+        Parameters
+        ----------
+        heights, widths : None
+            do not work with MultipleFlowlineMassBalance
+        fls : list[oggm.Flowline], default None
+            List of flowline instances. Defaults to ``self.fls``.
+        year : array_like[float] or float, default None
+            Year, or a range of years in "floating year" convention.
+        time_resolution : str
+            The resolution of the provided "floating year". Options are
+            'annual' or 'monthly'. Default is 'annual'.
+
+        Returns
+        -------
+        SpecificMBClimate
+            with the two series as attributes ``prcpsol`` and
+            ``tempformelt``, and the method
+            ``get_specific_mb(melt_f, prcp_fac)`` which applies the
+            equation above.
+        """
+        if heights is not None or widths is not None:
+            raise ValueError(
+                "`heights` and `widths` kwargs do not work with "
+                "MultipleFlowlineMassBalance!"
+            )
+        if fls is None:
+            fls = self.fls
+        return _specific_mb_climate(
+            self.flowline_mb_models, [fl.surface_h for fl in fls],
+            [_specific_mb_widths(fl) for fl in fls], year, time_resolution)
 
     def get_ela(self, year=None, **kwargs):
         """Get the equilibrium line altitude for a given year.

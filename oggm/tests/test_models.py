@@ -2023,6 +2023,273 @@ class TestDailyTIModelWithProfiles:
 
 
 @pytest.mark.test_env("models_mb")
+class TestSpecificMBClimate:
+    """The two glacier wide climate series which give the specific mass
+    balance: ``prcp_fac * prcpsol - melt_f * tempformelt - bias``."""
+
+    kw_smb = dict(rtol=1e-10, atol=1e-7)
+
+    @pytest.fixture(scope='class')
+    def gdir(self, hef_gdir):
+        """The class copy, with daily data and profiles (not changed by
+        the tests)."""
+        tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
+        tasks.process_mb_profiles(hef_gdir)
+        ModelSettings(hef_gdir, filesuffix='_daily', parent_filesuffix='')
+        return hef_gdir
+
+    @staticmethod
+    def _model_kwargs(name):
+        kw_daily = dict(settings_filesuffix='_daily', check_calib_params=False)
+        return {
+            'monthly': (massbalance.MonthlyTIModel, dict()),
+            'daily_days': (massbalance.DailyTIModel,
+                           dict(use_mb_profiles=False, **kw_daily)),
+            'daily_profiles': (massbalance.DailyTIModel,
+                               dict(use_mb_profiles=True, **kw_daily)),
+        }[name]
+
+    @staticmethod
+    def _bias(mod, years, time_resolution):
+        """The part of the residual bias of each time step."""
+        if time_resolution == 'annual':
+            return mod.bias
+        return (mod.bias * np.asarray(mod.sec_in_month(years)) /
+                np.asarray(mod.sec_in_year(years)))
+
+    @pytest.mark.parametrize('name', ['monthly', 'daily_days',
+                                      'daily_profiles'])
+    def test_gives_specific_mb(self, gdir, name):
+        cls, kwargs = self._model_kwargs(name)
+        mod = cls(gdir, **kwargs)
+        h, w = gdir.get_inversion_flowline_hw()
+        fls = gdir.read_store('inversion_flowlines')
+        assert len(fls) > 1
+        # some grid points without width, and many heights as with 2D data
+        w0 = np.where(np.arange(len(w)) % 7 == 0, 0, w)
+        h2d = np.linspace(h.min(), h.max(), 1500)
+        geometries = [dict(heights=h, widths=w), dict(heights=h, widths=w0),
+                      dict(fls=fls),
+                      dict(heights=h2d, widths=np.ones(len(h2d)))]
+        # calendar years, and the months of hydrological years
+        times = [('annual', np.arange(1985, 1995)),
+                 ('monthly', massbalance._hydro_year_monthly_floatyears(
+                     [1985, 1990], 10).ravel())]
+
+        rng = np.random.default_rng(1)
+        for geom in geometries:
+            for time_resolution, years in times:
+                kw = dict(year=years, time_resolution=time_resolution, **geom)
+                mod.temp_bias = 0.
+                mod.bias = rng.choice([0., -150., 300.])
+                clim = mod.get_specific_mb_climate(**kw)
+                assert isinstance(clim, massbalance.SpecificMBClimate)
+                prcpsol, tempformelt = clim.prcpsol, clim.tempformelt
+                assert prcpsol.shape == tempformelt.shape == (len(years),)
+                assert np.all(prcpsol >= 0) and np.all(tempformelt >= 0)
+                assert clim.time_resolution == time_resolution
+                assert clim.temp_bias == 0
+                np.testing.assert_array_equal(clim.years, years)
+                assert_allclose(clim.bias,
+                                self._bias(mod, years, time_resolution))
+                # with the parameters of the model by default
+                assert (clim.melt_f, clim.prcp_fac) == (mod.melt_f,
+                                                        mod.prcp_fac)
+                assert_allclose(clim.get_specific_mb(),
+                                mod.get_specific_mb(**kw), **self.kw_smb)
+                for _ in range(5):
+                    mod.melt_f = rng.uniform(2, 10)
+                    mod.prcp_fac = rng.uniform(0.5, 4)
+                    # the equation, written out and as shipped
+                    smb = (mod.prcp_fac * prcpsol - mod.melt_f * tempformelt -
+                           self._bias(mod, years, time_resolution))
+                    assert_allclose(smb, mod.get_specific_mb(**kw),
+                                    **self.kw_smb)
+                    np.testing.assert_array_equal(
+                        clim.get_specific_mb(mod.melt_f, mod.prcp_fac), smb)
+                    # the series do not depend on these parameters
+                    out = mod.get_specific_mb_climate(**kw)
+                    assert_allclose(out.prcpsol, prcpsol, rtol=1e-13)
+                    assert_allclose(out.tempformelt, tempformelt, rtol=1e-13)
+                # ... but on the temperature bias
+                mod.temp_bias = 1.5
+                out = mod.get_specific_mb_climate(**kw)
+                assert out.temp_bias == 1.5
+                assert np.all(out.prcpsol <= prcpsol * (1 + 1e-12))
+                assert out.prcpsol.sum() < prcpsol.sum()
+                assert np.all(out.tempformelt >= tempformelt)
+                assert out.tempformelt.sum() > tempformelt.sum()
+                assert_allclose(out.get_specific_mb(),
+                                mod.get_specific_mb(**kw), **self.kw_smb)
+
+        # a single time step gives arrays as well
+        clim = mod.get_specific_mb_climate(h, w, year=1990)
+        assert clim.prcpsol.shape == clim.tempformelt.shape == (1,)
+        assert_allclose(clim.get_specific_mb(),
+                        mod.get_specific_mb(h, w, year=1990), **self.kw_smb)
+
+    def test_equation(self, gdir):
+        # The object applies the equation: for one or many parameter sets
+        cls, kwargs = self._model_kwargs('daily_profiles')
+        mod = cls(gdir, bias=25., **kwargs)
+        h, w = gdir.get_inversion_flowline_hw()
+        years = np.arange(1980, 2000)
+        clim = mod.get_specific_mb_climate(h, w, year=years)
+        assert 'specific_mb = prcp_fac * prcpsol - melt_f' in repr(clim)
+
+        rng = np.random.default_rng(2)
+        melt_f = rng.uniform(2, 10, 50)
+        prcp_fac = rng.uniform(0.5, 4, 50)
+        # many parameter sets at once: the time steps are the last axis
+        out = clim.get_specific_mb(melt_f, prcp_fac)
+        assert out.shape == (50, len(years))
+        for i in [0, 17, 49]:
+            mod.melt_f, mod.prcp_fac = melt_f[i], prcp_fac[i]
+            assert_allclose(out[i], mod.get_specific_mb(h, w, year=years),
+                            **self.kw_smb)
+            np.testing.assert_array_equal(
+                out[i], clim.get_specific_mb(melt_f[i], prcp_fac[i]))
+        # one of them, or a grid of them
+        out = clim.get_specific_mb(melt_f, 2.)
+        assert out.shape == (50, len(years))
+        np.testing.assert_array_equal(out[3],
+                                      clim.get_specific_mb(melt_f[3], 2.))
+        out = clim.get_specific_mb(melt_f[:, None], prcp_fac[None, :4])
+        assert out.shape == (50, 4, len(years))
+        np.testing.assert_array_equal(
+            out[7, 2], clim.get_specific_mb(melt_f[7], prcp_fac[2]))
+        # a single set gives one value per time step
+        assert clim.get_specific_mb(5., 2.).shape == (len(years),)
+        assert clim.get_specific_mb(prcp_fac=2.).shape == (len(years),)
+
+        # the derivatives are the two series
+        eps = 1e-3
+        ref = clim.get_specific_mb(5., 2.)
+        assert_allclose((clim.get_specific_mb(5. + eps, 2.) - ref) / eps,
+                        -clim.tempformelt, rtol=1e-6)
+        assert_allclose((clim.get_specific_mb(5., 2. + eps) - ref) / eps,
+                        clim.prcpsol, rtol=1e-6)
+
+    def test_models_agree(self, gdir):
+        h, w = gdir.get_inversion_flowline_hw()
+        years = np.arange(1980, 2000)
+        myears = massbalance._hydro_year_monthly_floatyears([1990], 10).ravel()
+        out = {}
+        for name in ['monthly', 'daily_days', 'daily_profiles']:
+            cls, kwargs = self._model_kwargs(name)
+            mod = cls(gdir, temp_bias=0.7, **kwargs)
+            annual = mod.get_specific_mb_climate(h, w, year=years)
+            monthly = mod.get_specific_mb_climate(h, w, year=myears,
+                                                  time_resolution='monthly')
+            out[name] = (annual.prcpsol, annual.tempformelt,
+                         monthly.prcpsol, monthly.tempformelt)
+        # with and without profiles the daily model gives the same
+        for o, e in zip(out['daily_profiles'], out['daily_days']):
+            assert_allclose(o, e, rtol=1e-10, atol=1e-8)
+        # the monthly model has another climate file and another melt
+        # threshold, but it is the same kind of numbers
+        for o, e in zip(out['monthly'], out['daily_days']):
+            assert o.shape == e.shape
+            assert np.all(o >= 0)
+        assert_allclose(out['monthly'][0].mean(), out['daily_days'][0].mean(),
+                        rtol=0.5)
+
+    @pytest.mark.parametrize('name', ['monthly', 'daily_profiles'])
+    def test_in_chunks(self, gdir, name, monkeypatch):
+        # Long series are computed in chunks of time, with the same result
+        cls, kwargs = self._model_kwargs(name)
+        mod = cls(gdir, **kwargs)
+        h, w = gdir.get_inversion_flowline_hw()
+        times = [('annual', np.arange(1980, 2000)),
+                 ('monthly', massbalance._hydro_year_monthly_floatyears(
+                     [1985, 1990], 10).ravel())]
+        exp = [mod.get_specific_mb_climate(h, w, year=yrs, time_resolution=r)
+               for r, yrs in times]
+        monkeypatch.setattr(massbalance, '_MB_SERIES_CHUNK_SIZE',
+                            5 * len(h))
+        for (r, yrs), e in zip(times, exp):
+            out = mod.get_specific_mb_climate(h, w, year=yrs,
+                                              time_resolution=r)
+            np.testing.assert_array_equal(out.prcpsol, e.prcpsol)
+            np.testing.assert_array_equal(out.tempformelt, e.tempformelt)
+
+    def test_fit_without_model(self, gdir):
+        # What it is for: the two parameters of a given specific mass
+        # balance are the solution of a linear system
+        cls, kwargs = self._model_kwargs('daily_profiles')
+        mod = cls(gdir, melt_f=6.2, prcp_fac=2.1, bias=0, **kwargs)
+        fls = gdir.read_store('inversion_flowlines')
+        years = np.arange(1970, 2000)
+        ref = mod.get_specific_mb(fls=fls, year=years)
+        clim = mod.get_specific_mb_climate(fls=fls, year=years)
+        (prcp_fac, melt_f), _, _, _ = np.linalg.lstsq(
+            np.stack([clim.prcpsol, -clim.tempformelt], axis=1),
+            ref + clim.bias, rcond=None)
+        assert_allclose([prcp_fac, melt_f], [2.1, 6.2], rtol=1e-8)
+        assert_allclose(clim.get_specific_mb(melt_f, prcp_fac), ref,
+                        **self.kw_smb)
+
+    def test_multiple_flowlines(self, gdir):
+        fls = gdir.read_store('inversion_flowlines')
+        years = np.arange(1985, 1995)
+        myears = massbalance._hydro_year_monthly_floatyears([1990], 10).ravel()
+        for name in ['monthly', 'daily_days', 'daily_profiles']:
+            cls, kwargs = self._model_kwargs(name)
+            mod = massbalance.MultipleFlowlineMassBalance(
+                gdir, fls=fls, mb_model_class=cls, bias=40., **kwargs)
+            single = cls(gdir, bias=40., **kwargs)
+            for time_resolution, yrs in [('annual', years),
+                                         ('monthly', myears)]:
+                kw = dict(year=yrs, time_resolution=time_resolution)
+                clim = mod.get_specific_mb_climate(**kw)
+                assert_allclose(clim.bias,
+                                self._bias(single, yrs, time_resolution))
+                for melt_f, prcp_fac in [(4., 1.5), (8., 3.)]:
+                    mod.melt_f = melt_f
+                    mod.prcp_fac = prcp_fac
+                    assert_allclose(clim.get_specific_mb(melt_f, prcp_fac),
+                                    mod.get_specific_mb(**kw), **self.kw_smb)
+                # the same as one model for all flowlines, also when the
+                # flowlines are given
+                for o in [mod.get_specific_mb_climate(fls=fls, **kw),
+                          single.get_specific_mb_climate(fls=fls, **kw)]:
+                    assert_allclose(o.prcpsol, clim.prcpsol, rtol=1e-12)
+                    assert_allclose(o.tempformelt, clim.tempformelt,
+                                    rtol=1e-12)
+            with pytest.raises(ValueError, match='do not work'):
+                mod.get_specific_mb_climate(heights=[2500.], widths=[1.],
+                                            year=1990)
+            # the equation needs the same parameters for all flowlines
+            mod.flowline_mb_models[0].melt_f = 1.
+            with pytest.raises(InvalidParamsError, match='the same melt_f'):
+                mod.get_specific_mb_climate(year=years)
+
+    def test_wrong_input(self, gdir):
+        h, w = gdir.get_inversion_flowline_hw()
+        cls, kwargs = self._model_kwargs('daily_profiles')
+        mod = cls(gdir, **kwargs)
+        with pytest.raises(ValueError, match='not supported'):
+            mod.get_specific_mb_climate(h, w, year=1990,
+                                        time_resolution='daily')
+        with pytest.raises(ZeroDivisionError):
+            mod.get_specific_mb_climate(h, w * 0, year=1990)
+        with pytest.raises(ValueError, match='valid time bounds'):
+            mod.get_specific_mb_climate(h, w, year=[1990, 2050])
+        # 12 monthly values for a parameter
+        mod.temp_bias = np.linspace(-1, 1, 12)
+        with pytest.raises(InvalidParamsError, match='single value'):
+            mod.get_specific_mb_climate(h, w, year=1990)
+        # only for the temperature index models
+        mod = massbalance.MultipleFlowlineMassBalance(
+            gdir, mb_model_class=massbalance.ConstantMassBalance, y0=1985,
+            use_inversion_flowlines=True)
+        with pytest.raises(NotImplementedError, match='temperature index'):
+            mod.get_specific_mb_climate(year=0)
+        assert not hasattr(massbalance.ConstantMassBalance,
+                           'get_specific_mb_climate')
+
+
+@pytest.mark.test_env("models_mb")
 class TestMassBalanceModels:
     def test_past_mb_model(self, hef_gdir):
 

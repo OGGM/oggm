@@ -424,6 +424,18 @@ Enhancements
   when a download fails due to a network outage, rather than a logic error
   (:pull:`2012`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_
+- New method ``get_specific_mb_climate`` of the ``MonthlyTIModel``, the
+  ``DailyTIModel`` and the ``MultipleFlowlineMassBalance``. For a given
+  glacier geometry it returns two time series, the glacier wide solid
+  precipitation (for a precipitation factor of one) and temperature above
+  the melt threshold, from which the specific mass balance follows as
+  ``prcp_fac * prcpsol - melt_f * tempformelt - bias``. They come in a
+  ``SpecificMBClimate`` object, whose ``get_specific_mb(melt_f, prcp_fac)``
+  applies this equation (for one or for many parameter sets at once).
+  Routines which evaluate many values of ``melt_f`` and ``prcp_fac`` on a fixed
+  geometry can get the series once instead of calling the model each time.
+  Existing methods are unchanged.
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 
 Bug fixes
 ~~~~~~~~~
