@@ -85,6 +85,18 @@ def is_daily_model(model):
     )
 
 
+@pytest.fixture(scope='class')
+def hef_daily_data(hef_gdir):
+    """Adds what the DailyTIModel needs to the ``hef_gdir`` of the class:
+    the daily climate data, and the settings file ``_daily`` (the daily
+    model has another ``temp_melt`` than the calibration of the directory).
+
+    Once per class. To use with ``@pytest.mark.usefixtures``.
+    """
+    tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
+    hef_gdir.create_new_settings('_daily', parent_filesuffix='')
+
+
 @pytest.mark.test_env("models_dynamics")
 class TestInitPresentDayFlowline:
 
@@ -315,6 +327,7 @@ class TestInitPresentDayFlowline:
         np.testing.assert_allclose(fl_consensus_rect.volume_m3, ref_vol_rect)
         assert np.sum(fl_consensus_rect.is_rectangular) == 10
 
+    @pytest.mark.usefixtures('hef_daily_data')
     @pytest.mark.parametrize("cl", [massbalance.MonthlyTIModel,
                                     massbalance.DailyTIModel,],)
     def test_present_time_glacier_massbalance(self, hef_gdir, cl):
@@ -327,8 +340,6 @@ class TestInitPresentDayFlowline:
 
         if is_daily_model(cl):
             # daily need to be calibrated first
-            tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
-            ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
             ref_mb = mbdf.ANNUAL_BALANCE.mean()
             ref_mb_period = f'{mbdf.index[0]}-01-01_{mbdf.index[-1] + 1}-01-01'
             tasks.mb_calibration_from_scalar_mb(
@@ -934,7 +945,7 @@ class TestMBProfilesTask:
         assert massbalance._mb_profiles_fit_climate_file(attrs, fp_clim)
 
         # They give the climate of the daily model
-        ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
+        gdir.create_new_settings('_daily', parent_filesuffix='')
         temp_bias, prcp_fac = -0.7, 1.8
         mb_mod = massbalance.DailyTIModel(gdir, settings_filesuffix='_daily',
                                           check_calib_params=False,
@@ -988,11 +999,9 @@ class TestMBProfilesTask:
             np.testing.assert_array_equal(out_vars[k], ref_vars[k])
 
         # Other thresholds give other profiles, in the same file
-        ModelSettings(gdir, filesuffix='_cold', parent_filesuffix='')
-        gdir.settings_filesuffix = '_cold'
-        gdir.settings['temp_all_solid'] = -1.
-        gdir.settings['temp_all_liq'] = 3.
-        gdir.settings_filesuffix = ''
+        gdir.create_new_settings('_cold', parent_filesuffix='',
+                                 data={'temp_all_solid': -1.,
+                                       'temp_all_liq': 3.})
         tasks.process_mb_profiles(gdir, settings_filesuffix='_cold',
                                   temp_melt=-1.5, use_leap_years=True)
         out_vars, out_attrs = content()
@@ -1191,10 +1200,8 @@ class TestDailyTIModelWithProfiles:
         tasks.process_gswp3_w5e5_data(gdir, daily=True)
         tasks.process_mb_profiles(gdir)
         # the settings of the daily model: with the profiles
-        ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
-        gdir.settings_filesuffix = '_daily'
-        gdir.settings['use_mb_profiles'] = True
-        gdir.settings_filesuffix = ''
+        gdir.create_new_settings('_daily', parent_filesuffix='',
+                                 data={'use_mb_profiles': True})
         return gdir
 
     def _models(self, gdir, **kwargs):
@@ -1857,6 +1864,8 @@ class TestDailyTIModelWithProfiles:
         mbdf = gdir.get_ref_mb_data()['ANNUAL_BALANCE']
         ref_mb_period = f'{mbdf.index[0]}-01-01_{mbdf.index[-1] + 1}-01-01'
         params = ['melt_f', 'prcp_fac', 'temp_bias']
+        # the settings of the model without profiles ('_daily' is there)
+        gdir.create_new_settings('_daily_ref', parent_filesuffix='')
 
         # to a mean mass balance, with one and with three parameters
         for kwargs in [dict(), dict(calibrate_param1='prcp_fac',
@@ -1864,7 +1873,6 @@ class TestDailyTIModelWithProfiles:
                                     calibrate_param3='temp_bias')]:
             out = []
             for sfx, cls in models:
-                ModelSettings(gdir, filesuffix=sfx, parent_filesuffix='')
                 out.append(massbalance.mb_calibration_from_scalar_mb(
                     gdir, settings_filesuffix=sfx,
                     observations_filesuffix=sfx, overwrite_gdir=True,
@@ -2030,12 +2038,10 @@ class TestSpecificMBClimate:
     kw_smb = dict(rtol=1e-10, atol=1e-7)
 
     @pytest.fixture(scope='class')
-    def gdir(self, hef_gdir):
+    def gdir(self, hef_gdir, hef_daily_data):
         """The class copy, with daily data and profiles (not changed by
         the tests)."""
-        tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
         tasks.process_mb_profiles(hef_gdir)
-        ModelSettings(hef_gdir, filesuffix='_daily', parent_filesuffix='')
         return hef_gdir
 
     @staticmethod
@@ -2458,10 +2464,9 @@ class TestMassBalanceModels:
         mb_mod = massbalance.MonthlyTIModel(hef_gdir, bias=0)
         assert mb_mod.__repr__() == expected
 
+    @pytest.mark.usefixtures('hef_daily_data')
     def test_repr_daily_and_sfc_type(self, hef_gdir):
         from textwrap import dedent
-
-        tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
 
         expected = dedent(f"""\
         <oggm.MassBalanceModel>
@@ -2492,7 +2497,6 @@ class TestMassBalanceModels:
             - ye_float: 2019.9972602739726
         """
                           )
-        ModelSettings(hef_gdir, filesuffix='_daily', parent_filesuffix='')
         mb_mod = massbalance.DailyTIModel(hef_gdir,
                                           settings_filesuffix='_daily', bias=0,
                                           check_calib_params=False)
@@ -2529,13 +2533,15 @@ class TestMassBalanceModels:
                                             check_calib_params=False)
         assert mb_mod.__repr__() == expected
 
+    @pytest.mark.usefixtures('hef_daily_data')
     def test_time_axis(self, hef_gdir, case_dir):
         # The dates of the models must be the ones cftime decodes from the
         # climate file, for the monthly, the daily and a GCM file
         import cftime
         from oggm.utils import ncDataset
 
-        # an own copy: the files added here are not for the rest of the class
+        # an own copy (with the daily data and settings of the class): the
+        # files added here are not for the rest of the class
         gdir = tasks.copy_to_basedir(hef_gdir, base_dir=case_dir, setup='all')
 
         f = get_demo_file('cesm.TREFHT.160001-200512.selection.nc')
@@ -2545,9 +2551,7 @@ class TestMassBalanceModels:
         f = get_demo_file('cesm.PRECL.160001-200512.selection.nc')
         cfg.PATHS['cesm_precl_file'] = f
         gcm_climate.process_cesm_data(gdir)
-        tasks.process_gswp3_w5e5_data(gdir, daily=True)
 
-        ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
         models = [
             (massbalance.MonthlyTIModel, 'climate_historical', '', 'standard',
              dict()),
@@ -2620,6 +2624,7 @@ class TestMassBalanceModels:
         finally:
             os.remove(gcm_path)
 
+    @pytest.mark.usefixtures('hef_daily_data')
     @pytest.mark.parametrize("cl", [massbalance.MonthlyTIModel,
                                     massbalance.DailyTIModel,],)
     def test_prcp_fac_temp_bias_update(self, hef_gdir, cl):
@@ -2628,9 +2633,7 @@ class TestMassBalanceModels:
         init_present_time_glacier(gdir)
 
         if is_daily_model(cl):
-            tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
             check_calib_params = False
-            ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
             settings_filesuffix = '_daily'
         else:
             check_calib_params = True
@@ -2682,6 +2685,7 @@ class TestMassBalanceModels:
         with pytest.raises(InvalidParamsError):
             mb_mod.prcp_fac = -100
 
+    @pytest.mark.usefixtures('hef_daily_data')
     @pytest.mark.parametrize("cl", [massbalance.MonthlyTIModel,
                                     massbalance.DailyTIModel,
                                     massbalance.ConstantMassBalance,
@@ -2693,12 +2697,10 @@ class TestMassBalanceModels:
         check_calib_params = True
         settings_filesuffix = ''
         if is_daily_model(cl):
-            tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
             start_year = 1979
             eval_year = 2000
             yrs = np.arange(39) + start_year  # data until 2019
             check_calib_params = False
-            ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
             settings_filesuffix = '_daily'
         else:
             start_year = 1901
@@ -2797,6 +2799,7 @@ class TestMassBalanceModels:
         assert_allclose(mb.get_specific_mb(h, w, year=yrs[:30]),
                         mb_gw.get_specific_mb(fls=fls, year=yrs[:30]))
 
+    @pytest.mark.usefixtures('hef_daily_data')
     def test_mb_series(self, hef_gdir):
         # The vectorised get_*_mb_series of MonthlyTIModel give the same
         # results as the calls to get_monthly_mb and get_annual_mb, and so
@@ -2892,11 +2895,11 @@ class TestMassBalanceModels:
         assert_allclose(mymod.get_monthly_mb_series(h, months),
                         2 * mod.get_monthly_mb_series(h, months),
                         rtol=1e-10, atol=1e-16)
-        tasks.process_gswp3_w5e5_data(gdir, daily=True)
         daily = massbalance.DailyTIModel(gdir, check_calib_params=False)
         assert not daily.has_fast_mb_series('annual')
         assert not daily.has_fast_mb_series('monthly')
 
+    @pytest.mark.usefixtures('hef_daily_data')
     @pytest.mark.parametrize("model", [massbalance.MonthlyTIModel,
                                        massbalance.DailyTIModel,
                                        massbalance.SfcTypeTIModel,
@@ -2906,9 +2909,7 @@ class TestMassBalanceModels:
         check_calib_params = True
         settings_filesuffix = ''
         if is_daily_model(model):
-            tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
             check_calib_params = False
-            ModelSettings(hef_gdir, filesuffix='_daily', parent_filesuffix='')
             settings_filesuffix = '_daily'
 
         gdir = hef_gdir
@@ -3015,6 +3016,7 @@ class TestMassBalanceModels:
                 assert isinstance(smb_daily_single, float)
                 assert smb_daily_single == smb_daily[0]
 
+    @pytest.mark.usefixtures('hef_daily_data')
     @pytest.mark.parametrize("model", [massbalance.MonthlyTIModel,
                                        massbalance.DailyTIModel])
     def test_get_ela(self, hef_gdir, model):
@@ -3022,9 +3024,7 @@ class TestMassBalanceModels:
         check_calib_params = True
         settings_filesuffix = ''
         if is_daily_model(model):
-            tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
             check_calib_params = False
-            ModelSettings(hef_gdir, filesuffix='_daily', parent_filesuffix='')
             settings_filesuffix = '_daily'
         gdir = hef_gdir
         init_present_time_glacier(gdir)
@@ -3055,11 +3055,11 @@ class TestMassBalanceModels:
                       mb_mod.flowline_mb_models[-1].sec_in_year(yr) * mb_mod.ice_density)
             assert_allclose(totest[0], 0, atol=1)
 
+    @pytest.mark.usefixtures('hef_daily_data')
     def test_daily_mb_model(self, hef_gdir):
 
-        # add daily and monthly w5e5 for 'fair' comparisons of MonthlyTIModel to
-        # DailyTIModel later in the tests
-        tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
+        # add monthly w5e5 (daily is there) for 'fair' comparisons of
+        # MonthlyTIModel to DailyTIModel later in the tests
         tasks.process_gswp3_w5e5_data(hef_gdir, output_filesuffix='_monthly')
 
         gdir = hef_gdir
@@ -3071,9 +3071,7 @@ class TestMassBalanceModels:
 
         # for the daily model we use an own settings file because of tmelt = 0
         # and we use the other parameters as for monthly by using
-        # parent_filesuffix=''
-        ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
-
+        # parent_filesuffix='' (see the fixture hef_daily_data)
         mb_mod_daily = massbalance.DailyTIModel(gdir,
                                                 settings_filesuffix='_daily',
                                                 check_calib_params=False)
@@ -3204,7 +3202,7 @@ class TestMassBalanceModels:
         # calibration we expect a larger melt_f
 
         # do recalibration for daily and monthly
-        ModelSettings(gdir, filesuffix='_monthly', parent_filesuffix='')
+        gdir.create_new_settings('_monthly', parent_filesuffix='')
         massbalance.mb_calibration_from_scalar_mb(
             gdir, settings_filesuffix='_monthly',
             observations_filesuffix='_monthly',
@@ -3372,13 +3370,13 @@ class TestMassBalanceModels:
         np.testing.assert_allclose(ds_daily.volume[-1], ds_monthly.volume[-1],
                                    atol=3e7)
 
+    @pytest.mark.usefixtures('hef_daily_data')
     def test_temp_melt_not_persisted_by_ctor(self, hef_gdir):
         """Constructing model with explicit default temp_melt shouldn't
         write to gdir settings file, and calib params check should catch
         the mismatch.
         """
 
-        tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
         gdir = hef_gdir
 
         stored_before = gdir.get_stored_settings()
@@ -3405,11 +3403,11 @@ class TestMassBalanceModels:
         assert mb_mod.temp_melt == gdir.settings["temp_melt"]
 
     @pytest.mark.slow
+    @pytest.mark.usefixtures('hef_daily_data')
     def test_sfc_type_mb_model(self, hef_gdir):
 
-        # add daily and monthly w5e5 for 'fair' comparisons of MonthlyTIModel to
-        # DailyTIModel later in the tests
-        tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
+        # add monthly w5e5 (daily is there) for 'fair' comparisons of
+        # MonthlyTIModel to DailyTIModel later in the tests
         tasks.process_gswp3_w5e5_data(hef_gdir, output_filesuffix='_monthly')
 
         gdir = hef_gdir
@@ -3418,8 +3416,6 @@ class TestMassBalanceModels:
         # only use main flowline for tests
         inv_fl = gdir.read_store('inversion_flowlines')[-1]
         h = inv_fl.surface_h
-
-        ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
 
         # test different combinations of climate resolution and aging
         clim_res_aging_pairs = [('daa', ('daily_timodel', 'annual', 'annual')),
@@ -3935,7 +3931,7 @@ class TestMassBalanceModels:
         gdir = hef_gdir
         ref_vol = tasks.get_inversion_volume(gdir)
         sfx = '_inv_firn'
-        ModelSettings(gdir, filesuffix=sfx, parent_filesuffix='')
+        gdir.create_new_settings(sfx, parent_filesuffix='')
         kwargs = dict(settings_filesuffix=sfx, observations_filesuffix=sfx,
                       input_filesuffix=sfx, output_filesuffix=sfx)
 
@@ -4853,8 +4849,8 @@ class TestMassBalanceModels:
         ref_mb_period = f'{mbdf.index[0]}-01-01_{mbdf.index[-1] + 1}-01-01'
 
         # prepare settings for pure Daily and SfcTypeDaily
-        ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
-        ModelSettings(gdir, filesuffix='_daily_sfc', parent_filesuffix='')
+        gdir.create_new_settings('_daily', parent_filesuffix='')
+        gdir.create_new_settings('_daily_sfc', parent_filesuffix='')
 
         # calibrate Daily
         massbalance.mb_calibration_from_scalar_mb(
@@ -5748,11 +5744,11 @@ class TestMassBalanceModels:
         )
         assert isinstance(t_01, float)
 
+    @pytest.mark.usefixtures('hef_daily_data')
     def test_mb_performance(self, hef_gdir):
 
         gdir = hef_gdir
         init_present_time_glacier(gdir)
-        tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
 
         # models
         y0 = 2002 - 15
@@ -11141,7 +11137,7 @@ class TestMassRedis:
             )
             climate_file = "climate_historical"
             settings_filesuffix = '_daily'
-            ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
+            gdir.create_new_settings('_daily', parent_filesuffix='')
         else:
             climate_file = "climate_historical"
             settings_filesuffix = ''
