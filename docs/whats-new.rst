@@ -22,6 +22,16 @@ Enhancements
   dont read the flowlines and call ``get_specific_mb`` without
   geometry.
   By `Fabien Maussion <https://github.com/fmaussion>`_
+- Smaller output files: the flowline diagnostics (``fl_diagnostics``, also
+  the quantiles) and the ``gridded_simulation`` files of
+  ``distribute_thickness_from_simulation`` are now written as float32
+  (compressed), like the compiled run outputs and the gridded data. The
+  monthly hydro variables in ``model_diagnostics`` are now compressed. This
+  halves the size of ``fl_diagnostics`` and saves a third of
+  ``model_diagnostics`` for long runs with monthly hydro output. The model
+  geometry files, used to restart runs, stay as they are (float64). The
+  temporary files of the ``compile_*`` tasks are now deleted after merging.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - Various performance improvements to the flowline model runs
   (:pull:`2024`, :pull:`2025`, :pull:`2026`).
   By `Fabien Maussion <https://github.com/fmaussion>`_

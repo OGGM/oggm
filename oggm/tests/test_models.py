@@ -3159,16 +3159,16 @@ class TestMassBalanceModels:
         np.testing.assert_allclose(
             ds_daily_sfc_firn.volume_ice + ds_daily_sfc_firn.volume_firn,
             ds_daily_sfc_firn.volume)
-        # fl_diagnostics
+        # fl_diagnostics (float32 on disk)
         np.testing.assert_allclose(
             ds_fl_sfc_firn.mass_ice_kg + ds_fl_sfc_firn.mass_firn_kg,
-            ds_fl_sfc_firn.mass_kg)
+            ds_fl_sfc_firn.mass_kg, rtol=1e-6)
         np.testing.assert_allclose(
             ds_fl_sfc_firn.volume_ice_m3 + ds_fl_sfc_firn.volume_firn_m3,
-            ds_fl_sfc_firn.volume_m3)
+            ds_fl_sfc_firn.volume_m3, rtol=1e-6)
         np.testing.assert_allclose(
             ds_fl_sfc_firn.thickness_ice_m + ds_fl_sfc_firn.thickness_firn_m,
-            ds_fl_sfc_firn.thickness_m)
+            ds_fl_sfc_firn.thickness_m, rtol=1e-6)
 
         # check firn density always larger then fresh snow
         snow_density = dyn_model_firn.mb_model.flowline_mb_models[0].snow_density
@@ -3198,11 +3198,13 @@ class TestMassBalanceModels:
             dyn_model_firn.ice_density)
         # fl_diagnostics
         fl_ice_density = ds_fl_sfc_firn.mass_ice_kg / ds_fl_sfc_firn.volume_ice_m3
+        # The file is float32: tiny volumes (practically zero) are subnormal
+        # numbers with a few significant digits only, or zero.
+        is_vol = ds_fl_sfc_firn.volume_ice_m3 > np.finfo(np.float32).tiny
         np.testing.assert_allclose(
-            # deal with nan values
-            np.where(np.isnan(fl_ice_density),
-                     dyn_model_firn.ice_density, fl_ice_density),
-            dyn_model_firn.ice_density)
+            # deal with nan values and tiny volumes
+            np.where(is_vol, fl_ice_density, dyn_model_firn.ice_density),
+            dyn_model_firn.ice_density, rtol=1e-6)
 
         # current implementation: if firn output is not included set the total
         # to the ice values
@@ -6659,18 +6661,22 @@ class TestHEF:
                 var_min = var_stack.min(dim='runs')
                 var_max = var_stack.max(dim='runs')
 
+                # The quantile files are float32: compare with float32
+                # tolerances (atol for the values at the float32 limit)
+                tol = dict(rtol=1e-6, atol=1e-6)
                 var_median = ds_median[var]
-                np.testing.assert_allclose(var_median, var_stack.median(dim="runs"))
+                np.testing.assert_allclose(var_median,
+                                           var_stack.median(dim="runs"), **tol)
                 assert (var_min <= var_median).all()
                 assert (var_median <= var_max).all()
 
                 var_5th = ds_iqr.loc[{"quantile": 0.05}][var]
                 var_95th = ds_iqr.loc[{"quantile": 0.95}][var]
                 np.testing.assert_allclose(
-                    var_5th, var_stack.quantile(0.05, dim="runs")
+                    var_5th, var_stack.quantile(0.05, dim="runs"), **tol
                 )
                 np.testing.assert_allclose(
-                    var_95th, var_stack.quantile(0.95, dim="runs")
+                    var_95th, var_stack.quantile(0.95, dim="runs"), **tol
                 )
 
                 # median should be larger/smaller than 5th/95th quantile
@@ -9867,7 +9873,8 @@ class TestDistribute2D:
                     ds_run.loc[{'time': yr,
                                 'rgi_id': gdir.rgi_id}].volume.values *
                     1e-9)
-                assert_allclose(volume_run_single, volume_sim)
+                # gridded_simulation is float32
+                assert_allclose(volume_run_single, volume_sim, atol=5e-7)
 
             # now compare merged gridded data
             volume_run = ds_run.loc[{'time': yr}].volume.sum().values * 1e-9

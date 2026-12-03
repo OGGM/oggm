@@ -1527,6 +1527,8 @@ class TestWorkflowUtils:
         _compile_dummy(['bad_1', 'bad_2', 'good_1'], path=out, tmp_file_size=2)
         with xr.open_dataset(out) as ds:
             assert ds.rgi_id.values.tolist() == ['good_1']
+        # The temporary files are deleted after merging
+        assert not glob.glob(os.path.join(tmpdir, 'compile_tmp_*.nc'))
         with pytest.raises(RuntimeError, match='Found no valid glaciers!'):
             _compile_dummy(['bad_1', 'bad_2'], path=out, tmp_file_size=1)
 

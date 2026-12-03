@@ -1091,6 +1091,10 @@ class compile_to_netcdf(object):
                     # an unbelievable stalling problem in multiproc
                     ds.load().to_netcdf(path)
 
+            # The temporary files are merged, we don't need them anymore
+            for spath in tmp_paths:
+                os.remove(spath)
+
             # We can't return the dataset without loading it, so we don't
             return None
 
