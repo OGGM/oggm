@@ -5270,6 +5270,7 @@ class TestLeapYears:
         assert mb_multi_noleap.use_leap_years is False
 
 
+@pytest.mark.test_env("models_dynamics")
 class TestMBOfStoragePeriod:
     """The period of the MB call follows mb_elev_feedback, the period of the
     stored output follows store_monthly_step: they have to be decoupled."""
@@ -5971,6 +5972,7 @@ def with_class_wd(request, tmp_path_factory, hef_gdir):
 
 
 @pytest.mark.usefixtures('with_class_wd')
+@pytest.mark.test_env("models_dynamics")
 class TestClassFixtureDirs:
     """Tests that the class fixtures write to temporary directories."""
 
@@ -6856,6 +6858,7 @@ class TestHEF:
                 assert (var_median <= var_95th).all()
 
 
+@pytest.mark.test_env("models_dynamics")
 class TestDynamicSpinupPeriods:
     """Tests for the order in which the spinup periods are tried.
 
