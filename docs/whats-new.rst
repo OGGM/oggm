@@ -429,12 +429,9 @@ Bug fixes
   ``error_during_run`` flags of the latter. Both files' attributes are now
   kept, the first file still winning on the keys they share (:pull:`1991`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
-- Truncated downloads of tar files are now detected and redownloaded. This
-  would cause silent failures that could only be resolved by deleting OGGM's
-  cache (:pull:`2012`).
-  By `Nicolas Gampierakis <https://github.com/gampnico>`_
-- Fixed a urllib3 change which prevented downloads from retrying correctly
-  (:pull:`2012`).
+- Truncated downloads are detected and re-downloaded. Fixed issue with urllib3
+  breaking retries. Temporary files left in the cache by a killed process are
+  deleted if a cache hit occurs after 24 hours (:pull:`2012`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_
 
 Breaking changes
