@@ -8,7 +8,6 @@ import sys
 import time
 import hashlib
 import tarfile
-import tempfile
 import platform
 import pytest
 import itertools
@@ -1187,7 +1186,7 @@ class TestInitialize:
         expected = os.path.join(self.homedir, 'my_OGGM_wd')
         assert cfg.PATHS['working_dir'] == expected
 
-    def test_renamed_params(self):
+    def test_renamed_params(self, tmp_path):
         # setting the old name must raise, in scripts and in parameter files
         with pytest.raises(InvalidParamsError,
                            match='calving_front_bed_slope'):
@@ -1201,17 +1200,16 @@ class TestInitialize:
                                'params.cfg')) as f:
             content = f.read()
         assert 'calving_front_bed_slope' in content
-        tmp_dir = tempfile.mkdtemp()
+        fp = tmp_path / 'params.cfg'
+        fp.write_text(
+            content.replace('calving_front_bed_slope', 'calving_front_slope')
+        )
         try:
-            fp = os.path.join(tmp_dir, 'params.cfg')
-            with open(fp, 'w') as f:
-                f.write(content.replace('calving_front_bed_slope',
-                                        'calving_front_slope'))
-            with pytest.raises(InvalidParamsError,
-                               match='calving_front_bed_slope'):
-                cfg.initialize(file=fp)
+            with pytest.raises(
+                InvalidParamsError, match='calving_front_bed_slope'
+            ):
+                cfg.initialize(file=str(fp))
         finally:
-            shutil.rmtree(tmp_dir)
             cfg.initialize()
 
     def test_default_url(self):
