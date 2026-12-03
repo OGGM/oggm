@@ -2182,7 +2182,7 @@ class TestMassBalanceModels:
 
         # Helper: only the state is stored in the file, no history
         def assert_file_state_only(filesuffix, group=None):
-            fp = gdir.get_filepath('mb_diagnostics', filesuffix=filesuffix)
+            fp = gdir.get_filepath('mb_model_state', filesuffix=filesuffix)
             with xr.open_dataset(fp, group=group) as ds:
                 assert 'time' not in ds.dims
                 assert 'current_index' not in ds.attrs
@@ -2436,7 +2436,7 @@ class TestMassBalanceModels:
                 ys=1990,),
             ys=1990, ye=1993,
             mb_elev_feedback='monthly',
-            save_mb_diagnostics_filesuffix='continues_run',
+            save_mb_model_state_filesuffix='continues_run',
         )
 
         part1_run = tasks.run_from_climate_data(
@@ -2447,16 +2447,16 @@ class TestMassBalanceModels:
                 ys=1990, ),
             ys=1990, ye=1991,
             mb_elev_feedback='monthly',
-            save_mb_diagnostics_filesuffix='part1_run',
+            save_mb_model_state_filesuffix='part1_run',
         )
         # pass part1_run.fls for glacier geometry
         part2_run = tasks.run_from_climate_data(
             gdir,
-            mb_diagnostics_filesuffix='part1_run',
+            mb_model_state_filesuffix='part1_run',
             ys=1991, ye=1993,
             init_model_fls=part1_run.fls,
             mb_elev_feedback='monthly',
-            save_mb_diagnostics_filesuffix='part2_run',
+            save_mb_model_state_filesuffix='part2_run',
         )
 
         np.testing.assert_allclose(continues_run.volume_m3, part2_run.volume_m3,
@@ -2478,18 +2478,18 @@ class TestMassBalanceModels:
                 part2_mb.flowline_mb_models[i].mb_buckets_np,
                 atol=1e-2)
 
-    def test_sfc_type_restart_selects_mb_diagnostics(self, hef_gdir, caplog):
+    def test_sfc_type_restart_selects_mb_model_state(self, hef_gdir, caplog):
         """A restart with init_model_filesuffix uses the bucket state of the
         previous run automatically, if there is one for the restart date."""
         import logging
-        from oggm.core.flowline import _select_mb_diagnostics_filesuffix
+        from oggm.core.flowline import _select_mb_model_state_filesuffix
 
         gdir = hef_gdir
         init_present_time_glacier(gdir)
 
         sfc_class = partial(massbalance.SfcTypeTIModel,
                             mb_model_class=massbalance.MonthlyTIModel)
-        msg_loaded = 'is loaded from the mb_diagnostics file'
+        msg_loaded = 'is loaded from the mb_model_state file'
         msg_rebuild = 'rebuilt with a fresh spinup'
 
         def restart(**kwargs):
@@ -2508,13 +2508,13 @@ class TestMassBalanceModels:
             gdir, mb_model_class=sfc_class, ys=1990, ye=1993,
             mb_elev_feedback='monthly', store_model_geometry=True,
             output_filesuffix='_part1',
-            save_mb_diagnostics_filesuffix='_part1')
+            save_mb_model_state_filesuffix='_part1')
         tasks.run_from_climate_data(
             gdir, mb_model_class=sfc_class, ys=1990, ye=1993,
             mb_elev_feedback='monthly', store_model_geometry=True,
             output_filesuffix='_part1_no_state')
-        assert gdir.has_file('mb_diagnostics', filesuffix='_part1')
-        assert not gdir.has_file('mb_diagnostics',
+        assert gdir.has_file('mb_model_state', filesuffix='_part1')
+        assert not gdir.has_file('mb_model_state',
                                  filesuffix='_part1_no_state')
 
         # (a) the file is selected automatically: same as the reference
@@ -2533,7 +2533,7 @@ class TestMassBalanceModels:
         # and it is the same as giving the file explicitly
         explicit_run = restart(mb_model_class=sfc_class,
                                init_model_filesuffix='_part1',
-                               mb_diagnostics_filesuffix='_part1')
+                               mb_model_state_filesuffix='_part1')
         assert msg_loaded not in caplog.text
         assert msg_rebuild not in caplog.text
         np.testing.assert_allclose(auto_run.volume_m3,
@@ -2579,7 +2579,7 @@ class TestMassBalanceModels:
         # spinup before the restart, which are stored per default)
         fresh_run = restart(mb_model_class=sfc_class,
                             init_model_filesuffix='_part1',
-                            mb_diagnostics_filesuffix=False)
+                            mb_model_state_filesuffix=False)
         assert msg_loaded not in caplog.text
         fresh_mb = fresh_run.mb_model.flowline_mb_models[-1]
         auto_mb = auto_run.mb_model.flowline_mb_models[-1]
@@ -2606,7 +2606,7 @@ class TestMassBalanceModels:
                                init_model_filesuffix='_part1_no_state')
         assert msg_loaded not in caplog.text
         assert msg_rebuild in caplog.text
-        assert 'no mb_diagnostics file' in caplog.text
+        assert 'no mb_model_state file' in caplog.text
         np.testing.assert_allclose(no_state_run.volume_m3,
                                    fresh_run.volume_m3)
 
@@ -2621,13 +2621,13 @@ class TestMassBalanceModels:
         kwargs = dict(ys=1993, init_model_yr=1993)
         for mb_class in [massbalance.SfcTypeTIModel, sfc_class,
                          partial(sfc_class, spinup_years=3)]:
-            assert _select_mb_diagnostics_filesuffix(
+            assert _select_mb_model_state_filesuffix(
                 gdir, '_part1', mb_model_class=mb_class, **kwargs) == '_part1'
         for mb_class in [massbalance.MonthlyTIModel,
                          partial(massbalance.DailyTIModel, bias=0)]:
-            assert _select_mb_diagnostics_filesuffix(
+            assert _select_mb_model_state_filesuffix(
                 gdir, '_part1', mb_model_class=mb_class, **kwargs) is None
-        assert _select_mb_diagnostics_filesuffix(
+        assert _select_mb_model_state_filesuffix(
             gdir, '_part1_no_state', mb_model_class=sfc_class,
             **kwargs) is None
         # (g) no stale state: when a run replaces the geometry of a previous
@@ -2636,26 +2636,26 @@ class TestMassBalanceModels:
             tasks.run_from_climate_data(
                 gdir, mb_model_class=sfc_class, ys=1990, ye=1993,
                 mb_elev_feedback='monthly', output_filesuffix=filesuffix,
-                save_mb_diagnostics_filesuffix=filesuffix if save else None,
+                save_mb_model_state_filesuffix=filesuffix if save else None,
                 **kwargs)
 
         first_part('_stale', store_model_geometry=True)
-        assert gdir.has_file('mb_diagnostics', filesuffix='_stale')
+        assert gdir.has_file('mb_model_state', filesuffix='_stale')
         # a run which does not write a new geometry keeps the pair of files
         first_part('_stale', save=False, store_model_geometry=False)
         assert gdir.has_file('model_geometry', filesuffix='_stale')
-        assert gdir.has_file('mb_diagnostics', filesuffix='_stale')
+        assert gdir.has_file('mb_model_state', filesuffix='_stale')
         # a run which writes a new geometry but no state deletes the old one
         first_part('_stale', save=False, store_model_geometry=True)
         assert gdir.has_file('model_geometry', filesuffix='_stale')
-        assert not gdir.has_file('mb_diagnostics', filesuffix='_stale')
+        assert not gdir.has_file('mb_model_state', filesuffix='_stale')
         stale_run = restart(mb_model_class=sfc_class,
                             init_model_filesuffix='_stale')
         assert msg_loaded not in caplog.text
-        assert 'no mb_diagnostics file' in caplog.text
+        assert 'no mb_model_state file' in caplog.text
         np.testing.assert_allclose(stale_run.volume_m3, fresh_run.volume_m3)
         # other files are not concerned
-        assert gdir.has_file('mb_diagnostics', filesuffix='_part1')
+        assert gdir.has_file('mb_model_state', filesuffix='_part1')
 
         # a run can continue "in place": the state is read before the files
         # are replaced, and a new one is written
@@ -2664,7 +2664,7 @@ class TestMassBalanceModels:
                               init_model_filesuffix='_inplace',
                               output_filesuffix='_inplace',
                               store_model_geometry=True,
-                              save_mb_diagnostics_filesuffix='_inplace')
+                              save_mb_model_state_filesuffix='_inplace')
         assert msg_loaded in caplog.text
         np.testing.assert_allclose(inplace_run.volume_m3, auto_run.volume_m3)
         mb_inplace = massbalance.MultipleFlowlineMassBalance.load_from_file(
@@ -2678,12 +2678,12 @@ class TestMassBalanceModels:
             check_calib_params=False)
         mb_single.save_to_file(filesuffix='_single')
         caplog.clear()
-        assert _select_mb_diagnostics_filesuffix(
+        assert _select_mb_model_state_filesuffix(
             gdir, '_single', mb_model_class=sfc_class, **kwargs) is None
         assert 'not saved by a MultipleFlowlineMassBalance' in caplog.text
         # run start different from the state or from the geometry
         for ys, init_model_yr in [(1994, 1994), (1993, 1992), (1994, 1993)]:
-            assert _select_mb_diagnostics_filesuffix(
+            assert _select_mb_model_state_filesuffix(
                 gdir, '_part1', mb_model_class=sfc_class, ys=ys,
                 init_model_yr=init_model_yr) is None
 
@@ -2708,7 +2708,7 @@ class TestMassBalanceModels:
         hist_run = tasks.run_from_climate_data(
             gdir, mb_model_class=sfc_class, ys=1990, ye=1993,
             store_model_geometry=True, output_filesuffix='_hist',
-            save_mb_diagnostics_filesuffix='_hist')
+            save_mb_model_state_filesuffix='_hist')
         hist_mb = hist_run.mb_model
 
         # --- load_from_file
@@ -2763,7 +2763,7 @@ class TestMassBalanceModels:
         # the same with the file given explicitly ...
         sens_run_explicit = tasks.run_from_climate_data(
             gdir, settings_filesuffix='_sens', init_model_filesuffix='_hist',
-            mb_diagnostics_filesuffix='_hist', ye=1997,
+            mb_model_state_filesuffix='_hist', ye=1997,
             output_filesuffix='_proj_sens_explicit')
         np.testing.assert_allclose(sens_run_explicit.volume_m3,
                                    sens_run.volume_m3)
@@ -2781,7 +2781,7 @@ class TestMassBalanceModels:
             gdir, mb_model_class=sfc_class, ys=1990, ye=1993,
             temperature_bias=0.5, store_model_geometry=True,
             output_filesuffix='_hist_tb',
-            save_mb_diagnostics_filesuffix='_hist_tb')
+            save_mb_model_state_filesuffix='_hist_tb')
         # (the file stores the parameters the first run has used)
         for m in load(gdir, filesuffix='_hist_tb').flowline_mb_models:
             np.testing.assert_allclose(m.temp_bias, temp_bias + 0.5)
@@ -2852,7 +2852,7 @@ class TestMassBalanceModels:
                              output_filesuffix='_ref', **all_outputs)
         tasks.run_with_hydro(gdir, mb_model_class=sfc_class, ys=ys, ye=ym,
                              output_filesuffix='_hist',
-                             save_mb_diagnostics_filesuffix='_hist',
+                             save_mb_model_state_filesuffix='_hist',
                              **all_outputs)
         # the state of the buckets is selected automatically
         tasks.run_with_hydro(gdir, init_model_filesuffix='_hist',
@@ -2923,7 +2923,7 @@ class TestMassBalanceModels:
         tasks.run_from_climate_data(
             gdir, mb_model_class=sfc_class, ys=ys, ye=ym,
             mb_elev_feedback='monthly', output_filesuffix='_hist_fb',
-            save_mb_diagnostics_filesuffix='_hist_fb')
+            save_mb_model_state_filesuffix='_hist_fb')
         proj_fb = tasks.run_from_climate_data(
             gdir, init_model_filesuffix='_hist_fb',
             mb_elev_feedback='monthly', store_fl_diagnostics=True,
@@ -3211,7 +3211,7 @@ class TestMassBalanceModels:
         np.testing.assert_allclose(ds_daily_sfc.mass_kg,
                                    ds_daily_sfc_firn.mass_ice_kg)
 
-        # test save_mb_diagnostics_filesuffix and mb_diagnostics_filesuffix
+        # test save_mb_model_state_filesuffix and mb_model_state_filesuffix
 
         # (a) Run historical period to 2010, saving MB state at the end
         dyn_model_hist = tasks.run_from_climate_data(
@@ -3225,11 +3225,11 @@ class TestMassBalanceModels:
             store_model_geometry=True,
             mb_elev_feedback='monthly',
             output_filesuffix='_daily_sfc_hist',
-            save_mb_diagnostics_filesuffix='_hist_checkpoint')
+            save_mb_model_state_filesuffix='_hist_checkpoint')
 
         # saved file must exist
         assert gdir.has_file(
-            'mb_diagnostics', filesuffix='_hist_checkpoint')
+            'mb_model_state', filesuffix='_hist_checkpoint')
 
         # (b) Load the saved MultipleFlowlineMassBalance and verify bucket state
         mb_loaded = massbalance.MultipleFlowlineMassBalance.load_from_file(
@@ -3243,7 +3243,7 @@ class TestMassBalanceModels:
         assert hist_mb_mod._current_index > 0
         assert loaded_mb_mod._current_index == 0
 
-        # (c) Projection from the saved state using mb_diagnostics_filesuffix.
+        # (c) Projection from the saved state using mb_model_state_filesuffix.
         # The bucket state is kept, there is no MB history, and the output
         # arrays are sized for 2010 to 2020.
         dyn_model_proj = tasks.run_from_climate_data(
@@ -3253,7 +3253,7 @@ class TestMassBalanceModels:
             mb_elev_feedback='monthly',
             init_model_filesuffix='_daily_sfc_hist',
             output_filesuffix='_daily_sfc_proj',
-            mb_diagnostics_filesuffix='_hist_checkpoint')
+            mb_model_state_filesuffix='_hist_checkpoint')
 
         # projection MB model starts from the saved state, without history
         proj_mb_mod = dyn_model_proj.mb_model.flowline_mb_models[0]
@@ -3274,7 +3274,7 @@ class TestMassBalanceModels:
             mb_elev_feedback='monthly',
             init_model_filesuffix='_daily_sfc_hist',
             output_filesuffix='_daily_sfc_proj2',
-            mb_diagnostics_filesuffix='_hist_checkpoint')
+            mb_model_state_filesuffix='_hist_checkpoint')
 
         ds_proj = utils.compile_run_output(
             gdir, input_filesuffix='_daily_sfc_proj')
@@ -3295,7 +3295,7 @@ class TestMassBalanceModels:
             store_model_geometry=True,
             mb_elev_feedback='monthly',
             output_filesuffix='_daily_sfc_continues_run',
-            save_mb_diagnostics_filesuffix='_hist_continues_run')
+            save_mb_model_state_filesuffix='_hist_continues_run')
 
         # a continues run should end up at the same volume at the end
         np.testing.assert_allclose(dyn_model_hist.volume_m3,
@@ -3424,7 +3424,7 @@ class TestMassBalanceModels:
             ref_mb_err_scaling_factor=0.2,
             maxiter=5,
             mb_model_class=massbalance.SfcTypeTIModel,
-            save_mb_diagnostics_filesuffix='_spinup_historical',
+            save_mb_model_state_filesuffix='_spinup_historical',
             kwargs_run_function={'maxiter': 5},
             output_filesuffix='_spinup_historical',
         )
@@ -3437,8 +3437,8 @@ class TestMassBalanceModels:
             # 'dynamic spinup only',
         ]
 
-        # check that mb diagnostics were saved
-        assert gdir.has_file('mb_diagnostics', filesuffix='_spinup_historical')
+        # check that the mb model state was saved
+        assert gdir.has_file('mb_model_state', filesuffix='_spinup_historical')
         mb_model = (massbalance.MultipleFlowlineMassBalance.load_from_file(
             gdir,
             filesuffix='_spinup_historical', ))

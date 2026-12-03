@@ -837,10 +837,10 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
     # define the default melt_f depending on the the used mb_model_class
     if mb_model_class == 'MonthlyTIModel':
         mb_model_class = MonthlyTIModel
-        store_mb_diagnostics = False
+        store_mb_model_state = False
     elif mb_model_class == 'SfcTypeTIModel':
         mb_model_class = SfcTypeTIModel
-        store_mb_diagnostics = True
+        store_mb_model_state = True
     else:
         raise NotImplementedError(f"Unknown mb_model: {mb_model_class}")
 
@@ -1450,7 +1450,7 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
             # (for comparison to old default behavior)
             kwargs_run_from_climate_data = {
                 'min_ys': y0, 'ye': ye, 'mb_model_class': mb_model_class,
-                'save_mb_diagnostics_filesuffix': '_historical' if store_mb_diagnostics else None,
+                'save_mb_model_state_filesuffix': '_historical' if store_mb_model_state else None,
                 'output_filesuffix': '_historical',
                 'fixed_geometry_spinup_yr': dynamic_spinup_start_year,
             }
@@ -1491,8 +1491,8 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
                             dynamic_spinup_extra_years_to_try,
                         'allow_shorter_spinup': dynamic_spinup_allow_shorter,
                     },
-                    'save_mb_diagnostics_filesuffix': ('_spinup_historical'
-                                                       if store_mb_diagnostics else None),
+                    'save_mb_model_state_filesuffix': ('_spinup_historical'
+                                                       if store_mb_model_state else None),
                     'output_filesuffix': '_spinup_historical',
                 }
 
