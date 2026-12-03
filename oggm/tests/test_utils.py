@@ -4691,10 +4691,13 @@ class TestDownloadRetries:
         assert calls[3:] == [other] * 3
 
     def test_stalled_body_blocks_only_that_url(self):
-        """A body that stalls past the read timeout reaches requests as a
-        plain ConnectionError, but it must block the URL, not the host."""
+        """A body that stalls past the read timeout reaches requests as
+        a plain ConnectionError, but it must block the URL, not the
+        host, and be reported as a read timeout."""
         import http.server
         import threading
+
+        import requests
 
         release = threading.Event()
 
@@ -4725,9 +4728,47 @@ class TestDownloadRetries:
             server.shutdown()
             server.server_close()
 
-        assert isinstance(exc.value.__cause__, HttpContentTooShortError)
+        assert isinstance(exc.value.__cause__, requests.ReadTimeout)
+        assert "Read timed out" in exc.value.last_error
         assert url in _downloads._DEAD_URLS
         assert host not in _downloads._DEAD_HOSTS
+
+    def test_midbody_ssl_error_blocks_the_host(self, monkeypatch):
+        """An SSLError mid-body is a ConnectionError subclass, but
+        unlike a stall it must still block the host."""
+        import requests
+
+        class Response:
+            status_code = 200
+
+            def __init__(self):
+                # so we don't set a mutable default value!
+                self.headers = {"content-length": "1000000"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def raise_for_status(self):
+                pass
+
+            def iter_content(self, chunk_size):
+                yield bytes(1000)
+                raise requests.exceptions.SSLError("bad record mac")
+
+        monkeypatch.setattr(
+            _downloads.requests, "get", lambda *args, **kwargs: Response()
+        )
+        cfg.PARAMS["has_internet"] = True
+        cfg.PARAMS["download_url_allowlist"] = []
+        with pytest.raises(DownloadOutageError) as exc:
+            utils.file_downloader(self.URL)
+
+        assert isinstance(exc.value.__cause__, requests.exceptions.SSLError)
+        assert "example.com" in _downloads._DEAD_HOSTS
+        assert self.URL not in _downloads._DEAD_URLS
 
     @pytest.mark.parametrize(
         "make_err",
