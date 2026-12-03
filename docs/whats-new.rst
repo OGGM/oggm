@@ -49,9 +49,9 @@ Enhancements
   rounded to the nearest meter before being written to ``dem.tif`` and to
   ``gridded_data.nc`` (``topo``). This saves a lot of disk space for DEMs
   stored as floats (e.g. COPDEM). The data type is unchanged (float32).
-  The new ``PARAMS['round_smoothed_dem']`` (``True`` per default) does the 
-  same for ``topo_smoothed``: it saves about as much space again. 
-  This changes the results slightly. Set both to ``False`` to recover 
+  The new ``PARAMS['round_smoothed_dem']`` (``True`` per default) does the
+  same for ``topo_smoothed``: it saves about as much space again.
+  This changes the results slightly. Set both to ``False`` to recover
   the previous behavior (:pull:`2014`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - ``compute_downstream_line`` now also finds the domain exits located on
@@ -377,6 +377,11 @@ Enhancements
 - Documentation changes in ``docs/`` no longer trigger the entire test
   suite if the previous commit passed its tests (:pull:`2028`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_.
+- Adds a new ``DownloadOutageError`` exception, with a corresponding workflow to
+  indicate when this happens in pytest/GitHub Actions. This exception is raised
+  when a download fails due to a network outage, rather than a logic error
+  (:pull:`2012`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_
 
 Bug fixes
 ~~~~~~~~~
@@ -526,6 +531,10 @@ Bug fixes
   persistent. This affects the test fixtures `hef_gdir`, `case_dir` and
   `class_case_dir` (:pull:`2022`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_.
+- Truncated downloads are detected and re-downloaded. Fixed issue with urllib3
+  breaking retries. Temporary files left in the cache by a killed process are
+  deleted if a cache hit occurs after 24 hours (:pull:`2012`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_
 
 Breaking changes
 ~~~~~~~~~~~~~~~~
@@ -590,9 +599,9 @@ Breaking changes
   ``downstream_line`` file. Before, with a large default lambda, the bottom
   width was often clipped to ``PARAMS['downstream_min_bottom_width']``
   (renamed from ``PARAMS['trapezoid_min_bottom_width']``),
-  which made the valley too wide. On a sample of 100 Alpine glaciers, 
-  the median fitted lambda is about 10 for glaciers smaller than 0.1 km2 
-  and about 4 for glaciers larger than 2 km2. Directories processed with older 
+  which made the valley too wide. On a sample of 100 Alpine glaciers,
+  the median fitted lambda is about 10 for glaciers smaller than 0.1 km2
+  and about 4 for glaciers larger than 2 km2. Directories processed with older
   versions still use the default lambda downstream (:pull:`2034`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - The boolean flags of the ``oggm_prepro``, ``oggm_benchmark`` and
@@ -718,7 +727,7 @@ Breaking changes
   supported by ``read_store`` (:pull:`1908`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_.
 - New ``PARAMS['round_dem']`` and ``PARAMS['round_smoothed_dem']`` params
-  changed a bit the centerlines and downstream lines results. This is most 
+  changed a bit the centerlines and downstream lines results. This is most
   noticeable in the centerlines representation (:pull:`2014`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - OGGM now requires Python 3.12 or newer (:pull:`1951`).
