@@ -384,6 +384,24 @@ Enhancements
   :py:func:`utils.decode_time_axis`. Creating a ``DailyTIModel`` is about
   nine times faster, with identical results.
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
+- The ``DailyTIModel`` can now compute the monthly and annual mass balance
+  from "mass balance profiles" instead of going through all the days at
+  each call: for each month and year, the sums of the daily melt temperature
+  and solid precipitation are piecewise linear functions of the temperature
+  offset to the climate data, which are computed once and then only
+  interpolated. The results are the same up to round-off, and much faster.
+  To use it, compute the profiles of the daily climate file with the new
+  task :py:func:`tasks.process_mb_profiles` (after the daily climate data
+  is processed, e.g. with ``process_gswp3_w5e5_data(gdir, daily=True)``),
+  and then create the model with the new keyword ``use_mb_profiles=True``
+  or set the new parameter ``cfg.PARAMS['use_mb_profiles']`` (or
+  ``gdir.settings['use_mb_profiles']``), which is ``False`` by default.
+  The model raises an error if the profiles are missing or do not fit
+  the climate file or the temperature thresholds (``temp_melt``,
+  ``temp_all_solid``, ``temp_all_liq``). With the profiles, the daily
+  climate file is only read when daily values are requested, and
+  ``get_annual_mb_series`` and ``get_monthly_mb_series`` are vectorised.
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 
 Bug fixes
 ~~~~~~~~~
