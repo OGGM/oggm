@@ -4258,7 +4258,7 @@ class TestDownloadCacheAtomicity:
 
 class TestDownloadRetries:
     """`file_downloader` retries transient errors, then raises
-    `DownloadOutageError` and fails fast for the dead host."""
+    `DownloadOutageError` and fails fast for the dead host or URL."""
 
     URL = "https://example.com/dir/file.txt"
 

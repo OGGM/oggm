@@ -225,8 +225,8 @@ _CACHE_MAX_AGE = 24 * 3600  # Set high enough to not delete an ongoing download
 def _delete_stale_cache(path: str) -> None:
     """Delete stale temporary files from the cache.
 
-    Catches files leftover from ``SIGKILL`` or OOM. Age is measured from
-    the last write.
+    Catches files left over from ``SIGKILL`` or OOM kill. Age is
+    measured from the last write.
 
     Parameters
     ----------
@@ -247,7 +247,7 @@ def _is_cache_hit(path: str) -> bool:
     """Check if a cached file exists and is complete.
 
     If a file is truncated or not cached, this will log a warning and
-    redownload the file.
+    return False to indicate the file should be redownloaded.
 
     Parameters
     ----------
@@ -276,7 +276,7 @@ def _cached_download_helper(
 
     Takes care of checking if the file is already cached. Only calls the
     actual download function when no cached version exists or if the
-    file is truncated. (see :py:func:`_is_cache_hit`).
+    file is truncated (see :py:func:`_is_cache_hit`).
 
     Parameters
     ----------
@@ -303,6 +303,9 @@ def _cached_download_helper(
     NoInternetException
         If a download is needed and ``cfg.PARAMS['has_internet']`` is
         False.
+    Exception
+        Anything ``dl_func`` raises propagates once the temporary file
+        is removed.
     """
     cache_dir = cfg.PATHS['dl_cache_dir']
     cache_ro = cfg.PARAMS['dl_cache_readonly']
@@ -401,7 +404,7 @@ def _requests_urlretrieve(
     Raises
     ------
     HttpDownloadError
-            On an HTTP error status.
+        On any status other than 200.
     HttpContentTooShortError
         If the body is shorter than its Content-Length or the connection
         drops mid-body (``ChunkedEncodingError``).
@@ -469,8 +472,8 @@ def _classic_urlretrieve(
     HttpDownloadError
         On an HTTP error status.
     HttpContentTooShortError
-        If the body is shorter than its Content-Length or the connection
-        drops mid-body (``ChunkedEncodingError``).
+        If the body is shorter than its Content-Length
+        (``urllib.error.ContentTooShortError``).
     """
 
     ourl = url
@@ -635,9 +638,15 @@ def oggm_urlretrieve(
         On a cache miss, if the URL or its host failed within the last
         ``_DEAD_HOST_TTL`` seconds (see ``_DEAD_URLS`` and
         ``_DEAD_HOSTS``).
+    NoInternetException
+        On a cache miss, if ``cfg.PARAMS['has_internet']`` is False.
     HttpDownloadError, HttpContentTooShortError
         From the underlying download, see
         :py:func:`_requests_urlretrieve`.
+    requests.ConnectionError, requests.Timeout
+        From ``requests``. :py:func:`file_downloader` retries these.
+    FTPSDownloadError
+        From an ``ftps://`` download.
     """
 
     _assert_url_in_allowlist(url)
@@ -735,9 +744,9 @@ def _aws_file_download_unlocked(aws_path, cache_name=None, reset=False):
     return _cached_download_helper(cache_obj_name, _dlf, reset)
 
 
-_DEAD_HOST_TTL = 120  # Timeout when host is unreachable
-_DEAD_HOSTS = {}  # file misbehaviour (5xx, truncation, stalled read)
-_DEAD_URLS = {}
+_DEAD_HOST_TTL = 120  # timeout for an unreachable host or URL in seconds
+_DEAD_HOSTS = {}  # connection errors, connect timeouts, FTPS errors
+_DEAD_URLS = {}  # file misbehaviour (5xx, truncation, stalled read)
 
 # (url, message) is appended per-process before every
 # `raise DownloadOutageError`, so the test suite can label failures
@@ -755,18 +764,20 @@ def file_downloader(
     timeout: float = 60,
 ) -> str | None:
     """A slightly better downloader: it tries more than once.
-    
+
     Downloads a file, retrying transient errors and signalling outages.
     Transient errors (5xx, connection errors, timeouts, truncated
     bodies, and FTPS errors) are retried. Once the retries are
-    exhausted, a host or URL is marked dead for 120 seconds and a :py:class:`DownloadOutageError` is raised. During this time,
-    improperly cached downloads fail at once.
-    
+    exhausted, a host or URL is marked dead for ``_DEAD_HOST_TTL`` (120)
+    seconds and a :py:class:`DownloadOutageError` is raised. During this
+    time, downloads of that host or URL that miss the cache fail at
+    once. Cache hits still work.
+
     .. note::
         What is marked as "dead" depends on the last error:
-            
-            - host: connection errors, timeouts, unreachable server
-            - URL: 5xx responses, truncated bodies and read timeouts
+
+        - host: connection errors, connect timeouts, and FTPS errors
+        - URL: 5xx responses, truncated bodies, and read timeouts
 
     Parameters
     ----------

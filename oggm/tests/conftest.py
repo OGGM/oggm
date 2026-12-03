@@ -186,7 +186,7 @@ def pytest_terminal_summary(terminalreporter):
 
     Under ``GITHUB_ACTIONS``, each outage is written as an ``::error``
     annotation, otherwise as an ``INFRA OUTAGE`` section. If
-``GITHUB_STEP_SUMMARY`` is set, a table of outages is appended to
+    ``GITHUB_STEP_SUMMARY`` is set, a table of outages is appended to
     that file as well.
     """
     outages = terminalreporter.config.stash.get(_OUTAGES, [])
@@ -220,7 +220,7 @@ def pytest_sessionfinish(session, exitstatus):
     """Exit with ``os.EX_TEMPFAIL`` (75) if every failure was an outage.
 
     The run still fails, but CI can tell an infrastructure outage from a
-    test failure. Any other exit status is left alone. 
+    test failure. Any other exit status is left alone.
     """
     failed = session.config.stash.get(_FAILED, set())
     labelled = {e[0] for e in session.config.stash.get(_OUTAGES, [])}

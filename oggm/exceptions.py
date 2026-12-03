@@ -70,8 +70,9 @@ class DownloadOutageError(RuntimeError):
     attempts : int
         The number of attempts made. Zero means the URL or its host
         failed recently and the download was skipped.
-    last_error : str or Exception
-        The last error. An exception is stored as its ``repr``.
+    last_error : str
+        The last error. An exception or ``None``, is stored as its
+        ``repr``.
     """
 
     def __init__(
