@@ -34,6 +34,7 @@ import pandas as pd
 import numpy as np
 import shapely.geometry as shpg
 import requests
+import urllib3
 
 # Optional libs
 try:
@@ -406,9 +407,15 @@ def _requests_urlretrieve(
     HttpDownloadError
         On any status other than 200.
     HttpContentTooShortError
-        If the body is shorter than its Content-Length, the connection
-        drops mid-body (``ChunkedEncodingError``), or the body stalls
-        past the read timeout (a ``ConnectionError`` in requests).
+        If the body is shorter than its Content-Length or the connection
+        drops mid-body (``ChunkedEncodingError``).
+    requests.ReadTimeout
+        If the response or its body stalls past the read timeout.
+        ``requests`` reports a stall in the body as a plain
+        ``ConnectionError``, which is converted back here.
+    requests.ConnectionError
+        If the host can't be reached, or on an SSL error, including one
+        raised mid-body.
     """
 
     chunk_size = 128 * 1024
@@ -434,16 +441,17 @@ def _requests_urlretrieve(
                     chunk_count += 1
                     if reporthook:
                         reporthook(chunk_count, chunk_size, size)
-            except (
-                requests.exceptions.ChunkedEncodingError,
-                requests.exceptions.ConnectionError,
-            ) as err:
-                # urllib3 enforces Content-Length and raises
-                # ChunkedEncodingError on a short body. requests raises a
-                # plain ConnectionError when the body stalls past the
-                # read timeout. The server answered, so both are a
-                # problem with this file, not the host.
+            except requests.exceptions.ChunkedEncodingError as err:
+                # only one retry because urllib3 enforces Content-Length
                 raise HttpContentTooShortError(url) from err
+            except requests.exceptions.ConnectionError as err:
+                # Anything else here is an SSLError (host-level)
+                cause = err.args[0] if err.args else None
+                if isinstance(cause, urllib3.exceptions.ReadTimeoutError):
+                    raise requests.ReadTimeout(
+                        *err.args, request=err.request, response=r
+                    ) from err
+                raise
             n_bytes = f.tell()
 
         if n_bytes < size:
