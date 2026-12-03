@@ -402,6 +402,21 @@ Enhancements
   climate file is only read when daily values are requested, and
   ``get_annual_mb_series`` and ``get_monthly_mb_series`` are vectorised.
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
+- With the mass balance profiles, the ``DailyTIModel`` remembers the
+  interpolated climate of its last calls of ``get_annual_mb_series`` and
+  ``get_monthly_mb_series`` (which ``get_specific_mb`` uses for several time
+  steps). A call with the same heights, time steps and temperature bias is
+  then much faster, with identical results: this helps routines which
+  evaluate the same geometry and period many times while changing only
+  ``melt_f`` or ``prcp_fac``, e.g. ``mb_calibration_to_rmsd`` or users' own
+  calibrations (which should change ``temp_bias`` in their outermost loop).
+  The number of remembered calls is the new parameter
+  ``cfg.PARAMS['mb_series_cache_size']`` (32, 0 switches it off) or the
+  keyword of the same name of the ``DailyTIModel``. The memory a model uses
+  for it is limited by ``cfg.PARAMS['mb_series_cache_max_mb']`` (10 MB): the
+  oldest calls are forgotten first, and a series which is larger than the
+  limit is not remembered (e.g. with 2D heights for many years).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 
 Bug fixes
 ~~~~~~~~~

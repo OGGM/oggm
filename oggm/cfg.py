@@ -553,6 +553,7 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
     PARAMS['store_output_on_error'] = cp.as_bool('store_output_on_error')
     PARAMS['store_fl_diagnostics'] = cp.as_bool('store_fl_diagnostics')
     PARAMS['use_mb_profiles'] = cp.as_bool('use_mb_profiles')
+    PARAMS['mb_series_cache_size'] = cp.as_int('mb_series_cache_size')
 
     # Climate
     PARAMS['baseline_climate'] = cp['baseline_climate'].strip().upper()
@@ -614,6 +615,7 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
            'tidewater_type', 'store_model_geometry', 'store_output_on_error',
            'store_diagnostic_variables', 'store_fl_diagnostic_variables',
            'geodetic_mb_period', 'store_fl_diagnostics', 'use_mb_profiles',
+           'mb_series_cache_size',
            'prcp_fac', 'downstream_line_shape', 'keep_multipolygon_outlines']
     for k in ltr:
         cp.pop(k, None)

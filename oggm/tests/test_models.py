@@ -1623,6 +1623,150 @@ class TestDailyTIModelWithProfiles:
             assert mod.has_fast_mb_series('annual')
             self._check(mod, ref, heights, yrs)
 
+    def test_series_cache(self, gdir):
+        # The climate of the last series is remembered: same results,
+        # bit for bit
+        heights, h, w = self._heights(gdir)
+        fls = gdir.read_store('inversion_flowlines')
+        DailyTIModel = massbalance.DailyTIModel
+        years = np.arange(1980, 2000)
+        myears = massbalance._hydro_year_monthly_floatyears(
+            np.arange(1990, 1995), 10).ravel()
+
+        # The size is the one of the keyword, the settings or the
+        # parameter file
+        assert cfg.PARAMS['mb_series_cache_size'] == 32
+        assert cfg.PARAMS['mb_series_cache_max_mb'] == 10
+        mod = DailyTIModel(gdir, **self.kw_model)
+        assert mod.mb_series_cache_size == 32
+        ref = DailyTIModel(gdir, mb_series_cache_size=0, **self.kw_model)
+        assert ref.mb_series_cache_size == 0
+        gdir.settings['mb_series_cache_size'] = 4
+        small = DailyTIModel(gdir, **self.kw_model)
+        assert small.mb_series_cache_size == 4
+
+        # count the interpolations
+        counts = {}
+        for name, m in [('mod', mod), ('small', small), ('ref', ref)]:
+            counts[name] = []
+            for fname in ['get_annual_series', 'get_monthly_series']:
+                def count(*args, _f=getattr(m.profiles, fname),
+                          _c=counts[name]):
+                    _c.append(1)
+                    return _f(*args)
+                setattr(m.profiles, fname, count)
+
+        def call_all(m):
+            return [m.get_annual_mb_series(heights, years),
+                    m.get_monthly_mb_series(heights, myears),
+                    m.get_specific_mb(h, w, year=years),
+                    m.get_specific_mb(fls=fls, year=myears,
+                                      time_resolution='monthly')]
+
+        # A long random sequence of parameters, with temperature biases
+        # which come back
+        rng = np.random.default_rng(0)
+        for i in range(60):
+            params = dict(melt_f=rng.uniform(2, 10),
+                          prcp_fac=rng.uniform(0.5, 4),
+                          temp_bias=rng.choice([-2., 0., 0.5, 1.7, 3.]),
+                          bias=rng.choice([0., 100.]))
+            for m in (mod, small, ref):
+                for k, v in params.items():
+                    setattr(m, k, v)
+            exp = call_all(ref)
+            for m in (mod, small):
+                for o, e in zip(call_all(m), exp):
+                    np.testing.assert_array_equal(o, e)
+        # one interpolation per flowline, resolution and temperature bias
+        n_keys = 5 * (2 + 1 + len(fls))
+        assert len(counts['mod']) == n_keys
+        assert len(counts['ref']) == 60 * (2 + 1 + len(fls))
+        # never more than asked for: the oldest ones are forgotten
+        assert len(mod._mb_series_cache) == n_keys <= 32
+        assert len(small._mb_series_cache) == 4
+        assert ref._mb_series_cache == {}
+        n = len(counts['small'])
+        for i in range(3):
+            small.get_annual_mb_series(heights, years[:5])
+        assert len(counts['small']) == n + 1
+        assert len(small._mb_series_cache) == 4
+
+        # What is remembered cannot be changed, and does not change
+        key = list(mod._mb_series_cache)[0]
+        copies = [a.copy() for a in mod._mb_series_cache[key]]
+        for a in mod._mb_series_cache[key]:
+            assert not a.flags.writeable
+            with pytest.raises(ValueError, match='read-only'):
+                a[0, 0] = 1
+        mod.melt_f = 3.3
+        call_all(mod)
+        for a, c in zip(mod._mb_series_cache[key], copies):
+            np.testing.assert_array_equal(a, c)
+
+        # It is not copied or stored with the model
+        import pickle
+        orig = DailyTIModel(gdir, mb_series_cache_size=32, **self.kw_model)
+        exp = orig.get_annual_mb_series(heights, years)
+        assert len(orig._mb_series_cache) == 1
+        for new in [copy.deepcopy(orig), pickle.loads(pickle.dumps(orig))]:
+            assert new._mb_series_cache == {}
+            assert new.mb_series_cache_size == 32
+            np.testing.assert_array_equal(
+                new.get_annual_mb_series(heights, years), exp)
+            assert len(new._mb_series_cache) == 1
+        assert len(orig._mb_series_cache) == 1
+
+        # Large series are not remembered: many heights (as with 2D
+        # data) for many years
+        many = np.linspace(2000, 3500, 40000)
+        n = len(counts['mod'])
+        out = mod.get_annual_mb_series(many, years)
+        mod.get_annual_mb_series(many[:100], years)
+        assert len(mod._mb_series_cache) == n_keys + 1
+        np.testing.assert_array_equal(mod.get_annual_mb_series(many, years),
+                                      out)
+        assert len(counts['mod']) == n + 3
+        # the limit can be changed
+        ref = DailyTIModel(gdir, mb_series_cache_size=0, **self.kw_model)
+        # ... for all entries together: here there is room for two
+        nbytes = 2 * 8 * len(heights) * len(years)
+        gdir.settings['mb_series_cache_max_mb'] = 2.5 * nbytes / 1e6
+        two = DailyTIModel(gdir, mb_series_cache_size=32, **self.kw_model)
+        for temp_bias in [0., 1., 2., 3., 2.]:
+            two.temp_bias = temp_bias
+            ref.temp_bias = temp_bias
+            np.testing.assert_array_equal(
+                two.get_annual_mb_series(heights, years),
+                ref.get_annual_mb_series(heights, years))
+        assert [k[1] for k in two._mb_series_cache] == [2., 3.]
+        # one which needs more than half of it leaves room for itself only
+        two.get_annual_mb_series(np.append(heights, heights), years)
+        assert len(two._mb_series_cache) == 1
+        ref.temp_bias = 0.
+        gdir.settings['mb_series_cache_max_mb'] = 0.001
+        tiny = DailyTIModel(gdir, **self.kw_model)
+        np.testing.assert_array_equal(
+            tiny.get_annual_mb_series(heights, years),
+            ref.get_annual_mb_series(heights, years))
+        assert tiny._mb_series_cache == {}
+        gdir.settings['mb_series_cache_max_mb'] = 100
+        large = DailyTIModel(gdir, **self.kw_model)
+        np.testing.assert_array_equal(
+            large.get_annual_mb_series(many, years),
+            ref.get_annual_mb_series(many, years))
+        assert len(large._mb_series_cache) == 1
+
+        # Without profiles, and with 12 monthly parameters, there is
+        # nothing to remember
+        days = DailyTIModel(gdir, use_mb_profiles=False, **self.kw_model)
+        days.get_annual_mb_series(heights, years[:2])
+        assert days._mb_series_cache == {}
+        n = len(mod._mb_series_cache)
+        mod.temp_bias = np.linspace(-1, 1, 12)
+        mod.get_annual_mb_series(heights, years[:2])
+        assert len(mod._mb_series_cache) == n
+
     def test_wrapper_models(self, gdir):
         # the constant climate is for the heights of the glacier only
         heights, w = gdir.get_inversion_flowline_hw()
@@ -1745,6 +1889,38 @@ class TestDailyTIModelWithProfiles:
             assert_allclose(out[0]['rmsd'], out[1]['rmsd'], rtol=1e-6)
             for k in params:
                 assert_allclose(out[0][k], out[1][k], rtol=1e-4, atol=1e-6)
+
+        # With and without the cache of the series the optimiser sees the
+        # same numbers: identical results
+        with_cache = partial(massbalance.DailyTIModel, use_mb_profiles=True)
+        no_cache = partial(with_cache, mb_series_cache_size=0)
+        out = [massbalance.mb_calibration_to_rmsd(
+            gdir, settings_filesuffix='_daily', ref_df=mbdf,
+            calibrate_params=('melt_f', 'prcp_fac'), mb_model_class=cls,
+            write_to_gdir=False, optimisation_kwargs={'seed': 42})
+            for cls in (with_cache, no_cache)]
+        for k in params + ['rmsd']:
+            assert out[0][k] == out[1][k]
+
+        # With 2D heights as well, as long as the series are small enough
+        # to be remembered
+        def calibrate_2d(cls):
+            return massbalance.mb_calibration_from_scalar_mb(
+                gdir, settings_filesuffix='_daily',
+                observations_filesuffix='_daily', overwrite_gdir=True,
+                ref_mb=mbdf.mean(), ref_mb_period=ref_mb_period,
+                mb_model_class=cls, use_2d_mb=True, return_mb_model=True)
+
+        df, mod = calibrate_2d(with_cache)
+        assert len(mod._mb_series_cache) > 0
+        df_ref, mod = calibrate_2d(no_cache)
+        assert mod._mb_series_cache == {}
+        gdir.settings_filesuffix = '_daily'
+        gdir.settings['mb_series_cache_max_mb'] = 0.1
+        df_max, mod = calibrate_2d(with_cache)
+        assert mod._mb_series_cache == {}
+        for k in params:
+            assert df[k] == df_ref[k] == df_max[k]
 
     @pytest.mark.slow
     def test_runs_and_tasks(self, gdir):
@@ -2032,6 +2208,7 @@ class TestMassBalanceModels:
             - bias: 0.00
             - settings_filesuffix: _daily
             - use_mb_profiles: False
+            - mb_series_cache_size: 32
             - ice_density: 900.0
             - use_leap_years: True
             - filename: climate_historical

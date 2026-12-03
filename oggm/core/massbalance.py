@@ -1866,6 +1866,7 @@ class DailyTIModel(MonthlyTIModel):
         check_climate_data: bool = True,
         use_leap_years: bool = True,
         use_mb_profiles: bool = None,
+        mb_series_cache_size: int = None,
     ):
         """Inherits from MonthlyTIModel.
 
@@ -1942,6 +1943,21 @@ class DailyTIModel(MonthlyTIModel):
             If ``False``, the mass balance is computed from all the days
             at each call. If ``None`` (default),
             ``gdir.settings['use_mb_profiles']`` is used.
+        mb_series_cache_size : int, optional
+            With the mass balance profiles, ``get_annual_mb_series`` and
+            ``get_monthly_mb_series`` (and ``get_specific_mb`` for several
+            time steps) remember the climate of their last calls: this
+            many of them. A call with the same heights, time steps and
+            temperature bias as a remembered one is then much faster,
+            which helps when only ``melt_f`` or ``prcp_fac`` change between
+            the calls (e.g. in a calibration). The results are the same.
+
+            Set to 0 to switch it off. If ``None`` (default),
+            ``gdir.settings['mb_series_cache_size']`` is used. The memory
+            used for it is limited by
+            ``gdir.settings['mb_series_cache_max_mb']``: the oldest calls
+            are forgotten first, and a series which is larger than this
+            limit is not remembered at all.
         """
 
         self.settings_filesuffix = settings_filesuffix
@@ -1950,6 +1966,12 @@ class DailyTIModel(MonthlyTIModel):
             use_mb_profiles = gdir.settings['use_mb_profiles']
         self.use_mb_profiles = bool(use_mb_profiles)
         self.profiles = None
+        if mb_series_cache_size is None:
+            mb_series_cache_size = gdir.settings['mb_series_cache_size']
+        self.mb_series_cache_size = int(mb_series_cache_size)
+        self._mb_series_cache_max_bytes = (
+            gdir.settings['mb_series_cache_max_mb'] * 1e6)
+        self._mb_series_cache = {}
 
         super(DailyTIModel, self).__init__(
             gdir=gdir,
@@ -2383,12 +2405,56 @@ class DailyTIModel(MonthlyTIModel):
         (tempformelt, prcpsol) : two arrays of shape (len(years),
         len(heights)). They include the temperature bias, but the solid
         precipitation is for a precipitation factor of one: they do not
-        depend on ``melt_f`` and ``prcp_fac``.
+        depend on ``melt_f`` and ``prcp_fac``. The arrays may come from the
+        cache and are read-only.
         """
+        heights = np.asarray(heights, dtype=np.float64)
+        years = np.asarray(years, dtype=np.int64)
+        if months is not None:
+            months = np.asarray(months, dtype=np.int64)
+
+        # A routine which changes melt_f or prcp_fac only (a calibration)
+        # asks for the same series again and again: the last ones are kept.
+        # Another temperature bias, other heights or time steps are another
+        # entry, so that nothing has to be reset when they change. A series
+        # which alone needs more memory than the cache may use is not kept.
+        nbytes = 2 * 8 * years.size * heights.size
+        use_cache = (self.mb_series_cache_size > 0 and
+                     nbytes <= self._mb_series_cache_max_bytes)
+        if use_cache:
+            key = (time_resolution, float(self._temp_bias),
+                   heights.tobytes(), years.tobytes(),
+                   None if months is None else months.tobytes())
+            try:
+                return self._mb_series_cache[key]
+            except KeyError:
+                pass
+
         tau = self._temp_offset(heights)
         if time_resolution == 'annual':
-            return self.profiles.get_annual_series(tau, years)
-        return self.profiles.get_monthly_series(tau, years, months)
+            out = self.profiles.get_annual_series(tau, years)
+        else:
+            out = self.profiles.get_monthly_series(tau, years, months)
+
+        if use_cache:
+            for a in out:
+                # they are shared by all the calls with this key
+                a.flags.writeable = False
+            cache = self._mb_series_cache
+            cache[key] = out
+            # forget the oldest entries if there are too many, or if they
+            # need too much memory together
+            while (len(cache) > self.mb_series_cache_size or
+                   sum(a.nbytes for v in cache.values() for a in v) >
+                   self._mb_series_cache_max_bytes):
+                del cache[next(iter(cache))]
+        return out
+
+    def __getstate__(self):
+        # The cache is not copied or pickled with the model
+        state = self.__dict__.copy()
+        state['_mb_series_cache'] = {}
+        return state
 
     def get_monthly_mb_series(self, heights, years, fl_id=None, fls=None):
         if not self._use_profiles:
