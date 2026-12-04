@@ -443,6 +443,15 @@ Models
     UncertainMassBalance
     MultipleFlowlineMassBalance
 
+Tools for the temperature index models
+--------------------------------------
+
+.. autosummary::
+    :toctree: generated/
+    :nosignatures:
+
+    MBProfiles
+
 Model Flowlines
 ===============
 

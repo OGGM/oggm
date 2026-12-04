@@ -35,6 +35,7 @@ concepts, random samples or simplifications of the more realistic ones.
 Check out the following resources for more information:
 
 * :doc:`mass-balance-monthly`
+* :doc:`mass-balance-daily`
 * :doc:`mass-balance-16guide`
 * :doc:`mass-balance-toys`
 
@@ -45,6 +46,7 @@ Check out the following resources for more information:
     :hidden:
 
     mass-balance-monthly.rst
+    mass-balance-daily.rst
     mass-balance-16guide.rst
     mass-balance-toys.rst
 

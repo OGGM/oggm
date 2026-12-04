@@ -401,6 +401,7 @@ Enhancements
   ``temp_all_solid``, ``temp_all_liq``). With the profiles, the daily
   climate file is only read when daily values are requested, and
   ``get_annual_mb_series`` and ``get_monthly_mb_series`` are vectorised.
+  See :ref:`mb-profiles` for more information.
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - With the mass balance profiles, the ``DailyTIModel`` remembers the
   interpolated climate of its last calls of ``get_annual_mb_series`` and
