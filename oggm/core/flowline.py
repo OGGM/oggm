@@ -4132,12 +4132,12 @@ def flowline_model_run(gdir, settings_filesuffix='',
         geom_path = gdir.get_filepath('model_geometry',
                                       filesuffix=output_filesuffix,
                                       delete=True)
-        # A mb_diagnostics file with the same suffix is the mass balance
+        # A mb_model_state file with the same suffix is the mass balance
         # model state of the run which wrote the geometry we just deleted:
         # it must not be used to restart from the new one (see
         # run_from_climate_data, which writes a new file after the run if
         # asked to)
-        gdir.get_filepath('mb_diagnostics', filesuffix=output_filesuffix,
+        gdir.get_filepath('mb_model_state', filesuffix=output_filesuffix,
                           delete=True)
     else:
         geom_path = False
@@ -4481,14 +4481,14 @@ def run_constant_climate(gdir, settings_filesuffix='',
                               **kwargs)
 
 
-def _select_mb_diagnostics_filesuffix(gdir, init_model_filesuffix, ys=None,
+def _select_mb_model_state_filesuffix(gdir, init_model_filesuffix, ys=None,
                                       init_model_yr=None, mb_model_class=None):
-    """Decides if the mb_diagnostics file of a previous run can be used.
+    """Decides if the mb_model_state file of a previous run can be used.
 
     This is for a restart of a run with a ``SfcTypeTIModel``: the snow and
     firn buckets of the previous run are needed at the restart date. They are
-    in ``mb_diagnostics{init_model_filesuffix}.nc``, if the previous run was
-    asked to save them (``save_mb_diagnostics_filesuffix``), and only for the
+    in ``mb_model_state{init_model_filesuffix}.nc``, if the previous run was
+    asked to save them (``save_mb_model_state_filesuffix``), and only for the
     date when they were saved (usually the end of the run).
 
     Returns
@@ -4510,19 +4510,19 @@ def _select_mb_diagnostics_filesuffix(gdir, init_model_filesuffix, ys=None,
                    'spinup, the run is not an exact continuation of the '
                    f'run `{init_model_filesuffix}`.')
 
-    if not gdir.has_file('mb_diagnostics', filesuffix=init_model_filesuffix):
+    if not gdir.has_file('mb_model_state', filesuffix=init_model_filesuffix):
         log.warning(f'({gdir.rgi_id}) run_from_climate_data: no '
-                    f'mb_diagnostics file for `{init_model_filesuffix}`. '
+                    f'mb_model_state file for `{init_model_filesuffix}`. '
                     + msg_rebuild)
         return None
 
-    fp = gdir.get_filepath('mb_diagnostics', filesuffix=init_model_filesuffix)
+    fp = gdir.get_filepath('mb_model_state', filesuffix=init_model_filesuffix)
     with xr.open_dataset(fp) as ds:
         is_multi_fl_file = 'n_flowlines' in ds.attrs
     if not is_multi_fl_file:
         # written by SfcTypeTIModel.save_to_file for a single model
         log.warning(f'({gdir.rgi_id}) run_from_climate_data: the '
-                    f'mb_diagnostics file of `{init_model_filesuffix}` was '
+                    f'mb_model_state file of `{init_model_filesuffix}` was '
                     'not saved by a MultipleFlowlineMassBalance. '
                     + msg_rebuild)
         return None
@@ -4531,13 +4531,13 @@ def _select_mb_diagnostics_filesuffix(gdir, init_model_filesuffix, ys=None,
 
     if state_yr != ys or init_model_yr != ys:
         log.warning(f'({gdir.rgi_id}) run_from_climate_data: the buckets in '
-                    f'the mb_diagnostics file of `{init_model_filesuffix}` '
+                    f'the mb_model_state file of `{init_model_filesuffix}` '
                     f'are valid for {state_yr}, but the run starts in {ys} '
                     f'(init_model_yr={init_model_yr}). ' + msg_rebuild)
         return None
 
     log.info(f'({gdir.rgi_id}) run_from_climate_data: the mass balance '
-             'model is loaded from the mb_diagnostics file of '
+             'model is loaded from the mb_model_state file of '
              f'`{init_model_filesuffix}`.')
     return init_model_filesuffix
 
@@ -4557,8 +4557,8 @@ def run_from_climate_data(gdir, settings_filesuffix='',
                           init_model_fls=None, zero_initial_glacier=False,
                           bias=0, temperature_bias=None,
                           precipitation_factor=None,
-                          mb_diagnostics_filesuffix=None,
-                          save_mb_diagnostics_filesuffix=None,
+                          mb_model_state_filesuffix=None,
+                          save_mb_model_state_filesuffix=None,
                           **kwargs):
     """ Runs a glacier with climate input from e.g. CRU or a GCM.
 
@@ -4637,9 +4637,9 @@ def run_from_climate_data(gdir, settings_filesuffix='',
         starting from the chosen year. The only output affected are the
         glacier wide diagnostic files - all other outputs are set
         to constants during "spinup"
-    mb_diagnostics_filesuffix : str or False, optional
+    mb_model_state_filesuffix : str or False, optional
         if provided, the mass balance model is loaded from a previously saved
-        ``mb_diagnostics{mb_diagnostics_filesuffix}.nc`` file via
+        ``mb_model_state{mb_model_state_filesuffix}.nc`` file via
         :meth:`MultipleFlowlineMassBalance.load_from_file` instead of being
         constructed from scratch.  ``climate_filename`` and
         ``climate_input_filesuffix`` are forwarded so you can branch from a
@@ -4654,15 +4654,15 @@ def run_from_climate_data(gdir, settings_filesuffix='',
         Default (None) is to select the file automatically when restarting
         a ``SfcTypeTIModel`` run from a previous one: if
         ``init_model_filesuffix`` is set, ``mb_model_class`` is a
-        ``SfcTypeTIModel`` and ``mb_diagnostics{init_model_filesuffix}.nc``
+        ``SfcTypeTIModel`` and ``mb_model_state{init_model_filesuffix}.nc``
         exists, it is used if its bucket state is valid for the start year
         of the run. The model options are then the ones stored in the file
         (kwargs given with ``mb_model_class`` are ignored). Otherwise
         the buckets are rebuilt with a fresh spinup, and a warning is logged.
         Set to False to never load the mass balance model from a file.
-    save_mb_diagnostics_filesuffix : str, optional
+    save_mb_model_state_filesuffix : str, optional
         if provided, the mass balance model state is saved to
-        ``mb_diagnostics{save_mb_diagnostics_filesuffix}.nc`` after the run
+        ``mb_model_state{save_mb_model_state_filesuffix}.nc`` after the run
         completes, via :meth:`MultipleFlowlineMassBalance.save_to_file`.
         Useful for saving a historical run before branching into multiple
         projection scenarios.
@@ -4706,13 +4706,13 @@ def run_from_climate_data(gdir, settings_filesuffix='',
         ys = ys if ys < max_ys else max_ys
 
     if mb_model is None:
-        if mb_diagnostics_filesuffix is None and init_model_filesuffix is not None:
+        if mb_model_state_filesuffix is None and init_model_filesuffix is not None:
             # restart from a previous run: use its bucket state if we can
-            mb_diagnostics_filesuffix = _select_mb_diagnostics_filesuffix(
+            mb_model_state_filesuffix = _select_mb_model_state_filesuffix(
                 gdir, init_model_filesuffix, ys=ys,
                 init_model_yr=init_model_yr, mb_model_class=mb_model_class)
 
-        if mb_diagnostics_filesuffix not in [None, False]:
+        if mb_model_state_filesuffix not in [None, False]:
             # Only forward climate params when explicitly changed from defaults
             _branch_fn = (climate_filename
                           if climate_filename != 'climate_historical' else None)
@@ -4720,7 +4720,7 @@ def run_from_climate_data(gdir, settings_filesuffix='',
                             if climate_input_filesuffix != '' else None)
             mb_model = MultipleFlowlineMassBalance.load_from_file(
                 gdir,
-                filesuffix=mb_diagnostics_filesuffix,
+                filesuffix=mb_model_state_filesuffix,
                 climate_filename=_branch_fn,
                 climate_input_filesuffix=_branch_isuf,
                 # the state is from the file, the parameters from this run
@@ -4756,8 +4756,8 @@ def run_from_climate_data(gdir, settings_filesuffix='',
                              fixed_geometry_spinup_yr=fixed_geometry_spinup_yr,
                              **kwargs)
 
-    if save_mb_diagnostics_filesuffix is not None:
-        out.mb_model.save_to_file(filesuffix=save_mb_diagnostics_filesuffix)
+    if save_mb_model_state_filesuffix is not None:
+        out.mb_model.save_to_file(filesuffix=save_mb_model_state_filesuffix)
 
     return out
 

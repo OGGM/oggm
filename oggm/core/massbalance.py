@@ -3098,7 +3098,7 @@ class SfcTypeTIModel(MassBalanceModel):
         """Save the current state of this model to a NetCDF file.
 
         The file is written to the glacier directory as
-        ``mb_diagnostics{filesuffix}.nc``. It contains what is needed to
+        ``mb_model_state{filesuffix}.nc``. It contains what is needed to
         continue from the current bucket date with :meth:`load_from_file`
         (the bucket state and the model parameters), but not the history of
         the run (the mass balance and melt of each timestep, the snowline).
@@ -3107,9 +3107,9 @@ class SfcTypeTIModel(MassBalanceModel):
         ----------
         filesuffix : str, optional
             Appended to the output filename, e.g. ``'_v2'`` gives
-            ``mb_diagnostics_v2.nc``.
+            ``mb_model_state_v2.nc``.
         """
-        fp = self.gdir.get_filepath('mb_diagnostics', filesuffix=filesuffix)
+        fp = self.gdir.get_filepath('mb_model_state', filesuffix=filesuffix)
         self._to_dataset().to_netcdf(fp)
 
     @classmethod
@@ -3118,7 +3118,7 @@ class SfcTypeTIModel(MassBalanceModel):
                        settings_filesuffix=None):
         """Load a previously saved :class:`SfcTypeTIModel` from a NetCDF file.
 
-        Reads ``mb_diagnostics{filesuffix}.nc`` from the glacier directory and
+        Reads ``mb_model_state{filesuffix}.nc`` from the glacier directory and
         re-constructs the model.
 
         The bucket state is restored, and the model continues from the date
@@ -3143,7 +3143,7 @@ class SfcTypeTIModel(MassBalanceModel):
         gdir : GlacierDirectory
             The glacier directory containing the saved file.
         filesuffix : str, optional
-            Suffix appended to ``mb_diagnostics`` when the file was saved.
+            Suffix appended to ``mb_model_state`` when the file was saved.
         group : str, optional
             nc group to read from (used internally by
             :meth:`MultipleFlowlineMassBalance.load_from_file`).
@@ -3168,7 +3168,7 @@ class SfcTypeTIModel(MassBalanceModel):
         -------
         SfcTypeTIModel
         """
-        fp = gdir.get_filepath('mb_diagnostics', filesuffix=filesuffix)
+        fp = gdir.get_filepath('mb_model_state', filesuffix=filesuffix)
 
         open_kw = {'group': group} if group is not None else {}
         with xr.open_dataset(fp, **open_kw) as ds:
@@ -4142,7 +4142,7 @@ class MultipleFlowlineMassBalance(MassBalanceModel):
     def save_to_file(self, filesuffix=""):
         """Save the state of all flowline MB models to a single NetCDF file.
 
-        Writes ``mb_diagnostics{filesuffix}.nc`` to the glacier directory.
+        Writes ``mb_model_state{filesuffix}.nc`` to the glacier directory.
         Each :class:`SfcTypeTIModel` is stored as a separate nc group named
         (``fl_0``, ``fl_1``, ...) matching the flowline index. The root of the
         file carries a ``n_flowlines`` attribute so that :meth:`load_from_file`
@@ -4160,7 +4160,7 @@ class MultipleFlowlineMassBalance(MassBalanceModel):
         filesuffix : str, optional
             Appended to the output filename.
         """
-        fp = self.gdir.get_filepath('mb_diagnostics', filesuffix=filesuffix)
+        fp = self.gdir.get_filepath('mb_model_state', filesuffix=filesuffix)
 
         # Welcome ds
         ds = xr.Dataset()
@@ -4179,7 +4179,7 @@ class MultipleFlowlineMassBalance(MassBalanceModel):
                        settings_filesuffix=None):
         """Load a :class:`MultipleFlowlineMassBalance` from a saved nc file.
 
-        Reads ``mb_diagnostics{filesuffix}.nc``, reconstructs one
+        Reads ``mb_model_state{filesuffix}.nc``, reconstructs one
         :class:`SfcTypeTIModel` per flowline from the corresponding nc group,
         and returns a fully initialised :class:`MultipleFlowlineMassBalance`.
 
@@ -4210,7 +4210,7 @@ class MultipleFlowlineMassBalance(MassBalanceModel):
         -------
         MultipleFlowlineMassBalance
         """
-        fp = gdir.get_filepath('mb_diagnostics', filesuffix=filesuffix)
+        fp = gdir.get_filepath('mb_model_state', filesuffix=filesuffix)
 
         with xr.open_dataset(fp) as ds_root:
             n_fls = int(ds_root.attrs['n_flowlines'])

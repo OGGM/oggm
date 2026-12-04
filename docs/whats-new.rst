@@ -276,7 +276,7 @@ Enhancements
   :pull:`1830`, :pull:`1831`, :pull:`1899`, :pull:`1916`, :pull:`1928`,
   :pull:`1939`, :pull:`1944`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
-- New ``mb_diagnostics.nc`` files to store the ``SfcTypeTIModel`` state at the
+- New ``mb_model_state.nc`` files to store the ``SfcTypeTIModel`` state at the
   end of a dynamic run. In particular, these files can be used to initialize the
   buckets again to continue a dynamic run (e.g. to run multiple projections, all
   starting from the same model state). It is also possible to store a
@@ -286,10 +286,10 @@ Enhancements
   ``load_from_file`` starts at the date of the saved buckets.
   ``run_from_climate_data`` selects the file automatically when a
   ``SfcTypeTIModel`` run is restarted with ``init_model_filesuffix``:
-  ``mb_diagnostics{init_model_filesuffix}.nc`` is used if it exists and if
+  ``mb_model_state{init_model_filesuffix}.nc`` is used if it exists and if
   its bucket state is valid for the start year of the run, otherwise the
   buckets are rebuilt with a fresh spinup and a warning is logged (set
-  ``mb_diagnostics_filesuffix=False`` to switch this off). The file provides
+  ``mb_model_state_filesuffix=False`` to switch this off). The file provides
   the state of the buckets and the model options, while the mass balance
   parameters (``melt_f``, ``temp_bias``, ``prcp_fac``, ``temp_melt``) are the
   ones of the settings of the run (``settings_filesuffix``), which allows
@@ -297,7 +297,7 @@ Enhancements
   ``settings_filesuffix`` kwarg of ``load_from_file``). To avoid restarts
   from an outdated state, a run which replaces
   ``model_geometry{output_filesuffix}.nc`` also deletes an existing
-  ``mb_diagnostics{output_filesuffix}.nc``
+  ``mb_model_state{output_filesuffix}.nc``
   (:pull:`1899`, :pull:`2051`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - New model output variable ``mass_kg``, the total glacier mass. When using
