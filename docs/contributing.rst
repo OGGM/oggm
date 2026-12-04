@@ -160,10 +160,12 @@ This is done using one of the following constructs::
 With `pytest-xdist <https://pytest-xdist.readthedocs.io>`_ installed, the
 tests can run in parallel on several cores, for example on 4::
 
-    pytest -n 4 .
+    pytest -n 4 --dist worksteal .
 
 This saves a lot of time for the entire suite or a whole test module, but not
-for a few tests: each worker sets up its own test data first. The tests then
+for a few tests: each worker sets up its own test data first. With
+``--dist worksteal``, a worker which is done takes over tests waiting for a
+busy one, which helps since a few tests take much longer than the others. The tests then
 run in no fixed order. To debug a test (e.g. with ``--pdb``), run it
 without ``-n``.
 

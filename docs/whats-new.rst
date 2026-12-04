@@ -394,8 +394,8 @@ Enhancements
   By `Nicolas Gampierakis <https://github.com/gampnico>`_
 - The test suite can now run in parallel on several cores with
   `pytest-xdist <https://pytest-xdist.readthedocs.io>`_, e.g.
-  ``pytest -n 4 oggm`` or ``pytest.oggm -n 4`` (``pytest-xdist`` is now part
-  of the ``tests`` extra). On 8 cores, the tests without ``--run-slow`` run in
+  ``pytest -n 4 --dist worksteal oggm`` (``pytest-xdist`` is now part of the
+  ``tests`` extra). On 8 cores, the tests without ``--run-slow`` run in
   4.5 minutes instead of 11. This is worth it for the entire suite or a
   whole test module, not for a few tests, since each worker sets up its own
   test data first. The tests then run in no fixed order. CI now runs every
@@ -411,13 +411,7 @@ Bug fixes
 
 - With multiprocessing, the worker processes did not share the lock that
   protects the downloads and the extraction of the climate files (CRU,
-  HISTALP): each worker used a lock of its own. Workers could download or
-  extract the same file at the same time, and read a file while another
-  worker was still writing it (always on Python 3.14, where the workers are
-  no longer forked by default). The workers now share the lock, and
-  ``utils.file_extractor`` writes to a temporary file first, so that a
-  partial file is never read or left behind. Use the new ``utils.set_lock``
-  to replace the lock, assigning ``utils.lock`` had no effect (:pull:`2064`).
+  HISTALP) - this is now fixed (:pull:`2064`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - With ``mb_elev_feedback='monthly'`` (or ``'always'``) and annual storage
   (``store_monthly_step=False``, the default), the flowline diagnostic
