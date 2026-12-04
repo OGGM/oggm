@@ -439,7 +439,7 @@ Enhancements
   given to ``get_specific_mb``, the object asks the mass balance model for
   the series again (the model is not changed).
   Existing methods are unchanged. See :ref:`specific-mb-climate` for more
-  information.
+  information (:pull:`2063`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - The ``SpecificMBClimate`` object also gives the exact derivatives of the
   specific mass balance with respect to ``melt_f``, ``prcp_fac`` and
@@ -448,7 +448,8 @@ Enhancements
   with respect to the temperature bias needs the derivatives of the two
   series (attributes ``d_prcpsol`` and ``d_tempformelt``), which are
   computed with the series if ``get_specific_mb_climate`` is called with
-  ``derivatives=True``, and otherwise when they are first needed.
+  ``derivatives=True``, and otherwise when they are first needed
+  (:pull:`2063`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 
 Bug fixes
