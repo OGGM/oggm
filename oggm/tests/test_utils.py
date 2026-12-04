@@ -4249,6 +4249,8 @@ class TestDownloadCacheAtomicity:
     def setup(self, tmp_path):
         cfg.initialize()
         cfg.PATHS["dl_cache_dir"] = str(tmp_path / "dl_cache")
+        # the user's config may set a read-only cache
+        cfg.PARAMS["dl_cache_readonly"] = False
         cfg.PATHS["working_dir"] = str(tmp_path / "wd")
         utils.mkdir(cfg.PATHS["dl_cache_dir"])
         utils.mkdir(cfg.PATHS["working_dir"])

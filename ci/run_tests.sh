@@ -30,6 +30,7 @@ fi
 
 $PIP install --upgrade coverage coveralls git+https://github.com/fmaussion/salem.git
 $PIP install -e .
+python -c "import xdist" 2>/dev/null || $PIP install pytest-xdist
 
 export COVERAGE_RCFILE="$PWD/.coveragerc"
 
@@ -37,7 +38,7 @@ coverage erase
 
 rc=0  # to separate logic failures from download outage
 coverage run --source=./oggm --parallel-mode --module \
-    pytest --verbose --durations=0 --mpl-results-path="/tmp/oggm-mpl-results/${MPL_OUTPUT_OGGM_SUBDIR/:/_}/${OGGM_TEST_ENV/:/_}" $OGGM_MPL --run-slow --run-test-env $OGGM_TEST_ENV oggm || rc=$?
+    pytest -n auto --verbose --durations=0 --mpl-results-path="/tmp/oggm-mpl-results/${MPL_OUTPUT_OGGM_SUBDIR/:/_}/${OGGM_TEST_ENV/:/_}" $OGGM_MPL --run-slow --run-test-env $OGGM_TEST_ENV oggm || rc=$?
 # 75: every failure was a download outage (this error code is defined in conftest)
 [[ $rc == 75 ]] && echo "::error title=Infrastructure outage::all failures were caused by download outages. Please retry the tests later."
 [[ $rc == 0 ]] || exit $rc
