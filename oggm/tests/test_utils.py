@@ -1,3 +1,4 @@
+import bz2
 import glob
 import json
 import logging
@@ -68,6 +69,11 @@ def clean_dir(testdir):
 def _read_prcp_fac(gdir):
     # module-level so it can be pickled and sent to multiprocessing workers
     return gdir.settings['prcp_fac']
+
+
+def _download_lock_type(gdir):
+    # module-level so it can be pickled and sent to multiprocessing workers
+    return type(utils.get_lock()).__name__
 
 
 # module-level so they can be pickled and sent to multiprocessing workers
@@ -1370,6 +1376,17 @@ class TestWorkflowTools:
 
         # set prcp_fac back for other tests
         gdir.settings['prcp_fac'] = orig_prcp_fac
+
+    def test_pool_workers_share_the_download_lock(self):
+        # the workers must use the lock of the pool's manager, not one of
+        # their own, or they download and extract the same file at once
+        cfg.PARAMS['use_multiprocessing'] = True
+        cfg.PARAMS['mp_processes'] = 2
+        cfg.PARAMS['use_mp_spawn'] = False
+
+        gdir = self.hef_gdir
+        out = workflow.execute_entity_task(_download_lock_type, [gdir, gdir])
+        assert out == ['AcquirerProxy', 'AcquirerProxy']
 
     def test_workflow_return_value(self):
         # tasks flagged with workflow_return_value=False must not have their
@@ -5364,6 +5381,23 @@ class TestDataFiles:
         # Raise error if nothing to extract
         with pytest.raises(InvalidParamsError):
             utils.file_extractor(tmp_file)
+
+    def test_file_extractor_leaves_no_partial_file(self):
+        # a truncated archive fails half way through the extraction: no
+        # partial file may be left, or the next call would return it
+        tmp_file = os.path.join(cfg.PATHS['working_dir'], 'ftrunc.nc')
+        with open(tmp_file, 'wb') as f:
+            f.write(np.random.default_rng(0).bytes(2**20))
+        tmp_comp = tmp_file + '.bz2'
+        with open(tmp_file, 'rb') as f_in, bz2.open(tmp_comp, 'wb') as f:
+            shutil.copyfileobj(f_in, f)
+        with open(tmp_comp, 'r+b') as f:
+            f.truncate(os.path.getsize(tmp_comp) // 2)
+
+        with pytest.raises(EOFError):
+            utils.file_extractor(tmp_comp)
+        tmpdir = cfg.PATHS['tmp_dir']
+        assert not glob.glob(os.path.join(tmpdir, '*ftrunc.nc*'))
 
     def test_get_dataframe_from_file(self):
         wd = cfg.PATHS["working_dir"]

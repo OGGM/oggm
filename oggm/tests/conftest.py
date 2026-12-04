@@ -32,13 +32,11 @@ def pytest_configure(config):
         config.addinivalue_line("markers", marker)
     if os.environ.get("PYTEST_XDIST_WORKER") and os.name == "posix":
         # xdist workers share the download cache and the sample data, so
-        # they need a lock across processes. Set the module attribute that
-        # get_lock() reads: assigning ``utils.lock`` would only rebind the
-        # name re-exported in oggm.utils, and get_lock() would not see it.
+        # they need a lock across processes
         lock_file = os.path.join(tempfile.gettempdir(),
                                  "oggm_xdist_download_%s.lock"
                                  % getpass.getuser())
-        _downloads.lock = _FileLock(lock_file)
+        utils.set_lock(_FileLock(lock_file))
 
 
 class _FileLock:
