@@ -382,7 +382,7 @@ Enhancements
   time axis of the climate file is now decoded with numpy instead of one
   ``cftime`` object per time step, with the new
   :py:func:`utils.decode_time_axis`. Creating a ``DailyTIModel`` is about
-  nine times faster, with identical results.
+  nine times faster, with identical results (:pull:`2062`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - The ``DailyTIModel`` can now compute the monthly and annual mass balance
   from "mass balance profiles" instead of going through all the days at
@@ -401,7 +401,7 @@ Enhancements
   ``temp_all_solid``, ``temp_all_liq``). With the profiles, the daily
   climate file is only read when daily values are requested, and
   ``get_annual_mb_series`` and ``get_monthly_mb_series`` are vectorised.
-  See :ref:`mb-profiles` for more information.
+  See :ref:`mb-profiles` for more information (:pull:`2062`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - With the mass balance profiles, the ``DailyTIModel`` remembers the
   interpolated climate of its last calls of ``get_annual_mb_series`` and
@@ -416,7 +416,8 @@ Enhancements
   keyword of the same name of the ``DailyTIModel``. The memory a model uses
   for it is limited by ``cfg.PARAMS['mb_series_cache_max_mb']`` (10 MB): the
   oldest calls are forgotten first, and a series which is larger than the
-  limit is not remembered (e.g. with 2D heights for many years).
+  limit is not remembered (e.g. with 2D heights for many years)
+  (:pull:`2062`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - Adds a new ``DownloadOutageError`` exception, with a corresponding workflow to
   indicate when this happens in pytest/GitHub Actions. This exception is raised
