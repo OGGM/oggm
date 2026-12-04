@@ -63,6 +63,10 @@ do_plot = False
 
 DOM_BORDER = 80
 
+# Tolerance for comparisons with variables stored as float32 on disk
+# (e.g. the flowline diagnostics)
+F32_TOL = dict(rtol=1e-6, atol=1e-6)
+
 ALL_DIAGS = ['volume', 'volume_bsl', 'volume_bwl', 'area', 'length', 'mass',
              'calving', 'calving_rate', 'off_area', 'on_area', 'melt_off_glacier',
              'melt_on_glacier', 'snow_melt_on_glacier', 'firn_melt_on_glacier',
@@ -4728,28 +4732,29 @@ class TestIO():
 
         np.testing.assert_allclose(ds.ts_section.isel(time=-1),
                                    secfortest)
+        # The flowline diagnostics are float32 on disk
         np.testing.assert_allclose(ds_fl.thickness_m.isel(time=-1),
-                                   hfortest)
+                                   hfortest, **F32_TOL)
 
         np.testing.assert_allclose(ds_diag.volume_m3, vol_diag)
         np.testing.assert_allclose(ds_diag.area_m2, a_diag)
         np.testing.assert_allclose(ds_diag.length_m, l_diag)
 
         np.testing.assert_allclose(ds_fl.volume_m3.sum(dim='dis_along_flowline'),
-                                   vol_ref)
+                                   vol_ref, rtol=1e-6)
         np.testing.assert_allclose(ds_fl.volume_bwl_m3.sum(dim='dis_along_flowline'),
                                    0)
         np.testing.assert_allclose(ds_fl.volume_bsl_m3.sum(dim='dis_along_flowline'),
                                    0)
         np.testing.assert_allclose(ds_fl.area_m2.sum(dim='dis_along_flowline'),
-                                   a_ref)
+                                   a_ref, rtol=1e-6)
 
         np.testing.assert_allclose(dhdt_ref,
-                                   ds_fl.dhdt[1:])  # first step is nan
+                                   ds_fl.dhdt[1:], **F32_TOL)  # first step is nan
         np.testing.assert_allclose(climatic_mb_ref,
-                                   ds_fl.climatic_mb[1:])
+                                   ds_fl.climatic_mb[1:], **F32_TOL)
         np.testing.assert_allclose(flux_divergence_ref,
-                                   ds_fl.flux_divergence[1:])
+                                   ds_fl.flux_divergence[1:], **F32_TOL)
 
         # Physical check of the flux divergence sign, independent of the
         # formula used above (Cogley et al., 2011: climatic_mb = dhdt +
@@ -4761,7 +4766,7 @@ class TestIO():
         fdiv_end = ds_fl.flux_divergence.isel(time=-1).values
         cmb_end = ds_fl.climatic_mb.isel(time=-1).values
         dhdt_end = ds_fl.dhdt.isel(time=-1).values
-        np.testing.assert_allclose(cmb_end, dhdt_end + fdiv_end, atol=1e-9)
+        np.testing.assert_allclose(cmb_end, dhdt_end + fdiv_end, **F32_TOL)
         assert np.all(fdiv_end[cmb_end > 0] > 0)
         assert np.all(fdiv_end[cmb_end < 0] < 0)
 
@@ -4798,13 +4803,13 @@ class TestIO():
         # Test new fl diags
         with xr.open_dataset(fl_diag_path, group='fl_0') as ds_fl:
             assert_allclose(ds_fl.volume_m3.sum(dim='dis_along_flowline'),
-                            vol_ref)
+                            vol_ref, rtol=1e-6)
             assert_allclose(ds_fl.volume_bwl_m3.sum(dim='dis_along_flowline'),
                             0)
             assert_allclose(ds_fl.volume_bsl_m3.sum(dim='dis_along_flowline'),
                             0)
             assert_allclose(ds_fl.area_m2.sum(dim='dis_along_flowline'),
-                            a_ref)
+                            a_ref, rtol=1e-6)
 
         # Test restart files
         with pytest.warns(FutureWarning):
@@ -5338,7 +5343,7 @@ class TestMBOfStoragePeriod:
                     pok = ~np.isclose(dhdt, 0.)
                     has_ref = has_ref or pok.sum() > 10
                     cmb = ds.climatic_mb.data[i]
-                    assert_allclose(cmb[pok], ref[pok], atol=1e-10)
+                    assert_allclose(cmb[pok], ref[pok], **F32_TOL)
                     assert_allclose(cmb[~pok], 0)
 
                     # mb = dhdt + flux divergence, which is damped where
@@ -5347,7 +5352,7 @@ class TestMBOfStoragePeriod:
                     fac = np.where(np.isclose(fmod.fls[0].thick, 0.) &
                                    (dhdt < 0.), 0.1, 1.)
                     assert_allclose(ds.flux_divergence.data[i],
-                                    (cmb - dhdt) * fac, atol=1e-10)
+                                    (cmb - dhdt) * fac, **F32_TOL)
                 # we did test something
                 assert has_ref
 
@@ -5398,7 +5403,7 @@ class TestMBOfStoragePeriod:
                     ref[j] += (mb_mod.get_monthly_mb(
                         h, year=yr_mo, climatic_mb_or_ice_mb='ice_mb') *
                                mb_mod.sec_in_month(yr_mo))
-            assert_allclose(cmb[pok], ref[pok], atol=1e-10)
+            assert_allclose(cmb[pok], ref[pok], **F32_TOL)
             assert_allclose(cmb[~pok], 0)
 
             # Reference 2: the monthly diagnostics of the same run with
@@ -5408,7 +5413,7 @@ class TestMBOfStoragePeriod:
             dhdt_m = ds_m.dhdt.data[1:].reshape(ye - ys, 12, -1)
             pok_m = pok & np.all(~np.isclose(dhdt_m, 0.), axis=1)
             assert pok_m.sum() > 100
-            assert_allclose(cmb[pok_m], cmb_m.sum(axis=1)[pok_m], atol=1e-10)
+            assert_allclose(cmb[pok_m], cmb_m.sum(axis=1)[pok_m], **F32_TOL)
 
             # mb = dhdt + flux divergence, where the glacier did not become
             # ice free (there the flux divergence is damped). dhdt is the
@@ -5416,7 +5421,7 @@ class TestMBOfStoragePeriod:
             thick = ds.thickness_ice_m.data[1:]
             pfd = ~(np.isclose(thick, 0.) & (dhdt < 0.))
             assert_allclose(ds.flux_divergence.data[1:][pfd],
-                            (cmb - dhdt)[pfd], atol=1e-10)
+                            (cmb - dhdt)[pfd], **F32_TOL)
 
     @pytest.mark.slow
     def test_fixed_geometry_spinup(self, hef_elev_gdir):
