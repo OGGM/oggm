@@ -45,11 +45,12 @@ def check_internet_access(
         Time in seconds before the connection times out.
 
     """
+    # Do not use socket.setdefaulttimeout here: a global timeout breaks
+    # the multiprocessing forkserver (default on Linux since Python 3.14)
     try:
-        socket.setdefaulttimeout(timeout)
-        socket.socket(socket.AF_INET, socket.SOCK_STREAM).connect((hostname, port))
-        return True
-    except socket.error as e:
+        with socket.create_connection((hostname, port), timeout=timeout):
+            return True
+    except OSError:
         return False
 
 HAS_INTERNET = check_internet_access()
