@@ -177,6 +177,9 @@ If you want to run the *entire* test suite (including graphics and slow running 
 
     pytest.oggm --run-slow --mpl
 
+If `pytest-xdist <https://pytest-xdist.readthedocs.io>`_ is installed, the
+tests can run in parallel, e.g. on 4 cores with ``pytest.oggm -n 4``.
+
 
 .. _install-troubleshooting:
 

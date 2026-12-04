@@ -392,6 +392,11 @@ Enhancements
   when a download fails due to a network outage, rather than a logic error
   (:pull:`2012`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_
+- The tests can now run in parallel with ``pytest-xdist`` (e.g.
+  ``pytest -n 4``), and CI uses it. Test runs with ``--run-test-env`` (as on
+  CI) now fail if a test has no ``test_env`` marker, since it would never run
+  (:issue:`2058`, :pull:`2064`).
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 
 Bug fixes
 ~~~~~~~~~

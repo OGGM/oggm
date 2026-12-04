@@ -30,7 +30,7 @@ def pytest_configure(config):
     for marker in ["slow", "download", "creds", "internet", "test_env",
                    "graphic", "static_map"]:
         config.addinivalue_line("markers", marker)
-    if os.environ.get("PYTEST_XDIST_WORKER"):
+    if os.environ.get("PYTEST_XDIST_WORKER") and os.name == "posix":
         # xdist workers share the download cache and the sample data, so
         # they need a lock across processes. Set the module attribute that
         # get_lock() reads: assigning ``utils.lock`` would only rebind the
