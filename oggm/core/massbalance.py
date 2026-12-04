@@ -1976,8 +1976,8 @@ class MonthlyTIModel(MassBalanceModel):
         for annual values; for a month it is its share of it
         (``bias * sec_in_month / sec_in_year``).
 
-        The temperature bias and the precipitation factor of the model have
-        to be single values.
+        The model has to have single values for its temperature bias and
+        its precipitation factor (not 12 monthly values).
 
         Parameters
         ----------
@@ -2007,8 +2007,8 @@ class MonthlyTIModel(MassBalanceModel):
             with the two series as attributes ``prcpsol`` (kg m-2, i.e. mm
             w.e., per year or month) and ``tempformelt`` (K day per year or
             month), the ``bias`` of each time step, and the methods
-            ``get_specific_mb(melt_f, prcp_fac)`` which applies the
-            equation above, and ``get_specific_mb_gradient``.
+            ``get_specific_mb(melt_f, prcp_fac, temp_bias)`` which applies
+            the equation above, and ``get_specific_mb_gradient``.
         """
         if fls is not None:
             heights = [fl.surface_h for fl in fls]
@@ -5693,8 +5693,8 @@ class MultipleFlowlineMassBalance(MassBalanceModel):
         SpecificMBClimate
             with the two series as attributes ``prcpsol`` and
             ``tempformelt``, and the methods
-            ``get_specific_mb(melt_f, prcp_fac)`` which applies the
-            equation above, and ``get_specific_mb_gradient``.
+            ``get_specific_mb(melt_f, prcp_fac, temp_bias)`` which applies
+            the equation above, and ``get_specific_mb_gradient``.
         """
         if heights is not None or widths is not None:
             raise ValueError(

@@ -2197,6 +2197,13 @@ class TestSpecificMBClimate:
         assert clim.prcpsol.shape == clim.tempformelt.shape == (1,)
         assert_allclose(clim.get_specific_mb(),
                         mod.get_specific_mb(h, w, year=1990), **self.kw_smb)
+        # also a single month (the model then uses ``get_monthly_mb``)
+        month = utils.date_to_floatyear(1990, 7)
+        kw = dict(year=month, time_resolution='monthly')
+        clim = mod.get_specific_mb_climate(h, w, **kw)
+        assert clim.prcpsol.shape == clim.tempformelt.shape == (1,)
+        assert_allclose(clim.get_specific_mb(),
+                        mod.get_specific_mb(h, w, **kw), **self.kw_smb)
 
     def test_equation(self, gdir):
         # The object applies the equation: for one or many parameter sets

@@ -124,3 +124,7 @@ needs a new interpolation. Two parameters control the cache:
 
 Both are read from ``gdir.settings`` or ``cfg.PARAMS`` when the model is
 created.
+
+If you only need the specific (glacier wide) mass balance, the
+:ref:`glacier wide climate series <specific-mb-climate>` are faster than
+the cache, need no memory and also give the gradient.

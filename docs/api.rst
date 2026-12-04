@@ -451,6 +451,10 @@ Tools for the temperature index models
     :nosignatures:
 
     MBProfiles
+    MonthlyTIModel.get_specific_mb_climate
+    SpecificMBClimate
+    SpecificMBClimate.get_specific_mb
+    SpecificMBClimate.get_specific_mb_gradient
 
 Model Flowlines
 ===============

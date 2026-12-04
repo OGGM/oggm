@@ -430,24 +430,25 @@ Enhancements
   precipitation (for a precipitation factor of one) and temperature above
   the melt threshold, from which the specific mass balance follows as
   ``prcp_fac * prcpsol - melt_f * tempformelt - bias``. They come in a
-  ``SpecificMBClimate`` object, whose ``get_specific_mb(melt_f, prcp_fac)``
-  applies this equation (for one or for many parameter sets at once).
+  new ``SpecificMBClimate`` object, whose
+  ``get_specific_mb(melt_f, prcp_fac, temp_bias)`` applies this equation
+  (for one or for many sets of ``melt_f`` and ``prcp_fac`` at once).
   Routines which evaluate many values of ``melt_f`` and ``prcp_fac`` on a fixed
   geometry can get the series once instead of calling the model each time.
-  Existing methods are unchanged.
+  The series are for the temperature bias of the model: for another one,
+  given to ``get_specific_mb``, the object asks the mass balance model for
+  the series again (the model is not changed).
+  Existing methods are unchanged. See :ref:`specific-mb-climate` for more
+  information.
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - The ``SpecificMBClimate`` object also gives the exact derivatives of the
   specific mass balance with respect to ``melt_f``, ``prcp_fac`` and
-  ``temp_bias``, with the new method
+  ``temp_bias``, with the method
   ``get_specific_mb_gradient(melt_f, prcp_fac, temp_bias)``. The derivative
   with respect to the temperature bias needs the derivatives of the two
-  series (new attributes ``d_prcpsol`` and ``d_tempformelt``), which are
+  series (attributes ``d_prcpsol`` and ``d_tempformelt``), which are
   computed with the series if ``get_specific_mb_climate`` is called with
-  the new keyword ``derivatives=True``, and otherwise when they are first
-  needed. ``get_specific_mb`` and ``get_specific_mb_gradient`` of the object
-  now also accept a temperature bias: for another one than the one of the
-  object, the series are computed again by the mass balance model (which is
-  not changed).
+  ``derivatives=True``, and otherwise when they are first needed.
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 
 Bug fixes
