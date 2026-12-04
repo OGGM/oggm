@@ -73,6 +73,18 @@ def pytest_collection_modifyitems(config, items):
     graphic_marker = pytest.mark.skip(reason="requires mpl V1.5+ and "
                                              "pytest-mpl")
 
+    if run_test_env:
+        # CI runs every job with --run-test-env, which skips the tests
+        # without a test_env marker: they would never run anywhere (#2058)
+        missing = [item.nodeid for item in items
+                   if item.get_closest_marker("test_env") is None]
+        if missing:
+            raise pytest.UsageError(
+                "These tests have no test_env marker, so --run-test-env "
+                "skips them and they never run in CI. Add "
+                "@pytest.mark.test_env(...) to them (or a module-level "
+                "pytestmark):\n  " + "\n  ".join(missing))
+
     for item in items:
         if skip_slow and "slow" in item.keywords:
             item.add_marker(slow_marker)
