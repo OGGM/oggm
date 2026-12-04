@@ -377,6 +377,48 @@ Enhancements
 - Documentation changes in ``docs/`` no longer trigger the entire test
   suite if the previous commit passed its tests (:pull:`2028`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_.
+- Faster creation of the temperature-index mass-balance models
+  (``MonthlyTIModel``, ``DailyTIModel`` and everything built on them): the
+  time axis of the climate file is now decoded with numpy instead of one
+  ``cftime`` object per time step, with the new
+  :py:func:`utils.decode_time_axis`. Creating a ``DailyTIModel`` is about
+  nine times faster, with identical results (:pull:`2062`).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
+- The ``DailyTIModel`` can now compute the monthly and annual mass balance
+  from "mass balance profiles" instead of going through all the days at
+  each call: for each month and year, the sums of the daily melt temperature
+  and solid precipitation are piecewise linear functions of the temperature
+  offset to the climate data, which are computed once and then only
+  interpolated. The results are the same up to round-off, and much faster.
+  To use it, compute the profiles of the daily climate file with the new
+  task :py:func:`tasks.process_mb_profiles` (after the daily climate data
+  is processed, e.g. with ``process_gswp3_w5e5_data(gdir, daily=True)``),
+  and then create the model with the new keyword ``use_mb_profiles=True``
+  or set the new parameter ``cfg.PARAMS['use_mb_profiles']`` (or
+  ``gdir.settings['use_mb_profiles']``), which is ``False`` by default.
+  The model raises an error if the profiles are missing or do not fit
+  the climate file or the temperature thresholds (``temp_melt``,
+  ``temp_all_solid``, ``temp_all_liq``). With the profiles, the daily
+  climate file is only read when daily values are requested, and
+  ``get_annual_mb_series`` and ``get_monthly_mb_series`` are vectorised.
+  See :ref:`mb-profiles` for more information (:pull:`2062`).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
+- With the mass balance profiles, the ``DailyTIModel`` remembers the
+  interpolated climate of its last calls of ``get_annual_mb_series`` and
+  ``get_monthly_mb_series`` (which ``get_specific_mb`` uses for several time
+  steps). A call with the same heights, time steps and temperature bias is
+  then much faster, with identical results: this helps routines which
+  evaluate the same geometry and period many times while changing only
+  ``melt_f`` or ``prcp_fac``, e.g. ``mb_calibration_to_rmsd`` or users' own
+  calibrations (which should change ``temp_bias`` in their outermost loop).
+  The number of remembered calls is the new parameter
+  ``cfg.PARAMS['mb_series_cache_size']`` (32, 0 switches it off) or the
+  keyword of the same name of the ``DailyTIModel``. The memory a model uses
+  for it is limited by ``cfg.PARAMS['mb_series_cache_max_mb']`` (10 MB): the
+  oldest calls are forgotten first, and a series which is larger than the
+  limit is not remembered (e.g. with 2D heights for many years)
+  (:pull:`2062`).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - Adds a new ``DownloadOutageError`` exception, with a corresponding workflow to
   indicate when this happens in pytest/GitHub Actions. This exception is raised
   when a download fails due to a network outage, rather than a logic error
