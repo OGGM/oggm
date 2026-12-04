@@ -775,6 +775,70 @@ class TestMBProfiles:
         with pytest.raises(ValueError, match='not available'):
             profiles.get_monthly_series(tau, [1998, 1999], [12, 1])
 
+    def test_derivatives(self, forcing, profiles, tau):
+        # The slopes of the profiles are the derivatives with respect to
+        # the temperature offset, i.e. to the temperature bias
+        temp, prcp, years, months = forcing
+        t_range = self.temp_all_liq - self.temp_all_solid
+
+        for periods, days in self._periods(forcing, profiles):
+            idx = np.arange(len(days))
+            for x in [tau, np.sort(tau), tau[:1]]:
+                melt, d_melt = periods.melt.interp_many(idx, x, slopes=True)
+                sol, d_sol = periods.sol.interp_many(idx, x, slopes=True)
+                # the values are the ones without the slopes
+                np.testing.assert_array_equal(
+                    melt, periods.melt.interp_many(idx, x))
+                np.testing.assert_array_equal(
+                    sol, periods.sol.interp_many(idx, x))
+                for i, d in enumerate(days):
+                    # from all the days: the number of days with melt, and
+                    # the precipitation of the days between solid and liquid
+                    t = temp[d][:, None] + x
+                    assert_allclose(d_melt[i],
+                                    np.sum(t > self.temp_melt, axis=0),
+                                    rtol=1e-9, atol=1e-9)
+                    mixed = (t > self.temp_all_solid) & (t < self.temp_all_liq)
+                    ref = -np.sum(prcp[d][:, None] * mixed, axis=0) / t_range
+                    assert_allclose(d_sol[i], ref, rtol=1e-9, atol=1e-9)
+            assert np.all(d_melt >= 0) and np.all(d_sol <= 0)
+
+            # At a node the slope changes: it is the one left of it
+            for nodes in [periods.melt, periods.sol]:
+                x, _ = nodes[1]
+                # (not the nodes which only differ by round-off: the
+                # segment between them has no meaningful slope)
+                x = x[np.diff(x, prepend=-np.inf) > 1e-6]
+                assert len(x) > 5
+                _, at_node = nodes.interp_many([1], x, slopes=True)
+                _, left = nodes.interp_many([1], x - 1e-7, slopes=True)
+                _, right = nodes.interp_many([1], x + 1e-7, slopes=True)
+                np.testing.assert_array_equal(at_node, left)
+                assert np.any(left != right)
+
+        # the dry month (a single node) has no slope
+        _, d_sol = profiles.monthly.sol.interp_many([7], tau, slopes=True)
+        np.testing.assert_array_equal(d_sol, 0)
+
+        # the series, with the derivatives after the values
+        out = profiles.get_annual_series(tau, [2000, 1999], derivatives=True)
+        assert len(out) == 4
+        ref = profiles.get_annual_series(tau, [2000, 1999])
+        np.testing.assert_array_equal(out[0], ref[0])
+        np.testing.assert_array_equal(out[1], ref[1])
+        np.testing.assert_array_equal(
+            out[2], profiles.annual.melt.interp_many([1, 0], tau,
+                                                     slopes=True)[1])
+        np.testing.assert_array_equal(
+            out[3], profiles.annual.sol.interp_many([1, 0], tau,
+                                                    slopes=True)[1])
+        # the months of a year add up to the year
+        m_out = profiles.get_monthly_series(tau, np.full(12, 2000),
+                                            np.arange(1, 13), derivatives=True)
+        assert len(m_out) == 4
+        for m, a in zip(m_out, out):
+            assert_allclose(m.sum(axis=0), a[0], rtol=1e-9, atol=1e-9)
+
     def test_wrong_input(self, forcing):
         temp, prcp, years, months = forcing
         with pytest.raises(InvalidParamsError, match='temp_all_liq'):
@@ -2235,6 +2299,235 @@ class TestSpecificMBClimate:
         assert_allclose(clim.get_specific_mb(melt_f, prcp_fac), ref,
                         **self.kw_smb)
 
+    @pytest.mark.parametrize('name', ['monthly', 'daily_days',
+                                      'daily_profiles'])
+    def test_gradient(self, gdir, name):
+        # The derivatives with respect to the three parameters, against
+        # finite differences of the specific mass balance of the model
+        cls, kwargs = self._model_kwargs(name)
+        params = dict(melt_f=6.5, prcp_fac=2.2, temp_bias=0.4)
+        mod = cls(gdir, bias=30., **params, **kwargs)
+        h, w = gdir.get_inversion_flowline_hw()
+        fls = gdir.read_store('inversion_flowlines')
+        times = [('annual', np.arange(1985, 1995)),
+                 ('monthly', massbalance._hydro_year_monthly_floatyears(
+                     [1985, 1990], 10).ravel())]
+        # a small step for the temperature bias: the specific mass balance
+        # is piecewise linear in it
+        steps = dict(melt_f=1e-3, prcp_fac=1e-3, temp_bias=1e-6)
+
+        for geom in [dict(heights=h, widths=w), dict(fls=fls)]:
+            for time_resolution, years in times:
+                kw = dict(year=years, time_resolution=time_resolution, **geom)
+                clim = mod.get_specific_mb_climate(derivatives=True, **kw)
+                assert 'derivatives for temp_bias: computed' in repr(clim)
+                assert clim.d_prcpsol.shape == (len(years),)
+                assert clim.d_tempformelt.shape == (len(years),)
+                # warmer: less snow, more melt
+                assert np.all(clim.d_prcpsol <= 0)
+                assert clim.d_prcpsol.min() < 0
+                assert np.all(clim.d_tempformelt >= 0)
+                assert clim.d_tempformelt.max() > 0
+                # the values are the ones without the derivatives
+                ref = mod.get_specific_mb_climate(**kw)
+                assert ref.d_prcpsol is None and ref.d_tempformelt is None
+                assert 'derivatives for temp_bias: not computed' in repr(ref)
+                np.testing.assert_array_equal(clim.prcpsol, ref.prcpsol)
+                np.testing.assert_array_equal(clim.tempformelt,
+                                              ref.tempformelt)
+
+                grad = clim.get_specific_mb_gradient()
+                assert len(grad) == 3
+                np.testing.assert_array_equal(grad[0], -clim.tempformelt)
+                np.testing.assert_array_equal(grad[1], clim.prcpsol)
+                np.testing.assert_array_equal(
+                    grad[2], (params['prcp_fac'] * clim.d_prcpsol -
+                              params['melt_f'] * clim.d_tempformelt))
+                for g, (k, eps) in zip(grad, steps.items()):
+                    out = []
+                    for sign in (1, -1):
+                        setattr(mod, k, params[k] + sign * eps)
+                        out.append(mod.get_specific_mb(**kw))
+                    setattr(mod, k, params[k])
+                    assert_allclose(g, (out[0] - out[1]) / (2 * eps),
+                                    rtol=1e-5, atol=1e-3)
+                # computed when first needed, with the same result (up to
+                # round-off: the parameters of the model were changed and
+                # set back in between)
+                for g, r in zip(grad, ref.get_specific_mb_gradient()):
+                    assert_allclose(g, r, rtol=1e-12, atol=1e-12)
+                assert ref.d_prcpsol is not None
+
+        # for other parameters, and for many parameter sets at once
+        rng = np.random.default_rng(3)
+        melt_f = rng.uniform(2, 10, 20)
+        prcp_fac = rng.uniform(0.5, 4, 20)
+        grad = clim.get_specific_mb_gradient(melt_f, prcp_fac)
+        for g in grad:
+            assert g.shape == (20, len(years))
+        for i in [0, 7, 19]:
+            out = clim.get_specific_mb_gradient(melt_f[i], prcp_fac[i])
+            for g, o in zip(grad, out):
+                assert o.shape == (len(years),)
+                np.testing.assert_array_equal(g[i], o)
+        np.testing.assert_array_equal(grad[0][3], -clim.tempformelt)
+        # the result does not share memory with the object
+        grad[1][:] = 0
+        assert clim.prcpsol.max() > 0
+
+    def test_gradient_models_agree(self, gdir):
+        # with and without profiles the daily model has the same derivatives
+        h, w = gdir.get_inversion_flowline_hw()
+        out = []
+        for name in ['daily_days', 'daily_profiles']:
+            cls, kwargs = self._model_kwargs(name)
+            mod = cls(gdir, temp_bias=-0.6, **kwargs)
+            for time_resolution, years in [
+                    ('annual', np.arange(1980, 2000)),
+                    ('monthly', massbalance._hydro_year_monthly_floatyears(
+                        [1990], 10).ravel())]:
+                clim = mod.get_specific_mb_climate(
+                    h, w, year=years, time_resolution=time_resolution,
+                    derivatives=True)
+                out.extend([clim.d_prcpsol, clim.d_tempformelt])
+        for days, profiles in zip(out[:4], out[4:]):
+            assert_allclose(profiles, days, rtol=1e-9, atol=1e-9)
+
+    @pytest.mark.parametrize('name', ['monthly', 'daily_days',
+                                      'daily_profiles'])
+    def test_other_temp_bias(self, gdir, name, monkeypatch):
+        # The object computes the series of another temperature bias
+        import pickle
+        cls, kwargs = self._model_kwargs(name)
+        mod = cls(gdir, temp_bias=0.3, bias=15., **kwargs)
+        h, w = gdir.get_inversion_flowline_hw()
+        years = np.arange(1985, 1995)
+        clim = mod.get_specific_mb_climate(h, w, year=years)
+        assert clim.d_prcpsol is None
+        prcpsol, tempformelt = clim.prcpsol.copy(), clim.tempformelt.copy()
+        if name != 'daily_profiles':
+            temp = mod.temp.copy()
+
+        for temp_bias in [-1.2, 0.3, 2.]:
+            ref_mod = cls(gdir, temp_bias=temp_bias, melt_f=5., prcp_fac=2.,
+                          bias=15., **kwargs)
+            assert_allclose(clim.get_specific_mb(5., 2., temp_bias=temp_bias),
+                            ref_mod.get_specific_mb(h, w, year=years),
+                            **self.kw_smb)
+            ref = ref_mod.get_specific_mb_climate(h, w, year=years,
+                                                  derivatives=True)
+            grad = clim.get_specific_mb_gradient(5., 2., temp_bias=temp_bias)
+            for g, r in zip(grad, ref.get_specific_mb_gradient()):
+                assert_allclose(g, r, rtol=1e-10, atol=1e-10)
+
+        # neither the model nor the series of the object have changed
+        assert mod.temp_bias == 0.3 and clim.temp_bias == 0.3
+        np.testing.assert_array_equal(clim.prcpsol, prcpsol)
+        np.testing.assert_array_equal(clim.tempformelt, tempformelt)
+        if name == 'daily_profiles':
+            assert not mod._climate_series_loaded
+        else:
+            np.testing.assert_array_equal(mod.temp, temp)
+
+        # The derivatives are for the temperature bias of the object, also
+        # if the model has another one by now
+        other = mod.get_specific_mb_climate(h, w, year=years)
+        mod.temp_bias = 1.1
+        other.get_specific_mb_gradient()
+        assert_allclose(other.d_prcpsol, clim.d_prcpsol, rtol=1e-12)
+        assert_allclose(other.d_tempformelt, clim.d_tempformelt, rtol=1e-12)
+        mod.temp_bias = 0.3
+
+        # The series of the last other temperature bias are remembered
+        n_calls = []
+        compute = massbalance._specific_mb_series
+
+        def counted(*args, **kws):
+            n_calls.append(kws)
+            return compute(*args, **kws)
+
+        monkeypatch.setattr(massbalance, '_specific_mb_series', counted)
+        fresh = mod.get_specific_mb_climate(h, w, year=years)
+        n_calls.clear()
+        out = fresh.get_specific_mb(temp_bias=1.7)
+        np.testing.assert_array_equal(
+            fresh.get_specific_mb(fresh.melt_f, fresh.prcp_fac,
+                                  temp_bias=1.7), out)
+        assert len(n_calls) == 1 and not n_calls[0]['derivatives']
+        # ... but its derivatives have to be computed
+        fresh.get_specific_mb_gradient(temp_bias=1.7)
+        fresh.get_specific_mb_gradient(4., 3., temp_bias=1.7)
+        assert_allclose(fresh.get_specific_mb(temp_bias=1.7), out, rtol=1e-12)
+        assert len(n_calls) == 2 and n_calls[1]['derivatives']
+        # the own temperature bias needs no computation
+        fresh.get_specific_mb()
+        fresh.get_specific_mb(temp_bias=0.3)
+        assert len(n_calls) == 2
+        # Once the gradient was asked for, the derivatives are computed
+        # with the series: one computation for the two methods
+        fresh.get_specific_mb(temp_bias=-0.5)
+        fresh.get_specific_mb_gradient(temp_bias=-0.5)
+        assert len(n_calls) == 3 and n_calls[2]['derivatives']
+        # the same from the start with the keyword
+        fresh = mod.get_specific_mb_climate(h, w, year=years,
+                                            derivatives=True)
+        n_calls.clear()
+        fresh.get_specific_mb_gradient()
+        fresh.get_specific_mb(temp_bias=0.9)
+        fresh.get_specific_mb_gradient(temp_bias=0.9)
+        assert len(n_calls) == 1
+        monkeypatch.undo()
+
+        # many melt_f and prcp_fac, one temperature bias
+        melt_f = np.linspace(3, 9, 4)
+        out = clim.get_specific_mb(melt_f, 2., temp_bias=1.7)
+        assert out.shape == (4, len(years))
+        for g in clim.get_specific_mb_gradient(melt_f, 2., temp_bias=1.7):
+            assert g.shape == (4, len(years))
+        with pytest.raises(InvalidParamsError, match='single value'):
+            clim.get_specific_mb(temp_bias=[0., 1.])
+        with pytest.raises(InvalidParamsError, match='single value'):
+            clim.get_specific_mb_gradient(temp_bias=np.array([0., 1.]))
+
+        # a copy still works
+        copied = pickle.loads(pickle.dumps(clim))
+        np.testing.assert_array_equal(copied.get_specific_mb(temp_bias=1.7),
+                                      clim.get_specific_mb(temp_bias=1.7))
+
+    def test_gradient_not_available(self, gdir):
+        h, w = gdir.get_inversion_flowline_hw()
+        years = np.arange(1985, 1995)
+
+        # A model with its own mass balance: the series are computed with
+        # its methods, which give no derivatives
+        class OwnModel(massbalance.MonthlyTIModel):
+            def get_annual_mb(self, *args, **kwargs):
+                return super().get_annual_mb(*args, **kwargs)
+
+        mod = OwnModel(gdir)
+        assert not mod.has_fast_mb_series('annual')
+        clim = mod.get_specific_mb_climate(h, w, year=years)
+        ref = massbalance.MonthlyTIModel(gdir).get_specific_mb_climate(
+            h, w, year=years)
+        assert_allclose(clim.get_specific_mb(), ref.get_specific_mb(),
+                        **self.kw_smb)
+        with pytest.raises(NotImplementedError, match='not available for'):
+            clim.get_specific_mb_gradient()
+        with pytest.raises(NotImplementedError, match='not available for'):
+            clim.get_specific_mb(temp_bias=1.)
+        with pytest.raises(NotImplementedError, match='not available for'):
+            mod.get_specific_mb_climate(h, w, year=years, derivatives=True)
+
+        # An object which was not created by a model
+        clim = massbalance.SpecificMBClimate(
+            ref.years, 'annual', ref.prcpsol, ref.tempformelt, ref.bias,
+            ref.temp_bias, ref.melt_f, ref.prcp_fac)
+        assert_allclose(clim.get_specific_mb(), ref.get_specific_mb())
+        with pytest.raises(InvalidWorkflowError, match='without the mass'):
+            clim.get_specific_mb_gradient()
+        with pytest.raises(InvalidWorkflowError, match='without the mass'):
+            clim.get_specific_mb(temp_bias=1.)
+
     def test_multiple_flowlines(self, gdir):
         fls = gdir.read_store('inversion_flowlines')
         years = np.arange(1985, 1995)
@@ -2265,6 +2558,23 @@ class TestSpecificMBClimate:
             with pytest.raises(ValueError, match='do not work'):
                 mod.get_specific_mb_climate(heights=[2500.], widths=[1.],
                                             year=1990)
+            # the gradient, and another temperature bias
+            clim = mod.get_specific_mb_climate(year=years, derivatives=True)
+            ref = single.get_specific_mb_climate(fls=fls, year=years,
+                                                 derivatives=True)
+            assert_allclose(clim.d_prcpsol, ref.d_prcpsol, rtol=1e-12)
+            assert_allclose(clim.d_tempformelt, ref.d_tempformelt, rtol=1e-12)
+            mod.temp_bias = 0.8
+            assert_allclose(clim.get_specific_mb(8., 3., temp_bias=0.8),
+                            mod.get_specific_mb(year=years), **self.kw_smb)
+            # each flowline with its own temperature bias: the derivatives
+            # are there, but not the series of another one
+            mod.flowline_mb_models[0].temp_bias = -0.5
+            clim = mod.get_specific_mb_climate(year=years)
+            assert len(clim.temp_bias) == len(fls)
+            assert len(clim.get_specific_mb_gradient()) == 3
+            with pytest.raises(InvalidParamsError, match='different temp'):
+                clim.get_specific_mb(temp_bias=0.8)
             # the equation needs the same parameters for all flowlines
             mod.flowline_mb_models[0].melt_f = 1.
             with pytest.raises(InvalidParamsError, match='the same melt_f'):

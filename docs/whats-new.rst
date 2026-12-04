@@ -436,6 +436,19 @@ Enhancements
   geometry can get the series once instead of calling the model each time.
   Existing methods are unchanged.
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
+- The ``SpecificMBClimate`` object also gives the exact derivatives of the
+  specific mass balance with respect to ``melt_f``, ``prcp_fac`` and
+  ``temp_bias``, with the new method
+  ``get_specific_mb_gradient(melt_f, prcp_fac, temp_bias)``. The derivative
+  with respect to the temperature bias needs the derivatives of the two
+  series (new attributes ``d_prcpsol`` and ``d_tempformelt``), which are
+  computed with the series if ``get_specific_mb_climate`` is called with
+  the new keyword ``derivatives=True``, and otherwise when they are first
+  needed. ``get_specific_mb`` and ``get_specific_mb_gradient`` of the object
+  now also accept a temperature bias: for another one than the one of the
+  object, the series are computed again by the mass balance model (which is
+  not changed).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 
 Bug fixes
 ~~~~~~~~~
