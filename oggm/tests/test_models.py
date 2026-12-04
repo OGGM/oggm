@@ -63,6 +63,10 @@ do_plot = False
 
 DOM_BORDER = 80
 
+# Tolerance for comparisons with variables stored as float32 on disk
+# (e.g. the flowline diagnostics)
+F32_TOL = dict(rtol=1e-6, atol=1e-6)
+
 ALL_DIAGS = ['volume', 'volume_bsl', 'volume_bwl', 'area', 'length', 'mass',
              'calving', 'calving_rate', 'off_area', 'on_area', 'melt_off_glacier',
              'melt_on_glacier', 'snow_melt_on_glacier', 'firn_melt_on_glacier',
@@ -3159,16 +3163,16 @@ class TestMassBalanceModels:
         np.testing.assert_allclose(
             ds_daily_sfc_firn.volume_ice + ds_daily_sfc_firn.volume_firn,
             ds_daily_sfc_firn.volume)
-        # fl_diagnostics
+        # fl_diagnostics (float32 on disk)
         np.testing.assert_allclose(
             ds_fl_sfc_firn.mass_ice_kg + ds_fl_sfc_firn.mass_firn_kg,
-            ds_fl_sfc_firn.mass_kg)
+            ds_fl_sfc_firn.mass_kg, rtol=1e-6)
         np.testing.assert_allclose(
             ds_fl_sfc_firn.volume_ice_m3 + ds_fl_sfc_firn.volume_firn_m3,
-            ds_fl_sfc_firn.volume_m3)
+            ds_fl_sfc_firn.volume_m3, rtol=1e-6)
         np.testing.assert_allclose(
             ds_fl_sfc_firn.thickness_ice_m + ds_fl_sfc_firn.thickness_firn_m,
-            ds_fl_sfc_firn.thickness_m)
+            ds_fl_sfc_firn.thickness_m, rtol=1e-6)
 
         # check firn density always larger then fresh snow
         snow_density = dyn_model_firn.mb_model.flowline_mb_models[0].snow_density
@@ -3198,11 +3202,13 @@ class TestMassBalanceModels:
             dyn_model_firn.ice_density)
         # fl_diagnostics
         fl_ice_density = ds_fl_sfc_firn.mass_ice_kg / ds_fl_sfc_firn.volume_ice_m3
+        # The file is float32: tiny volumes (practically zero) are subnormal
+        # numbers with a few significant digits only, or zero.
+        is_vol = ds_fl_sfc_firn.volume_ice_m3 > np.finfo(np.float32).tiny
         np.testing.assert_allclose(
-            # deal with nan values
-            np.where(np.isnan(fl_ice_density),
-                     dyn_model_firn.ice_density, fl_ice_density),
-            dyn_model_firn.ice_density)
+            # deal with nan values and tiny volumes
+            np.where(is_vol, fl_ice_density, dyn_model_firn.ice_density),
+            dyn_model_firn.ice_density, rtol=1e-6)
 
         # current implementation: if firn output is not included set the total
         # to the ice values
@@ -4726,28 +4732,29 @@ class TestIO():
 
         np.testing.assert_allclose(ds.ts_section.isel(time=-1),
                                    secfortest)
+        # The flowline diagnostics are float32 on disk
         np.testing.assert_allclose(ds_fl.thickness_m.isel(time=-1),
-                                   hfortest)
+                                   hfortest, **F32_TOL)
 
         np.testing.assert_allclose(ds_diag.volume_m3, vol_diag)
         np.testing.assert_allclose(ds_diag.area_m2, a_diag)
         np.testing.assert_allclose(ds_diag.length_m, l_diag)
 
         np.testing.assert_allclose(ds_fl.volume_m3.sum(dim='dis_along_flowline'),
-                                   vol_ref)
+                                   vol_ref, rtol=1e-6)
         np.testing.assert_allclose(ds_fl.volume_bwl_m3.sum(dim='dis_along_flowline'),
                                    0)
         np.testing.assert_allclose(ds_fl.volume_bsl_m3.sum(dim='dis_along_flowline'),
                                    0)
         np.testing.assert_allclose(ds_fl.area_m2.sum(dim='dis_along_flowline'),
-                                   a_ref)
+                                   a_ref, rtol=1e-6)
 
         np.testing.assert_allclose(dhdt_ref,
-                                   ds_fl.dhdt[1:])  # first step is nan
+                                   ds_fl.dhdt[1:], **F32_TOL)  # first step is nan
         np.testing.assert_allclose(climatic_mb_ref,
-                                   ds_fl.climatic_mb[1:])
+                                   ds_fl.climatic_mb[1:], **F32_TOL)
         np.testing.assert_allclose(flux_divergence_ref,
-                                   ds_fl.flux_divergence[1:])
+                                   ds_fl.flux_divergence[1:], **F32_TOL)
 
         # Physical check of the flux divergence sign, independent of the
         # formula used above (Cogley et al., 2011: climatic_mb = dhdt +
@@ -4759,7 +4766,7 @@ class TestIO():
         fdiv_end = ds_fl.flux_divergence.isel(time=-1).values
         cmb_end = ds_fl.climatic_mb.isel(time=-1).values
         dhdt_end = ds_fl.dhdt.isel(time=-1).values
-        np.testing.assert_allclose(cmb_end, dhdt_end + fdiv_end, atol=1e-9)
+        np.testing.assert_allclose(cmb_end, dhdt_end + fdiv_end, **F32_TOL)
         assert np.all(fdiv_end[cmb_end > 0] > 0)
         assert np.all(fdiv_end[cmb_end < 0] < 0)
 
@@ -4796,13 +4803,13 @@ class TestIO():
         # Test new fl diags
         with xr.open_dataset(fl_diag_path, group='fl_0') as ds_fl:
             assert_allclose(ds_fl.volume_m3.sum(dim='dis_along_flowline'),
-                            vol_ref)
+                            vol_ref, rtol=1e-6)
             assert_allclose(ds_fl.volume_bwl_m3.sum(dim='dis_along_flowline'),
                             0)
             assert_allclose(ds_fl.volume_bsl_m3.sum(dim='dis_along_flowline'),
                             0)
             assert_allclose(ds_fl.area_m2.sum(dim='dis_along_flowline'),
-                            a_ref)
+                            a_ref, rtol=1e-6)
 
         # Test restart files
         with pytest.warns(FutureWarning):
@@ -5336,7 +5343,7 @@ class TestMBOfStoragePeriod:
                     pok = ~np.isclose(dhdt, 0.)
                     has_ref = has_ref or pok.sum() > 10
                     cmb = ds.climatic_mb.data[i]
-                    assert_allclose(cmb[pok], ref[pok], atol=1e-10)
+                    assert_allclose(cmb[pok], ref[pok], **F32_TOL)
                     assert_allclose(cmb[~pok], 0)
 
                     # mb = dhdt + flux divergence, which is damped where
@@ -5345,7 +5352,7 @@ class TestMBOfStoragePeriod:
                     fac = np.where(np.isclose(fmod.fls[0].thick, 0.) &
                                    (dhdt < 0.), 0.1, 1.)
                     assert_allclose(ds.flux_divergence.data[i],
-                                    (cmb - dhdt) * fac, atol=1e-10)
+                                    (cmb - dhdt) * fac, **F32_TOL)
                 # we did test something
                 assert has_ref
 
@@ -5396,7 +5403,7 @@ class TestMBOfStoragePeriod:
                     ref[j] += (mb_mod.get_monthly_mb(
                         h, year=yr_mo, climatic_mb_or_ice_mb='ice_mb') *
                                mb_mod.sec_in_month(yr_mo))
-            assert_allclose(cmb[pok], ref[pok], atol=1e-10)
+            assert_allclose(cmb[pok], ref[pok], **F32_TOL)
             assert_allclose(cmb[~pok], 0)
 
             # Reference 2: the monthly diagnostics of the same run with
@@ -5406,7 +5413,7 @@ class TestMBOfStoragePeriod:
             dhdt_m = ds_m.dhdt.data[1:].reshape(ye - ys, 12, -1)
             pok_m = pok & np.all(~np.isclose(dhdt_m, 0.), axis=1)
             assert pok_m.sum() > 100
-            assert_allclose(cmb[pok_m], cmb_m.sum(axis=1)[pok_m], atol=1e-10)
+            assert_allclose(cmb[pok_m], cmb_m.sum(axis=1)[pok_m], **F32_TOL)
 
             # mb = dhdt + flux divergence, where the glacier did not become
             # ice free (there the flux divergence is damped). dhdt is the
@@ -5414,7 +5421,7 @@ class TestMBOfStoragePeriod:
             thick = ds.thickness_ice_m.data[1:]
             pfd = ~(np.isclose(thick, 0.) & (dhdt < 0.))
             assert_allclose(ds.flux_divergence.data[1:][pfd],
-                            (cmb - dhdt)[pfd], atol=1e-10)
+                            (cmb - dhdt)[pfd], **F32_TOL)
 
     @pytest.mark.slow
     def test_fixed_geometry_spinup(self, hef_elev_gdir):
@@ -6839,18 +6846,22 @@ class TestHEF:
                 var_min = var_stack.min(dim='runs')
                 var_max = var_stack.max(dim='runs')
 
+                # The quantile files are float32: compare with float32
+                # tolerances (atol for the values at the float32 limit)
+                tol = dict(rtol=1e-6, atol=1e-6)
                 var_median = ds_median[var]
-                np.testing.assert_allclose(var_median, var_stack.median(dim="runs"))
+                np.testing.assert_allclose(var_median,
+                                           var_stack.median(dim="runs"), **tol)
                 assert (var_min <= var_median).all()
                 assert (var_median <= var_max).all()
 
                 var_5th = ds_iqr.loc[{"quantile": 0.05}][var]
                 var_95th = ds_iqr.loc[{"quantile": 0.95}][var]
                 np.testing.assert_allclose(
-                    var_5th, var_stack.quantile(0.05, dim="runs")
+                    var_5th, var_stack.quantile(0.05, dim="runs"), **tol
                 )
                 np.testing.assert_allclose(
-                    var_95th, var_stack.quantile(0.95, dim="runs")
+                    var_95th, var_stack.quantile(0.95, dim="runs"), **tol
                 )
 
                 # median should be larger/smaller than 5th/95th quantile
@@ -10048,7 +10059,8 @@ class TestDistribute2D:
                     ds_run.loc[{'time': yr,
                                 'rgi_id': gdir.rgi_id}].volume.values *
                     1e-9)
-                assert_allclose(volume_run_single, volume_sim)
+                # gridded_simulation is float32
+                assert_allclose(volume_run_single, volume_sim, atol=5e-7)
 
             # now compare merged gridded data
             volume_run = ds_run.loc[{'time': yr}].volume.sum().values * 1e-9

@@ -59,6 +59,20 @@ log = logging.getLogger(__name__)
 _RETURN_MODEL_ON_ERROR = False
 
 
+def _fl_diag_encoding(ds):
+    """netCDF encoding of the flowline diagnostics: float32 and compressed.
+
+    These are model outputs, for which float32 is precise enough. The
+    coordinates (e.g. time) are not concerned and stay as they are.
+    """
+    encode = {}
+    for v in ds.data_vars:
+        encode[v] = {'zlib': True, 'complevel': 5}
+        if np.issubdtype(ds[v].dtype, np.floating):
+            encode[v]['dtype'] = 'float32'
+    return encode
+
+
 class Flowline(Centerline):
     """A Centerline with additional properties: input to the FlowlineModel
     """
@@ -1968,9 +1982,7 @@ class FlowlineModel(object):
 
             # Write out?
             if fl_diag_path not in [True, None]:
-                encode = {}
-                for v in fl_diag_dss[0]:
-                    encode[v] = {'zlib': True, 'complevel': 5}
+                encode = _fl_diag_encoding(fl_diag_dss[0])
 
                 # Welcome ds
                 ds = xr.Dataset()
@@ -5412,9 +5424,13 @@ def run_with_hydro(gdir, settings_filesuffix='',
                     v = 'kg month-1'
                 ods[varname + '_monthly'].attrs[k] = v
 
-    # Append the output to the existing diagnostics
+    # Append the output to the existing diagnostics. The monthly variables
+    # are compressed: compressing the 1D annual ones (chunked storage) would
+    # make the file bigger for runs shorter than a century or so.
     fpath = gdir.get_filepath('model_diagnostics', filesuffix=suffix)
-    ods.to_netcdf(fpath, mode='a')
+    encoding = {v: {'zlib': True, 'complevel': 5} for v in ods.data_vars
+                if v.endswith('_monthly')}
+    ods.to_netcdf(fpath, mode='a', encoding=encoding)
 
     if run_error is not None:
         # The (truncated) output now also has the hydro diagnostics - the run
@@ -5903,9 +5919,7 @@ def compute_fl_diagnostics_quantiles(gdir,
     # for writing into the nice output structure
     output_filepath = gdir.get_filepath('fl_diagnostics',
                                         filesuffix=output_filesuffix)
-    encode = {}
-    for v in fl_diag_dss[0]:
-        encode[v] = {'zlib': True, 'complevel': 5}
+    encode = _fl_diag_encoding(fl_diag_dss[0])
 
     ds_base.to_netcdf(output_filepath, 'w')
     for fl_id, ds in zip(fl_ids, fl_diag_dss):
