@@ -187,6 +187,7 @@ the majority of OGGM's tasks). They are parallelizable.
     tasks.process_climate_data
     tasks.process_custom_climate_data
     tasks.historical_delta_method
+    tasks.process_mb_profiles
     tasks.mb_calibration_from_scalar_mb
     tasks.mb_calibration_from_geodetic_mb
     tasks.mb_calibration_from_wgms_mb
@@ -441,6 +442,19 @@ Models
     RandomMassBalance
     UncertainMassBalance
     MultipleFlowlineMassBalance
+
+Tools for the temperature index models
+--------------------------------------
+
+.. autosummary::
+    :toctree: generated/
+    :nosignatures:
+
+    MBProfiles
+    MonthlyTIModel.get_specific_mb_climate
+    SpecificMBClimate
+    SpecificMBClimate.get_specific_mb
+    SpecificMBClimate.get_specific_mb_gradient
 
 Model Flowlines
 ===============
