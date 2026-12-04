@@ -392,10 +392,27 @@ Enhancements
   when a download fails due to a network outage, rather than a logic error
   (:pull:`2012`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_
+- The test suite can now run in parallel on several cores with
+  `pytest-xdist <https://pytest-xdist.readthedocs.io>`_, e.g.
+  ``pytest -n 4 --dist worksteal oggm`` (``pytest-xdist`` is now part of the
+  ``tests`` extra). On 8 cores, the tests without ``--run-slow`` run in
+  4.5 minutes instead of 11. This is worth it for the entire suite or a
+  whole test module, not for a few tests, since each worker sets up its own
+  test data first. The tests then run in no fixed order. CI now runs every
+  test environment with one worker per core (:issue:`1917`, :pull:`2064`).
+  By `Fabien Maussion <https://github.com/fmaussion>`_
+- Test runs with ``--run-test-env`` (as on CI) now stop with an error if a
+  test has no ``test_env`` marker. These tests were silently skipped in every
+  CI job before (:issue:`2058`, :pull:`2064`).
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 
 Bug fixes
 ~~~~~~~~~
 
+- With multiprocessing, the worker processes did not share the lock that
+  protects the downloads and the extraction of the climate files (CRU,
+  HISTALP) - this is now fixed (:pull:`2064`).
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - With ``mb_elev_feedback='monthly'`` (or ``'always'``) and annual storage
   (``store_monthly_step=False``, the default), the flowline diagnostic
   ``climatic_mb`` was the January mass balance rate multiplied by the seconds

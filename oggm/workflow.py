@@ -60,7 +60,7 @@ _mp_pool = None
 
 def _init_pool_globals(_cfg_contents, global_lock):
     cfg.unpack_config(_cfg_contents)
-    utils.lock = global_lock
+    utils.set_lock(global_lock)
 
 
 def init_mp_pool(reset=False):

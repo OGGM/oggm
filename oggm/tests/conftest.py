@@ -4,6 +4,8 @@ import os
 import shutil
 import logging
 import getpass
+import tempfile
+import threading
 from functools import wraps
 
 import numpy as np
@@ -28,14 +30,46 @@ def pytest_configure(config):
     for marker in ["slow", "download", "creds", "internet", "test_env",
                    "graphic", "static_map"]:
         config.addinivalue_line("markers", marker)
-    if config.pluginmanager.hasplugin('xdist'):
+    if os.environ.get("PYTEST_XDIST_WORKER") and os.name == "posix":
+        # xdist workers share the download cache and the sample data, so
+        # they need a lock across processes
+        lock_file = os.path.join(tempfile.gettempdir(),
+                                 "oggm_xdist_download_%s.lock"
+                                 % getpass.getuser())
+        utils.set_lock(_FileLock(lock_file))
+
+
+class _FileLock:
+    """A lock shared by all processes on the machine, through flock on a
+    file (the lock is released if a process dies)."""
+
+    def __init__(self, path):
+        self.path = path
+        self._thread_lock = threading.Lock()
+        self._fh = None
+
+    def __enter__(self):
+        import fcntl
+        self._thread_lock.acquire()
         try:
-            from ilock import ILock
-            utils.lock = ILock("oggm_xdist_download_lock_" + getpass.getuser())
-            logger.info("ilock locking setup successfully for xdist tests")
+            self._fh = open(self.path, "a")
+            fcntl.flock(self._fh, fcntl.LOCK_EX)
         except BaseException:
-            logger.warning("could not setup ilock locking for distributed "
-                           "tests")
+            if self._fh is not None:
+                self._fh.close()
+                self._fh = None
+            self._thread_lock.release()
+            raise
+        return self
+
+    def __exit__(self, *exc):
+        import fcntl
+        try:
+            fcntl.flock(self._fh, fcntl.LOCK_UN)
+            self._fh.close()
+        finally:
+            self._fh = None
+            self._thread_lock.release()
 
 
 def pytest_addoption(parser):
@@ -72,6 +106,18 @@ def pytest_collection_modifyitems(config, items):
                                               % run_test_env)
     graphic_marker = pytest.mark.skip(reason="requires mpl V1.5+ and "
                                              "pytest-mpl")
+
+    if run_test_env:
+        # CI runs every job with --run-test-env, which skips the tests
+        # without a test_env marker: they would never run anywhere (#2058)
+        missing = [item.nodeid for item in items
+                   if item.get_closest_marker("test_env") is None]
+        if missing:
+            raise pytest.UsageError(
+                "These tests have no test_env marker, so --run-test-env "
+                "skips them and they never run in CI. Add "
+                "@pytest.mark.test_env(...) to them (or a module-level "
+                "pytestmark):\n  " + "\n  ".join(missing))
 
     for item in items:
         if skip_slow and "slow" in item.keywords:
@@ -110,9 +156,36 @@ Label failures caused by a download outage and name them in the
 terminal summary and the GitHub Actions report. If every failure was an
 outage, the exit code changes to 75. This is piped to GitHub Actions to
 distinguish infrastructure outages from test failures.
+
+The outage is stored in the test report (``user_properties``), not in
+the config: with pytest-xdist the tests run in the workers, while the
+exit code and the summary are made by the controller, which only gets
+the reports.
 """
-_FAILED = pytest.StashKey[set]()  # nodeids of every failed test
-_OUTAGES = pytest.StashKey[list]()  # (nodeid, url, detail, probable)
+# user_properties key, value is (nodeid, url, detail, probable)
+_OUTAGE_PROPERTY = "oggm_download_outage"
+
+
+def _failures(config):
+    """Return the nodeids of every failed test, and the outage entries.
+
+    Read from the reports collected by the terminal reporter, which
+    also gets the reports of the xdist workers.
+    """
+    failed, outages = set(), []
+    reporter = config.pluginmanager.get_plugin("terminalreporter")
+    if reporter is None or hasattr(config, "workerinput"):
+        # no reporter, or an xdist worker: the controller reports
+        return failed, outages
+    for key in ("failed", "error"):
+        for rep in reporter.stats.get(key, []):
+            if not rep.failed:
+                continue
+            failed.add(rep.nodeid)
+            for name, value in getattr(rep, "user_properties", ()):
+                if name == _OUTAGE_PROPERTY:
+                    outages.append(tuple(value))
+    return failed, outages
 
 
 def _find_outage(exc: BaseException | None) -> DownloadOutageError | None:
@@ -144,18 +217,14 @@ def pytest_runtest_setup(item):
 def pytest_runtest_makereport(item, call):
     """Label a failed test as a download outage.
 
-    Every failure is recorded under ``_FAILED``, but only failures in
-    setup or call are labelled, so a teardown failure keeps the run's
-    exit code at 1. A failure is a direct outage if a
+    Only failures in setup or call are labelled, so a teardown failure
+    keeps the run's exit code at 1. A failure is a direct outage if a
     ``DownloadOutageError`` is in its exception chain, and a probable
     outage if ``_downloads.OUTAGES`` grew during the test, e.g. when
     ``continue_on_error`` swallowed the error and the test failed later.
     """
     rep = yield
-    if not rep.failed:
-        return rep
-    item.config.stash.setdefault(_FAILED, set()).add(item.nodeid)
-    if call.when not in ("setup", "call"):
+    if not rep.failed or call.when not in ("setup", "call"):
         return rep
     err = _find_outage(call.excinfo.value)
     if err is not None:
@@ -170,7 +239,9 @@ def pytest_runtest_makereport(item, call):
         entry = (item.nodeid, *_downloads.OUTAGES[-1], True)
     else:
         return rep
-    item.config.stash.setdefault(_OUTAGES, []).append(entry)
+    # a new list: rep.user_properties is the item's list, shared with the
+    # item's other reports
+    rep.user_properties = [*rep.user_properties, (_OUTAGE_PROPERTY, entry)]
     rep.sections.append(("INFRA OUTAGE", _outage_line(entry)))
     return rep
 
@@ -189,7 +260,7 @@ def pytest_terminal_summary(terminalreporter):
     ``GITHUB_STEP_SUMMARY`` is set, a table of outages is appended to
     that file as well.
     """
-    outages = terminalreporter.config.stash.get(_OUTAGES, [])
+    _, outages = _failures(terminalreporter.config)
     if not outages:
         return
     if os.environ.get("GITHUB_ACTIONS"):
@@ -222,9 +293,9 @@ def pytest_sessionfinish(session, exitstatus):
     The run still fails, but CI can tell an infrastructure outage from a
     test failure. Any other exit status is left alone.
     """
-    failed = session.config.stash.get(_FAILED, set())
-    labelled = {e[0] for e in session.config.stash.get(_OUTAGES, [])}
-    if exitstatus == 1 and failed <= labelled:
+    failed, outages = _failures(session.config)
+    labelled = {e[0] for e in outages}
+    if exitstatus == 1 and failed and failed <= labelled:
         # 75, if this is changed, also change the check in ci/run_tests.sh
         session.exitstatus = os.EX_TEMPFAIL
 
