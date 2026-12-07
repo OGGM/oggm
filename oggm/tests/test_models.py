@@ -5037,6 +5037,23 @@ class TestIO():
         run_constant_climate(new_gdir, nyears=10, bias=0, y0=1985)
         shutil.rmtree(new_dir)
 
+        # run/spinup also keeps the past runs and the mass balance model
+        # state needed to restart from them (dummy files are enough here)
+        src_dir = tmpdir.join('tmp_testcopy_src')
+        src_gdir = tasks.copy_to_basedir(hef_gdir, base_dir=src_dir,
+                                         setup='all')
+        bns = ['model_geometry', 'model_diagnostics', 'mb_model_state']
+        for bn in bns:
+            open(src_gdir.get_filepath(bn, filesuffix='_spinup'), 'w').close()
+        new_gdir = tasks.copy_to_basedir(src_gdir, base_dir=new_dir,
+                                         setup='run/spinup')
+        for bn in bns:
+            assert os.path.exists(new_gdir.get_filepath(bn,
+                                                        filesuffix='_spinup'))
+        assert new_gdir.grid
+        shutil.rmtree(new_dir)
+        shutil.rmtree(src_dir)
+
     def test_hef(self, class_case_dir, hef_gdir):
 
         p = os.path.join(class_case_dir, 'grp_hef.nc')
