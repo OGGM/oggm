@@ -1298,6 +1298,10 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
             else:
                 workflow.execute_entity_task(tasks.process_climate_data, gdirs)
 
+            if cfg.PARAMS['temp_use_local_gradient']:
+                workflow.execute_entity_task(tasks.process_lapserates_clim,
+                                             gdirs)
+
             if mb_calibration_strategy == 'informed_threestep':
                 workflow.execute_entity_task(tasks.mb_calibration_from_geodetic_mb,
                                              gdirs,

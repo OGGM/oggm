@@ -897,50 +897,48 @@ class Test_ecmwf:
         orig = ecmwf.get_ecmwf_file
 
         def patched(dataset='ERA5', var=None):
-            if var == 'lapserates_clim':
+            if dataset == 'ERA5' and var == 'lapserates_clim':
                 return fake
             return orig(dataset=dataset, var=var)
         monkeypatch.setattr(ecmwf, 'get_ecmwf_file', patched)
 
-        # Default: no gradient written
         tasks.process_ecmwf_data(gdir, dataset='ERA5')
-        with xr.open_dataset(gdir.get_filepath('climate_historical')) as ds:
-            assert 'gradient' not in ds
+        tasks.process_ecmwf_data(gdir, dataset='CERA',
+                                 output_filesuffix='_cera')
+
+        # Default: constant gradient
         mb = MonthlyTIModel(gdir, melt_f=5, temp_bias=0, prcp_fac=2,
                             check_calib_params=False)
+        assert not mb.temp_use_local_gradient
         np.testing.assert_allclose(mb.grad, -0.0065)
 
-        # With the climatology
+        # Local gradient without the monthly values
         gdir.settings['temp_use_local_gradient'] = True
-        tasks.process_ecmwf_data(gdir, dataset='ERA5')
-        with xr.open_dataset(gdir.get_filepath('climate_historical')) as ds:
-            ds = ds.load()
-        np.testing.assert_allclose(ds.gradient,
-                                   clim[ds['time.month'] - 1], rtol=1e-6)
-        assert ds['time.year'][-1] == 2025
+        with pytest.raises(InvalidWorkflowError):
+            MonthlyTIModel(gdir, melt_f=5, temp_bias=0, prcp_fac=2,
+                           check_calib_params=False)
 
-        mb = MonthlyTIModel(gdir, melt_f=5, temp_bias=0, prcp_fac=2,
-                            check_calib_params=False)
-        assert mb.temp_use_local_gradient
-        np.testing.assert_allclose(mb.grad, clim[mb.months - 1], rtol=1e-6)
-        h = np.array([mb.ref_hgt, mb.ref_hgt + 1000])
-        for m in [1, 7]:
-            t = mb.get_monthly_climate(h, year=utils.date_to_floatyear(2020, m))[0]
-            np.testing.assert_allclose(t[1] - t[0], clim[m - 1] * 1000,
-                                       rtol=1e-5)
+        tasks.process_lapserates_clim(gdir)
+        np.testing.assert_allclose(gdir.settings['temp_local_gradient'], clim)
 
-        # Files without gradient (e.g. GCMs) use the climatology
-        gdir.write_climate_file(ds.time.data, ds.prcp.data, ds.temp.data,
-                                ds.ref_hgt, ds.ref_pix_lon, ds.ref_pix_lat,
-                                filesuffix='_nograd', source='ERA5')
-        mb = MonthlyTIModel(gdir, melt_f=5, temp_bias=0, prcp_fac=2,
-                            input_filesuffix='_nograd',
-                            check_calib_params=False)
-        np.testing.assert_allclose(mb.grad, clim[mb.months - 1], rtol=1e-6)
+        # Same 12 values for all climate files
+        for suffix, y0 in [('', 1940), ('_cera', 1901)]:
+            mb = MonthlyTIModel(gdir, melt_f=5, temp_bias=0, prcp_fac=2,
+                                input_filesuffix=suffix,
+                                check_calib_params=False)
+            assert mb.temp_use_local_gradient
+            assert mb.ys == y0
+            np.testing.assert_allclose(mb.grad, clim[mb.months - 1])
+            h = np.array([mb.ref_hgt, mb.ref_hgt + 1000])
+            for m in [1, 7]:
+                yr = utils.date_to_floatyear(2000, m)
+                t = mb.get_monthly_climate(h, year=yr)[0]
+                np.testing.assert_allclose(t[1] - t[0], clim[m - 1] * 1000,
+                                           rtol=1e-5)
 
         # Not available for other datasets
         with pytest.raises(InvalidParamsError):
-            tasks.process_ecmwf_data(gdir, dataset='ERA5L')
+            tasks.process_lapserates_clim(gdir, dataset='ERA5L')
 
     def test_ecmwf_workflow(self, class_case_dir):
 

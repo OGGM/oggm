@@ -4700,7 +4700,6 @@ class GlacierDirectory(object):
     def write_climate_file(self, time, prcp, temp,
                            ref_pix_hgt, ref_pix_lon, ref_pix_lat, *,
                            temp_std=None,
-                           gradient=None,
                            time_unit=None,
                            calendar=None,
                            source=None,
@@ -4727,9 +4726,6 @@ class GlacierDirectory(object):
             the location of the gridded data's grid point
         temp_std : ndarray, optional
             the daily standard deviation of temperature (useful for PyGEM)
-        gradient : ndarray, optional
-            the temperature lapse rate (unit: 'degC m-1'), used by the
-            mass balance models if ``temp_use_local_gradient`` is set
         time_unit : str
             the reference time unit for your time array. This should be chosen
             depending on the length of your data. The default is to choose
@@ -4753,8 +4749,6 @@ class GlacierDirectory(object):
             temp = temp.values
         if isinstance(temp_std, xr.DataArray):
             temp_std = temp_std.values
-        if isinstance(gradient, xr.DataArray):
-            gradient = gradient.values
         # overwrite as default
         fpath = self.get_filepath(file_name, filesuffix=filesuffix)
         if os.path.exists(fpath):
@@ -4853,12 +4847,6 @@ class GlacierDirectory(object):
                         "Temperature STD",
                         "Ensure there are no fill values.",
                     )
-
-            if gradient is not None:
-                v = nc.createVariable('gradient', 'f4', ('time',), zlib=zlib)
-                v.units = 'degC m-1'
-                v.long_name = 'temperature lapse rate'
-                v[:] = gradient
 
     def get_inversion_flowline_hw(self):
         """ Shortcut function to read the heights and widths of the glacier.

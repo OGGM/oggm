@@ -43,6 +43,7 @@ from oggm.shop.cru import process_cru_data
 from oggm.shop.cru import process_dummy_cru_file
 from oggm.shop.histalp import process_histalp_data
 from oggm.shop.ecmwf import process_ecmwf_data
+from oggm.shop.ecmwf import process_lapserates_clim
 from oggm.shop.gcm_climate import process_gcm_data
 from oggm.shop.gcm_climate import process_cesm_data
 from oggm.shop.gcm_climate import process_monthly_isimip_data

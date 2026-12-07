@@ -124,10 +124,6 @@ def process_ecmwf_data(gdir, settings_filesuffix='', dataset=None, ensemble_memb
 
     Extracts the nearest timeseries and writes everything to a NetCDF file.
 
-    If ``temp_use_local_gradient`` is set in the settings, the monthly
-    lapse rate climatology of the nearest grid point is also written to
-    the file (the same 12 values for each year).
-
     Parameters
     ----------
     gdir : :py:class:`oggm.GlacierDirectory`
@@ -235,23 +231,38 @@ def process_ecmwf_data(gdir, settings_filesuffix='', dataset=None, ensemble_memb
             ds = ds.sel(longitude=lon, latitude=lat, method='nearest')
             temp_std = ds['t2m_std'].data
 
-    gradient = None
-    if gdir.settings['temp_use_local_gradient']:
-        if 'lapserates_clim' not in _get_ecmwf_basenames()[dataset]:
-            raise InvalidParamsError('temp_use_local_gradient is set but no '
-                                     'lapse rate climatology is available '
-                                     f'for {dataset}.')
-        with xr.open_dataset(get_ecmwf_file(dataset, 'lapserates_clim')) as ds:
-            info = _check_ds_validity(ds)
-            lon = gdir.cenlon + 360 if gdir.cenlon < info['lon_bounds'][0] else gdir.cenlon
-            ds = ds.sel(longitude=lon, latitude=lat, method='nearest')
-            clim = ds['lapserate'].sel(month=np.arange(1, 13)).data
-        # Same climatology for each year
-        gradient = clim[pd.DatetimeIndex(time).month - 1]
-
     # OK, ready to write
     gdir.write_climate_file(time, prcp, temp, hgt, ref_lon, ref_lat,
                             filesuffix=output_filesuffix,
                             temp_std=temp_std,
-                            gradient=gradient,
                             source=dataset)
+
+
+@entity_task(log, writes=['settings'])
+def process_lapserates_clim(gdir, settings_filesuffix='', dataset='ERA5'):
+    """Stores the monthly lapse rate climatology for this glacier.
+
+    The 12 values (January to December, unit: K m-1) of the nearest grid
+    point are written to ``gdir.settings['temp_local_gradient']``. The mass
+    balance models use them instead of ``temp_default_gradient`` when
+    ``temp_use_local_gradient`` is set, whatever the climate data.
+
+    Parameters
+    ----------
+    gdir : :py:class:`oggm.GlacierDirectory`
+        the glacier directory to process
+    settings_filesuffix: str
+        You can use a different set of settings by providing a filesuffix. This
+        is useful for sensitivity experiments. Code-wise the settings_filesuffix
+        is set in the @entity-task decorater.
+    dataset : str
+        the dataset to take the climatology from (only 'ERA5' for now)
+    """
+    with xr.open_dataset(get_ecmwf_file(dataset, 'lapserates_clim')) as ds:
+        info = _check_ds_validity(ds)
+        # Longitude correction - we take the grid boundary, not the grid point center
+        lon = gdir.cenlon + 360 if gdir.cenlon < info['lon_bounds'][0] else gdir.cenlon
+        ds = ds.sel(longitude=lon, latitude=gdir.cenlat, method='nearest')
+        clim = ds['lapserate'].sel(month=np.arange(1, 13)).data
+
+    gdir.settings['temp_local_gradient'] = [float(v) for v in clim]
