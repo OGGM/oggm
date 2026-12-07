@@ -1298,7 +1298,7 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
             else:
                 workflow.execute_entity_task(tasks.process_climate_data, gdirs)
 
-            if cfg.PARAMS['use_lapserates_clim']:
+            if cfg.PARAMS['temp_use_lapserates_clim']:
                 workflow.execute_entity_task(tasks.process_lapserates_clim,
                                              gdirs)
 
