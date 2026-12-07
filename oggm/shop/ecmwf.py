@@ -243,9 +243,9 @@ def process_lapserates_clim(gdir, settings_filesuffix='', dataset='ERA5'):
     """Stores the monthly lapse rate climatology for this glacier.
 
     The 12 values (January to December, unit: K m-1) of the nearest grid
-    point are written to ``gdir.settings['temp_local_gradient']``. The mass
+    point are written to ``gdir.settings['lapserates_clim']``. The mass
     balance models use them instead of ``temp_default_gradient`` when
-    ``temp_use_local_gradient`` is set, whatever the climate data.
+    ``use_lapserates_clim`` is set, whatever the climate data.
 
     Parameters
     ----------
@@ -265,4 +265,4 @@ def process_lapserates_clim(gdir, settings_filesuffix='', dataset='ERA5'):
         ds = ds.sel(longitude=lon, latitude=gdir.cenlat, method='nearest')
         clim = ds['lapserate'].sel(month=np.arange(1, 13)).data
 
-    gdir.settings['temp_local_gradient'] = [float(v) for v in clim]
+    gdir.settings['lapserates_clim'] = [float(v) for v in clim]

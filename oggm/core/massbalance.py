@@ -40,7 +40,7 @@ _MB_SERIES_CHUNK_SIZE = 2_000_000
 
 # Climate relevant global params - not optimised
 MB_GLOBAL_PARAMS = ['temp_default_gradient',
-                    'temp_use_local_gradient',
+                    'use_lapserates_clim',
                     'temp_all_solid',
                     'temp_all_liq',
                     'temp_melt',
@@ -760,7 +760,7 @@ class MonthlyTIModel(MassBalanceModel):
         if temp_default_gradient is None:
             temp_default_gradient = gdir.settings['temp_default_gradient']
         self.temp_default_gradient = temp_default_gradient
-        self.temp_use_local_gradient = gdir.settings['temp_use_local_gradient']
+        self.use_lapserates_clim = gdir.settings['use_lapserates_clim']
         if prcp_default_gradient is None:
             prcp_default_gradient = gdir.settings['prcp_default_gradient']
         self.prcp_default_gradient = prcp_default_gradient
@@ -848,15 +848,15 @@ class MonthlyTIModel(MassBalanceModel):
             self.temp = nc.variables["temp"][pok].astype(np.float64) + self._temp_bias
             self.prcp = nc.variables["prcp"][pok].astype(np.float64) * self._prcp_fac
 
-            if self.temp_use_local_gradient:
+            if self.use_lapserates_clim:
                 # Monthly climatology, the same for all years
                 try:
-                    clim = gdir.settings['temp_local_gradient']
+                    clim = gdir.settings['lapserates_clim']
                 except KeyError:
                     clim = None
                 if clim is None or len(clim) != 12:
                     raise InvalidWorkflowError(
-                        'temp_use_local_gradient is set but there are no '
+                        'use_lapserates_clim is set but there are no '
                         'monthly lapse rates in the settings: run '
                         '`process_lapserates_clim` first.')
                 grad = np.asarray(clim, dtype=np.float64)[self.months - 1]

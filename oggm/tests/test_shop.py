@@ -909,24 +909,24 @@ class Test_ecmwf:
         # Default: constant gradient
         mb = MonthlyTIModel(gdir, melt_f=5, temp_bias=0, prcp_fac=2,
                             check_calib_params=False)
-        assert not mb.temp_use_local_gradient
+        assert not mb.use_lapserates_clim
         np.testing.assert_allclose(mb.grad, -0.0065)
 
         # Local gradient without the monthly values
-        gdir.settings['temp_use_local_gradient'] = True
+        gdir.settings['use_lapserates_clim'] = True
         with pytest.raises(InvalidWorkflowError):
             MonthlyTIModel(gdir, melt_f=5, temp_bias=0, prcp_fac=2,
                            check_calib_params=False)
 
         tasks.process_lapserates_clim(gdir)
-        np.testing.assert_allclose(gdir.settings['temp_local_gradient'], clim)
+        np.testing.assert_allclose(gdir.settings['lapserates_clim'], clim)
 
         # Same 12 values for all climate files
         for suffix, y0 in [('', 1940), ('_cera', 1901)]:
             mb = MonthlyTIModel(gdir, melt_f=5, temp_bias=0, prcp_fac=2,
                                 input_filesuffix=suffix,
                                 check_calib_params=False)
-            assert mb.temp_use_local_gradient
+            assert mb.use_lapserates_clim
             assert mb.ys == y0
             np.testing.assert_allclose(mb.grad, clim[mb.months - 1])
             h = np.array([mb.ref_hgt, mb.ref_hgt + 1000])
