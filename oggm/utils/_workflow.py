@@ -5582,7 +5582,7 @@ def copy_to_basedir(gdir, base_dir=None, setup='run'):
         paths = ['model_flowlines', 'inversion_params', 'outlines',
                  'settings', 'climate_historical', 'glacier_grid',
                  'gcm_data', 'diagnostics', 'log', 'model_run',
-                 'model_diagnostics', 'model_geometry']
+                 'model_diagnostics', 'model_geometry', 'mb_model_state']
         paths = ('*' + p + '*' for p in paths)
         shutil.copytree(gdir.dir, new_dir,
                         ignore=include_patterns(*paths))
