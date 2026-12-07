@@ -26,7 +26,8 @@ BASENAMES = {
     'ERA5': {
         'inv': 'era5/monthly/v1.2/flattened/era5_glacier_invariant_flat_v2026.01.14.nc',
         'pre': 'era5/monthly/v1.2/flattened/era5_tp_global_monthly_1940_2025_flat_glaciers_v2026.01.14.nc',
-        'tmp': 'era5/monthly/v1.2/flattened/era5_t2m_global_monthly_1940_2025_flat_glaciers_v2026.01.14.nc'
+        'tmp': 'era5/monthly/v1.2/flattened/era5_t2m_global_monthly_1940_2025_flat_glaciers_v2026.01.14.nc',
+        'lapserates_clim': 'era5/monthly/vdr/era5_lapserates_monthly_clim_1979-2018_v2026.12.nc',
     },
     'ERA5L': {
         'inv': 'era5-land/monthly/v1.0/era5_land_invariant_flat.nc',
@@ -82,6 +83,7 @@ def get_ecmwf_file(dataset='ERA5', var=None):
         'inv' for invariant
         'tmp' for temperature
         'pre' for precipitation
+        'lapserates_clim' for the monthly lapse rate climatology (ERA5)
 
     Returns
     -------
@@ -121,6 +123,10 @@ def process_ecmwf_data(gdir, settings_filesuffix='', dataset=None, ensemble_memb
     """Processes and writes the ECMWF baseline climate data for this glacier.
 
     Extracts the nearest timeseries and writes everything to a NetCDF file.
+
+    If ``temp_use_local_gradient`` is set in the settings, the monthly
+    lapse rate climatology of the nearest grid point is also written to
+    the file (the same 12 values for each year).
 
     Parameters
     ----------
@@ -229,8 +235,23 @@ def process_ecmwf_data(gdir, settings_filesuffix='', dataset=None, ensemble_memb
             ds = ds.sel(longitude=lon, latitude=lat, method='nearest')
             temp_std = ds['t2m_std'].data
 
+    gradient = None
+    if gdir.settings['temp_use_local_gradient']:
+        if 'lapserates_clim' not in _get_ecmwf_basenames()[dataset]:
+            raise InvalidParamsError('temp_use_local_gradient is set but no '
+                                     'lapse rate climatology is available '
+                                     f'for {dataset}.')
+        with xr.open_dataset(get_ecmwf_file(dataset, 'lapserates_clim')) as ds:
+            info = _check_ds_validity(ds)
+            lon = gdir.cenlon + 360 if gdir.cenlon < info['lon_bounds'][0] else gdir.cenlon
+            ds = ds.sel(longitude=lon, latitude=lat, method='nearest')
+            clim = ds['lapserate'].sel(month=np.arange(1, 13)).data
+        # Same climatology for each year
+        gradient = clim[pd.DatetimeIndex(time).month - 1]
+
     # OK, ready to write
     gdir.write_climate_file(time, prcp, temp, hgt, ref_lon, ref_lat,
                             filesuffix=output_filesuffix,
                             temp_std=temp_std,
+                            gradient=gradient,
                             source=dataset)

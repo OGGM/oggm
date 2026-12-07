@@ -40,6 +40,7 @@ _MB_SERIES_CHUNK_SIZE = 2_000_000
 
 # Climate relevant global params - not optimised
 MB_GLOBAL_PARAMS = ['temp_default_gradient',
+                    'temp_use_local_gradient',
                     'temp_all_solid',
                     'temp_all_liq',
                     'temp_melt',
@@ -49,6 +50,24 @@ MB_GLOBAL_PARAMS = ['temp_default_gradient',
                     'prcp_top_reduction_fac',
                     'prcp_top_reduction_min_zrange',
                     ]
+
+
+def _gradient_climatology(gdir):
+    """Monthly climatology (12 values) of the lapse rates in climate_historical."""
+    fpath = gdir.get_filepath('climate_historical')
+    if not os.path.exists(fpath):
+        raise InvalidWorkflowError('temp_use_local_gradient is set but '
+                                   'climate_historical is missing.')
+    with ncDataset(fpath, mode='r') as nc:
+        if 'gradient' not in nc.variables:
+            raise InvalidWorkflowError('temp_use_local_gradient is set but '
+                                       'the climate files have no lapse '
+                                       'rates (gradient variable).')
+        time = nc.variables['time']
+        time = cftime.num2date(time[:], time.units, calendar=time.calendar)
+        months = np.array([t.month for t in time])
+        grad = nc.variables['gradient'][:].astype(np.float64)
+    return np.array([grad[months == m].mean() for m in range(1, 13)])
 
 
 class MassBalanceModel(object, metaclass=SuperclassMeta):
@@ -759,6 +778,7 @@ class MonthlyTIModel(MassBalanceModel):
         if temp_default_gradient is None:
             temp_default_gradient = gdir.settings['temp_default_gradient']
         self.temp_default_gradient = temp_default_gradient
+        self.temp_use_local_gradient = gdir.settings['temp_use_local_gradient']
         if prcp_default_gradient is None:
             prcp_default_gradient = gdir.settings['prcp_default_gradient']
         self.prcp_default_gradient = prcp_default_gradient
@@ -846,7 +866,15 @@ class MonthlyTIModel(MassBalanceModel):
             self.temp = nc.variables["temp"][pok].astype(np.float64) + self._temp_bias
             self.prcp = nc.variables["prcp"][pok].astype(np.float64) * self._prcp_fac
 
-            grad = self.prcp * 0 + self.temp_default_gradient
+            if not self.temp_use_local_gradient:
+                grad = self.prcp * 0 + self.temp_default_gradient
+            elif 'gradient' in nc.variables:
+                grad = nc.variables['gradient'][pok].astype(np.float64)
+            else:
+                # e.g. GCM or daily files: use the monthly climatology of
+                # the baseline climate file
+                clim = _gradient_climatology(gdir)
+                grad = clim[self.months - 1]
             self.grad = grad
             self.ref_hgt = nc.ref_hgt
             self.climate_source = nc.climate_source
