@@ -32,6 +32,14 @@ Enhancements
   geometry files, used to restart runs, stay as they are (float64). The
   temporary files of the ``compile_*`` tasks are now deleted after merging.
   By `Fabien Maussion <https://github.com/fmaussion>`_
+- Smaller add-ons: ``utils.write_addon`` has a new
+  ``least_significant_digit`` kwarg, which rounds the variables of the
+  add-on before compressing them. ``oggm_prepro_addons`` now keeps one
+  decimal for the velocities and thicknesses, and two for the Hugonnet
+  dh/dt. The noisy products are much smaller (ITS_LIVE about 4x, Hugonnet
+  dh/dt about 3.5x, Millan velocity about 2x), and the binned values change
+  by less than 0.03 m (or m yr-1). The shop tasks are not affected.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - Various performance improvements to the flowline model runs
   (:pull:`2024`, :pull:`2025`, :pull:`2026`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
