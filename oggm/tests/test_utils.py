@@ -37,7 +37,7 @@ from oggm.exceptions import (InvalidParamsError, InvalidDEMError,
                              DownloadVerificationFailedException,
                              DownloadOutageError, HttpDownloadError,
                              HttpContentTooShortError, FTPSDownloadError)
-from oggm.core import flowline
+from oggm.core import flowline, gis
 
 salem = pytest.importorskip('salem')
 gpd = pytest.importorskip('geopandas')
@@ -3699,6 +3699,58 @@ class TestPreproCLI:
         assert m1['kind'] == 'standalone'
         assert m1['parent'] is None
         assert 'USER/dem.tif' in m1['files']['added']
+
+    def test_dem_table_run(self, tmpdir, monkeypatch):
+
+        from oggm.cli import prepro_levels
+        from oggm.cli.prepro_levels import run_prepro_levels
+
+        inter, rgidf = _read_shp()
+        rgidf = rgidf.iloc[:4]
+        ids = list(rgidf.RGIId)
+
+        # A table as written by the RGITOPO decision step
+        table = tmpdir.join('chosen_dem.csv')
+        pd.DataFrame({'dem_source': ['USER'] * 4},
+                     index=pd.Index(ids[::-1], name='rgi_id')).to_csv(table)
+
+        # The table only goes through the glacier directories: record what
+        # each glacier asks for
+        seen = {}
+        orig = gis.get_dem_for_grid
+
+        def get_dem_for_grid(grid, fpath, source=None, gdir=None):
+            seen[gdir.rgi_id] = gdir.rgi_dem_source
+            return orig(grid, fpath, source=source, gdir=gdir)
+        monkeypatch.setattr(gis, 'get_dem_for_grid', get_dem_for_grid)
+
+        kwargs = dict(rgi_version='61', rgi_reg='11', border=20,
+                      is_test=True, test_ids=ids, rgi_file=rgidf,
+                      intersects_file=inter, disable_mp=True,
+                      test_topofile=utils.get_demo_file('srtm_oetztal.tif'),
+                      max_level=1, continue_on_error=False)
+        odir = tmpdir.mkdir('my_levs')
+        run_prepro_levels(output_folder=odir, working_dir=tmpdir.mkdir('wd'),
+                          dem_source=str(table), **kwargs)
+        assert seen == {rid: 'USER' for rid in ids}
+        df = pd.read_csv(os.path.join(odir, 'RGI61', 'b_020', 'L1', 'summary',
+                                      'glacier_statistics_11.csv'))
+        assert len(df) == 4
+        assert (df.dem_source == 'USER').all()
+
+        # Every glacier must be in the table
+        pd.DataFrame({'dem_source': ['USER'] * 3},
+                     index=pd.Index(ids[:3], name='rgi_id')).to_csv(table)
+        with pytest.raises(InvalidParamsError, match='1 glaciers are not'):
+            run_prepro_levels(output_folder=tmpdir.mkdir('my_levs2'),
+                              working_dir=tmpdir.mkdir('wd2'),
+                              dem_source=str(table), **kwargs)
+
+        # The default tables are known for the RGI versions OGGM ships
+        assert set(prepro_levels.DEFAULT_DEM_TABLES) == {'62', '70G', '70C'}
+        default_62 = prepro_levels.DEFAULT_DEM_TABLES['62']
+        assert prepro_levels._is_dem_table(default_62)
+        assert not prepro_levels._is_dem_table('COPDEM30')
 
 
 def _fake_glacier_statistics(grid_points, reg='11', dlon=0.5, dlat=0.5,

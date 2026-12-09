@@ -9,6 +9,13 @@ v1.x (unreleased)
 Enhancements
 ~~~~~~~~~~~~
 
+- ``oggm_prepro --dem-source`` (``run_prepro_levels(dem_source=...)``) also
+  takes the path or url of a table (.csv) giving the DEM of each glacier
+  (columns: glacier id, ``dem_source``), as written by the RGITOPO decision
+  step. Without ``--dem-source``, the default table of the RGI version is
+  used as before (``prepro_levels.DEFAULT_DEM_TABLES``), and a glacier
+  missing from the table is now a clear error.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - New shop module ``oggm.shop.iceboost``: ``iceboost_to_gdir`` adds the
   IceBoost v2.0 ice thickness (and optionally its uncertainty) of a glacier
   to its gridded data, for RGI6, RGI7 glaciers and RGI7 glacier complexes.
