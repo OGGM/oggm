@@ -6512,10 +6512,16 @@ def write_addon(
         for extensive quantities (e.g. a thickness, whose total is the
         volume), False for intensive ones (e.g. a velocity).
     least_significant_digit : int or dict, optional
-        The number of decimals to keep in the variables: 1 rounds them to
-        about 0.1 (in fact to a power of two, 1/16), with an error of at
-        most half of that. Noisy data compresses much better once rounded.
-        An int applies to all variables, a dict to the ones it names. The
+        The number of decimals to keep in the variables, passed to the
+        ``least_significant_digit`` option of netCDF4-python's
+        ``createVariable``. The values are rounded to a binary step at
+        least that fine before they are compressed: for 1 decimal,
+        multiples of 1/16 = 0.0625 (an error of at most 0.031), for 2,
+        multiples of 1/128 (at most 0.004). Binary steps leave the last
+        bits of the float32 values at zero, so noisy data (e.g. ITS_LIVE
+        velocities) compresses several times better. The file stays a
+        normal float32 netCDF file, which any reader reads as usual. An
+        int applies to all variables, a dict to the ones it names. The
         default keeps the data as it is. The precision is recorded in the
         ``least_significant_digit`` attribute of the variables.
 

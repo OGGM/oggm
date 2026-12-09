@@ -34,11 +34,17 @@ Enhancements
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - Smaller add-ons: ``utils.write_addon`` has a new
   ``least_significant_digit`` kwarg, which rounds the variables of the
-  add-on before compressing them. ``oggm_prepro_addons`` now keeps one
+  add-on before compressing them. It uses the option of the same name of
+  netCDF4-python: the values are rounded to a binary step at least as fine
+  as the number of decimals asked for (for 1 decimal, multiples of 1/16,
+  an error of at most 0.031), which leaves the last bits of the float32
+  values at zero and makes noisy data compress much better. The files stay
+  normal float32 netCDF files. ``oggm_prepro_addons`` now keeps one
   decimal for the velocities and thicknesses, and two for the Hugonnet
   dh/dt. The noisy products are much smaller (ITS_LIVE about 4x, Hugonnet
   dh/dt about 3.5x, Millan velocity about 2x), and the binned values change
-  by less than 0.03 m (or m yr-1). The shop tasks are not affected.
+  by less than 0.03 m (or m yr-1). The shop tasks are not affected
+  (:pull:`2073`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - Various performance improvements to the flowline model runs
   (:pull:`2024`, :pull:`2025`, :pull:`2026`).
