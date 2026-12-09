@@ -38,44 +38,55 @@ log = logging.getLogger(__name__)
 # the data comes from, and whether binning preserves their totals (True by
 # default, for the thicknesses). It is False for the velocities, for which a
 # total means nothing, and for the elevation changes: the total is preserved
-# by scaling all values, which is only sound for a variable of one sign
+# by scaling all values, which is only sound for a variable of one sign.
+# `least_significant_digit` is the number of decimals kept in the add-on
+# (see `utils.write_addon`). The products are noisy far below these
+# precisions (ITS_LIVE covers the ice-free land too, with velocities of a
+# few cm/yr), and rounding makes the add-ons several times smaller
 ADDON_PRODUCTS = {
     'iceboost': dict(
         task='oggm.shop.iceboost:iceboost_to_gdir',
         variables=['iceboost_ice_thickness'],
+        least_significant_digit=1,
         source='IceBoost v2.0, Maffezzoli et al., '
                'https://github.com/nmaffe/iceboost'),
     'consensus': dict(
         task='oggm.shop.bedtopo:add_consensus_thickness',
         variables=['consensus_ice_thickness'],
+        least_significant_digit=1,
         statistics='oggm.shop.bedtopo:compile_consensus_statistics',
         source='Farinotti et al. (2019), doi:10.1038/s41561-019-0300-3'),
     'itslive': dict(
         task='oggm.shop.its_live:itslive_velocity_to_gdir',
         variables=['itslive_v', 'itslive_vx', 'itslive_vy'],
+        least_significant_digit=1,
         statistics='oggm.shop.its_live:compile_itslive_statistics',
         source='ITS_LIVE, https://its-live.jpl.nasa.gov',
         preserve_totals=False),
     'millan_thickness': dict(
         task='oggm.shop.millan22:millan_thickness_to_gdir',
         variables=['millan_ice_thickness'],
+        least_significant_digit=1,
         statistics='oggm.shop.millan22:compile_millan_thickness_statistics',
         source='Millan et al. (2022), doi:10.1038/s41561-021-00885-z'),
     'millan_velocity': dict(
         task='oggm.shop.millan22:millan_velocity_to_gdir',
         variables=['millan_v', 'millan_vx', 'millan_vy'],
+        least_significant_digit=1,
         statistics='oggm.shop.millan22:compile_millan_velocity_statistics',
         source='Millan et al. (2022), doi:10.1038/s41561-021-00885-z',
         preserve_totals=False),
     'hugonnet': dict(
         task='oggm.shop.hugonnet_maps:hugonnet_to_gdir',
         variables=['hugonnet_dhdt'],
+        least_significant_digit=2,
         statistics='oggm.shop.hugonnet_maps:compile_hugonnet_statistics',
         source='Hugonnet et al. (2021), doi:10.1038/s41586-021-03436-z',
         preserve_totals=False),
     'bedmachine': dict(
         task='oggm.shop.bedmachine:bedmachine_to_gdir',
         variables=['bedmachine_ice_thickness'],
+        least_significant_digit=1,
         statistics='oggm.shop.bedmachine:compile_bedmachine_statistics',
         source='BedMachine Greenland and Antarctica, Morlighem et al.'),
     # Point data: a whole file, not gridded variables
@@ -108,7 +119,7 @@ def _import(path):
 @entity_task(log, name_kwarg='label')
 def _write_product_addon(gdir, label=None, variables=None, files=None,
                          output_dir=None, source=None, version=None,
-                         preserve_totals=True):
+                         preserve_totals=True, least_significant_digit=None):
     """Write the variables and files of a product found in the glacier
     directory as an add-on.
 
@@ -131,7 +142,8 @@ def _write_product_addon(gdir, label=None, variables=None, files=None,
                                      length=len(variables or []))))
     utils.write_addon(gdir, label=label, variables=found, files=found_files,
                       output_dir=output_dir, source=source, version=version,
-                      preserve_totals=[preserve[v] for v in found])
+                      preserve_totals=[preserve[v] for v in found],
+                      least_significant_digit=least_significant_digit)
 
 
 def run_prepro_addons(rgi_version=None, rgi_reg=None, border=None,
@@ -261,7 +273,9 @@ def run_prepro_addons(rgi_version=None, rgi_reg=None, border=None,
                                      output_dir=str(out),
                                      source=spec['source'], version=version,
                                      preserve_totals=spec.get(
-                                         'preserve_totals', True))
+                                         'preserve_totals', True),
+                                     least_significant_digit=spec.get(
+                                         'least_significant_digit'))
         # An index for each region, even without data in it
         sum_dir = out / f'RGI{rgi_version}' / f'b_{border:03d}' / 'summary'
         utils.mkdir(sum_dir)
