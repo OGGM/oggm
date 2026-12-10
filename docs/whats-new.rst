@@ -9,6 +9,15 @@ v1.x (unreleased)
 Enhancements
 ~~~~~~~~~~~~
 
+- Optional precipitation gradient with elevation in the TI models
+  (``MonthlyTIModel``, ``DailyTIModel`` and ``SfcTypeTIModel``), following
+  GloGEM (Huss and Hock, 2015): relative to the precipitation at the
+  reference height of the climate data, with a lower bound
+  (``prcp_gradient_min_fac``, default 0.8) and a reduction over the top 25%
+  of the elevation range of large glaciers. Switched off by default
+  (``prcp_default_gradient = 0``). The new parameters are in
+  ``MB_GLOBAL_PARAMS`` and checked at run time against the calibration. The
+  TI models also accept ``temp_default_gradient`` as argument.
 - ``oggm_prepro --dem-source`` (``run_prepro_levels(dem_source=...)``) also
   takes the path or url of a table (.csv) giving the DEM of each glacier
   (columns: glacier id, ``dem_source``), as written by the RGITOPO decision
