@@ -839,8 +839,18 @@ def pack_config():
     }
 
 
-def unpack_config(cfg_dict):
-    """Unpack and apply the config packed via pack_config."""
+def unpack_config(cfg_dict, pool_worker=False):
+    """Unpack and apply the config packed via pack_config.
+
+    Parameters
+    ----------
+    cfg_dict : dict
+        the output of pack_config
+    pool_worker : bool
+        set by the initializer of a multiprocessing pool: the dicts already
+        shared with the other processes (DATA, DL_VERIFIED,
+        DEM_SOURCE_TABLE, see set_manager) are left as they are.
+    """
 
     global IS_INITIALIZED, PARAMS, PATHS, BASENAMES, LRUHANDLERS, DATA
     global DL_VERIFIED, DEM_SOURCE_TABLE, INTERSECTS_GDF
@@ -854,16 +864,21 @@ def unpack_config(cfg_dict):
     PARAMS.clear()
     PATHS.clear()
     LRUHANDLERS.clear()
-    DATA.clear()
-    DL_VERIFIED.clear()
-    DEM_SOURCE_TABLE.clear()
-
     PARAMS.update(cfg_dict['PARAMS'])
     PATHS.update(cfg_dict['PATHS'])
     LRUHANDLERS.update(cfg_dict['LRUHANDLERS'])
-    DATA.update(cfg_dict['DATA'])
-    DL_VERIFIED.update(cfg_dict['DL_VERIFIED'])
-    DEM_SOURCE_TABLE.update(cfg_dict['DEM_SOURCE_TABLE'])
+
+    # In a pool, DATA, DL_VERIFIED and DEM_SOURCE_TABLE are shared between
+    # the processes (manager dicts, see set_manager): a forked worker
+    # inherits the proxies, which already hold the packed content. Clearing
+    # them would empty them for the workers already running, which then fail
+    # on a key they just checked (e.g. KeyError: 'copdem_tilelist').
+    for shared, key in [(DATA, 'DATA'), (DL_VERIFIED, 'DL_VERIFIED'),
+                        (DEM_SOURCE_TABLE, 'DEM_SOURCE_TABLE')]:
+        if pool_worker and not isinstance(shared, dict):
+            continue
+        shared.clear()
+        shared.update(cfg_dict[key])
 
     PARAMS.do_log = prev_log
 

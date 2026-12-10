@@ -1268,6 +1268,32 @@ class TestInitialize:
         assert cfg.INTERSECTS_GDF is None
 
 
+def test_unpack_config_keeps_shared_dicts():
+    # A new pool worker must not empty the dicts it shares with the workers
+    # already running: they would fail on a key they just checked (seen as
+    # KeyError: 'copdem_tilelist' with --dem-source ALL)
+    import multiprocessing
+    from oggm import workflow
+    cfg.initialize()
+    manager = multiprocessing.Manager()
+    old_lock = utils.get_lock()
+    try:
+        cfg.set_manager(manager)
+        packed = cfg.pack_config()
+        # cached by a running worker after the pool was created
+        cfg.DATA['cached_by_a_worker'] = 1
+        # what a new worker runs when it starts
+        workflow._init_pool_globals(packed, manager.Lock())
+        assert cfg.DATA['cached_by_a_worker'] == 1
+        # outside a pool, unpacking restores the packed state
+        cfg.unpack_config(packed)
+        assert 'cached_by_a_worker' not in cfg.DATA
+    finally:
+        utils.set_lock(old_lock)
+        cfg.set_manager(None)
+        manager.shutdown()
+
+
 class TestWorkflowTools:
 
     @pytest.fixture(autouse=True)
