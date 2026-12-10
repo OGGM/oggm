@@ -40,6 +40,7 @@ _MB_SERIES_CHUNK_SIZE = 2_000_000
 
 # Climate relevant global params - not optimised
 MB_GLOBAL_PARAMS = ['temp_default_gradient',
+                    'temp_use_lapserates_clim',
                     'temp_all_solid',
                     'temp_all_liq',
                     'temp_melt',
@@ -642,6 +643,7 @@ class MonthlyTIModel(MassBalanceModel):
         check_climate_data: bool = True,
         use_leap_years: bool = False,
         temp_default_gradient: float = None,
+        temp_use_lapserates_clim: bool = None,
         prcp_default_gradient: float = None,
         prcp_gradient_min_fac: float = None,
         prcp_top_reduction_zrange: tuple = None,
@@ -708,7 +710,14 @@ class MonthlyTIModel(MassBalanceModel):
             If the calendar should use leap years
         temp_default_gradient : float, optional
             The temperature lapse rate (K m-1). If None,
-            settings['temp_default_gradient'] is used.
+            settings['temp_default_gradient'] is used. Cannot be given
+            together with the monthly lapse rates (see below).
+        temp_use_lapserates_clim : bool, optional
+            Use the 12 monthly lapse rates in
+            settings['temp_lapserates_clim'] (the same for all years, see
+            :py:func:`oggm.shop.ecmwf.process_lapserates_clim`) instead of
+            ``temp_default_gradient``. If None,
+            settings['temp_use_lapserates_clim'] is used.
         prcp_default_gradient : float, optional
             The precipitation gradient with elevation, relative to the
             precipitation at the reference height of the climate data
@@ -756,9 +765,17 @@ class MonthlyTIModel(MassBalanceModel):
         if temp_melt is None:
             temp_melt = gdir.settings['temp_melt']
         self.temp_melt = temp_melt
+        if temp_use_lapserates_clim is None:
+            temp_use_lapserates_clim = gdir.settings['temp_use_lapserates_clim']
+        if temp_use_lapserates_clim and temp_default_gradient is not None:
+            raise InvalidParamsError('`temp_default_gradient` is not used '
+                                     'with the monthly lapse rates: set '
+                                     '`temp_use_lapserates_clim=False` to '
+                                     'use it.')
         if temp_default_gradient is None:
             temp_default_gradient = gdir.settings['temp_default_gradient']
         self.temp_default_gradient = temp_default_gradient
+        self.temp_use_lapserates_clim = bool(temp_use_lapserates_clim)
         if prcp_default_gradient is None:
             prcp_default_gradient = gdir.settings['prcp_default_gradient']
         self.prcp_default_gradient = prcp_default_gradient
@@ -846,7 +863,20 @@ class MonthlyTIModel(MassBalanceModel):
             self.temp = nc.variables["temp"][pok].astype(np.float64) + self._temp_bias
             self.prcp = nc.variables["prcp"][pok].astype(np.float64) * self._prcp_fac
 
-            grad = self.prcp * 0 + self.temp_default_gradient
+            if self.temp_use_lapserates_clim:
+                # Monthly climatology, the same for all years
+                try:
+                    clim = gdir.settings['temp_lapserates_clim']
+                except KeyError:
+                    clim = None
+                if clim is None or len(clim) != 12:
+                    raise InvalidWorkflowError(
+                        'temp_use_lapserates_clim is set but there are no '
+                        'monthly lapse rates in the settings: run '
+                        '`process_lapserates_clim` first.')
+                grad = np.asarray(clim, dtype=np.float64)[self.months - 1]
+            else:
+                grad = self.prcp * 0 + self.temp_default_gradient
             self.grad = grad
             self.ref_hgt = nc.ref_hgt
             self.climate_source = nc.climate_source
@@ -1376,6 +1406,7 @@ class DailyTIModel(MonthlyTIModel):
         check_climate_data: bool = True,
         use_leap_years: bool = True,
         temp_default_gradient: float = None,
+        temp_use_lapserates_clim: bool = None,
         prcp_default_gradient: float = None,
         prcp_gradient_min_fac: float = None,
         prcp_top_reduction_zrange: tuple = None,
@@ -1439,7 +1470,8 @@ class DailyTIModel(MonthlyTIModel):
             years and that the length matches.
         use_leap_years : bool, default True
             If the calendar should use leap years.
-        temp_default_gradient, prcp_default_gradient, prcp_gradient_min_fac,
+        temp_default_gradient, temp_use_lapserates_clim,
+        prcp_default_gradient, prcp_gradient_min_fac,
         prcp_top_reduction_zrange : optional
             See :py:class:`MonthlyTIModel`.
         """
@@ -1465,6 +1497,7 @@ class DailyTIModel(MonthlyTIModel):
             check_climate_data=check_climate_data,
             use_leap_years=use_leap_years,
             temp_default_gradient=temp_default_gradient,
+            temp_use_lapserates_clim=temp_use_lapserates_clim,
             prcp_default_gradient=prcp_default_gradient,
             prcp_gradient_min_fac=prcp_gradient_min_fac,
             prcp_top_reduction_zrange=prcp_top_reduction_zrange,

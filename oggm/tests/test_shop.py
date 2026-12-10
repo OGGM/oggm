@@ -871,6 +871,91 @@ class Test_ecmwf:
         assert not os.path.exists(gdir.get_filepath('climate_historical',
                                                     filesuffix='CERA'))
 
+    def test_ecmwf_lapserates_clim(self, tmp_path, monkeypatch):
+        from oggm.shop import ecmwf
+        from oggm.core.massbalance import MonthlyTIModel
+
+        # Init
+        cfg.initialize()
+        cfg.PARAMS['use_intersects'] = False
+        cfg.PATHS['working_dir'] = str(tmp_path)
+        cfg.PATHS['dem_file'] = get_demo_file('hef_srtm.tif')
+        hef_file = get_demo_file('Hintereisferner_RGI5.shp')
+        gdir = workflow.init_glacier_directories(gpd.read_file(hef_file))[0]
+
+        # Fake lapse rate climatology around HEF
+        clim = -0.005 - 0.0001 * np.arange(1, 13)
+        lons = np.arange(9.5, 12.01, 0.25)
+        lats = np.arange(48, 45.49, -0.25)
+        data = np.broadcast_to(clim[:, None, None],
+                               (12, len(lats), len(lons)))
+        fake = os.path.join(str(tmp_path), 'fake_lapserates_clim.nc')
+        xr.Dataset({'lapserate': (('month', 'latitude', 'longitude'), data)},
+                   coords={'month': np.arange(1, 13), 'latitude': lats,
+                           'longitude': lons}).to_netcdf(fake)
+        cfg.PARAMS['ecmwf_basenames']['ERA5']['lapserates_clim'] = 'fake.nc'
+        orig = ecmwf.get_ecmwf_file
+
+        def patched(dataset='ERA5', var=None):
+            if dataset == 'ERA5' and var == 'lapserates_clim':
+                return fake
+            return orig(dataset=dataset, var=var)
+        monkeypatch.setattr(ecmwf, 'get_ecmwf_file', patched)
+
+        tasks.process_ecmwf_data(gdir, dataset='ERA5')
+        tasks.process_ecmwf_data(gdir, dataset='CERA',
+                                 output_filesuffix='_cera')
+
+        # Default: constant gradient
+        mb = MonthlyTIModel(gdir, melt_f=5, temp_bias=0, prcp_fac=2,
+                            check_calib_params=False)
+        assert not mb.temp_use_lapserates_clim
+        np.testing.assert_allclose(mb.grad, -0.0065)
+
+        # Local gradient without the monthly values
+        gdir.settings['temp_use_lapserates_clim'] = True
+        with pytest.raises(InvalidWorkflowError):
+            MonthlyTIModel(gdir, melt_f=5, temp_bias=0, prcp_fac=2,
+                           check_calib_params=False)
+
+        tasks.process_lapserates_clim(gdir)
+        np.testing.assert_allclose(gdir.settings['temp_lapserates_clim'], clim)
+
+        # Same 12 values for all climate files
+        for suffix, y0 in [('', 1940), ('_cera', 1901)]:
+            mb = MonthlyTIModel(gdir, melt_f=5, temp_bias=0, prcp_fac=2,
+                                input_filesuffix=suffix,
+                                check_calib_params=False)
+            assert mb.temp_use_lapserates_clim
+            assert mb.ys == y0
+            np.testing.assert_allclose(mb.grad, clim[mb.months - 1])
+            h = np.array([mb.ref_hgt, mb.ref_hgt + 1000])
+            for m in [1, 7]:
+                yr = utils.date_to_floatyear(2000, m)
+                t = mb.get_monthly_climate(h, year=yr)[0]
+                np.testing.assert_allclose(t[1] - t[0], clim[m - 1] * 1000,
+                                           rtol=1e-5)
+
+        # The kwargs override the settings
+        kw = dict(melt_f=5, temp_bias=0, prcp_fac=2, check_calib_params=False)
+        mb = MonthlyTIModel(gdir, temp_use_lapserates_clim=False, **kw)
+        assert not mb.temp_use_lapserates_clim
+        np.testing.assert_allclose(mb.grad, -0.0065)
+        mb = MonthlyTIModel(gdir, temp_use_lapserates_clim=False,
+                            temp_default_gradient=-0.005, **kw)
+        np.testing.assert_allclose(mb.grad, -0.005)
+        # A constant gradient can't be used with the monthly lapse rates
+        with pytest.raises(InvalidParamsError):
+            MonthlyTIModel(gdir, temp_default_gradient=-0.005, **kw)
+        gdir.settings['temp_use_lapserates_clim'] = False
+        mb = MonthlyTIModel(gdir, temp_use_lapserates_clim=True, **kw)
+        assert mb.temp_use_lapserates_clim
+        np.testing.assert_allclose(mb.grad, clim[mb.months - 1])
+
+        # Not available for other datasets
+        with pytest.raises(InvalidParamsError):
+            tasks.process_lapserates_clim(gdir, dataset='ERA5L')
+
     def test_ecmwf_workflow(self, class_case_dir):
 
         # Init

@@ -666,6 +666,7 @@ class TestMassBalanceModels:
             - temp_all_liq: 2.0
             - temp_melt: -1.0
             - temp_default_gradient: -0.0065
+            - temp_use_lapserates_clim: False
             - prcp_default_gradient: 0.0
             - prcp_gradient_min_fac: 0.8
             - prcp_top_reduction_zfrac: 0.75
@@ -705,6 +706,7 @@ class TestMassBalanceModels:
             - temp_all_liq: 2.0
             - temp_melt: 0.0
             - temp_default_gradient: -0.0065
+            - temp_use_lapserates_clim: False
             - prcp_default_gradient: 0.0
             - prcp_gradient_min_fac: 0.8
             - prcp_top_reduction_zfrac: 0.75
