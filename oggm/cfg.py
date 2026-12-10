@@ -111,7 +111,15 @@ class ParamsLoggingDict(ResettingOrderedDict):
 
     do_log = False
 
+    # Parameters which were renamed: {old_name: new_name}
+    renamed_params = {'calving_front_slope': 'calving_front_bed_slope'}
+
     def __setitem__(self, key, value):
+        if key in self.renamed_params:
+            raise InvalidParamsError(
+                "The parameter `{}` was renamed to `{}`: please update your "
+                "parameter file or script.".format(key,
+                                                   self.renamed_params[key]))
         # Overrides the original dic to log the change
         if self.do_log:
             self._log_param_change(key, value)
@@ -264,10 +272,10 @@ _doc = "A dict containing the glacier's mass balance calibration parameters."
 BASENAMES['mb_calib'] = ('mb_calib.json', _doc)
 
 _doc = ('A group netcdf file containing the complete state of a SfcTypeTIModel '
-        'instance. This is useful for projeciton runs to start from historical '
+        'instance. This is useful for projection runs to start from historical '
         'snow bucket state. Netcdf groups = fl_{i}, with i between 0 and '
         'n_flowlines - 1')
-BASENAMES['mb_diagnostics'] = ('mb_diagnostics.nc', _doc)
+BASENAMES['mb_model_state'] = ('mb_model_state.nc', _doc)
 
 _doc = 'The monthly GCM climate timeseries stored in a netCDF file.'
 BASENAMES['gcm_data'] = ('gcm_data.nc', _doc)
@@ -673,7 +681,6 @@ def oggm_static_paths():
         config['dl_cache_readonly'] = False
         config['tmp_dir'] = os.path.join(dldir, 'tmp')
         config['rgi_dir'] = os.path.join(dldir, 'rgi')
-        config['test_dir'] = os.path.join(dldir, 'tests')
         config['has_internet'] = True
         config.filename = CONFIG_FILE
         config.write()
@@ -688,7 +695,7 @@ def oggm_static_paths():
 
     # Check that all keys are here
     for k in ['dl_cache_dir', 'dl_cache_readonly', 'tmp_dir',
-              'rgi_dir', 'test_dir', 'has_internet']:
+              'rgi_dir', 'has_internet']:
         if k not in config:
             raise InvalidParamsError('The oggm config file ({}) should have '
                                      'an entry for {}.'.format(CONFIG_FILE, k))

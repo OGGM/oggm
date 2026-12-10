@@ -1,6 +1,4 @@
 import os
-import shutil
-import hashlib
 
 import numpy as np
 import xarray as xr
@@ -10,14 +8,11 @@ from scipy import optimize as optimization
 # Local imports
 import oggm
 import oggm.cfg as cfg
-from oggm.utils import (get_demo_file, mkdir, get_git_ident, get_sys_info,
-                        get_env_info)
+from oggm.utils import get_demo_file, mkdir
 from oggm.workflow import execute_entity_task
 from oggm.core import flowline, massbalance
 from oggm import tasks
 from oggm.core.flowline import RectangularBedFlowline, TrapezoidalBedFlowline
-
-_TEST_DIR = None
 
 
 def dummy_constant_bed(hmax=3000., hmin=1000., nx=200, map_dx=100.,
@@ -394,34 +389,16 @@ def use_multiprocessing():
         return False
 
 
-def get_test_dir():
-
-    global _TEST_DIR
-
-    if _TEST_DIR is None:
-        s = get_git_ident()
-        s += ''.join([str(k) + str(v) for k, v in get_sys_info()])
-        s += ''.join([str(k) + str(v) for k, v in get_env_info()])
-        s = hashlib.md5(s.encode()).hexdigest()
-        out = os.path.join(cfg.PATHS['test_dir'], s)
-        if 'PYTEST_XDIST_WORKER' in os.environ:
-            out = os.path.join(out, os.environ.get('PYTEST_XDIST_WORKER'))
-        mkdir(out)
-        _TEST_DIR = out
-
-        # If new ident, remove all other dirs so spare space
-        for d in os.listdir(cfg.PATHS['test_dir']):
-            if d and d != s:
-                try:
-                    shutil.rmtree(os.path.join(cfg.PATHS['test_dir'], d))
-                except NotADirectoryError:
-                    pass
-
-    return _TEST_DIR
-
-
-def init_hef(reset=False, border=40, logging_level='INFO', rgi_id=None,
-             flowline_type='centerlines', round_smoothed_dem=True):
+def init_hef(
+    reset: bool=False,
+    border: int=40,
+    logging_level: str="INFO",
+    rgi_id: str | None=None,
+    flowline_type: str="centerlines",
+    round_smoothed_dem: bool=True,
+    *,
+    base_dir: str | os.PathLike,
+):
     """
 
     Parameters
@@ -437,6 +414,9 @@ def init_hef(reset=False, border=40, logging_level='INFO', rgi_id=None,
         set to False for the tests which were set up with an unrounded
         topo_smoothed (e.g. image comparisons). These use their own
         test directory.
+    base_dir : str or os.PathLike
+        Directory to build into, usually from ``tmp_path`` or
+        ``tmp_path_factory``.
 
     Returns
     -------
@@ -447,9 +427,10 @@ def init_hef(reset=False, border=40, logging_level='INFO', rgi_id=None,
     import geopandas as gpd
 
     # test directory
-    testdir = os.path.join(get_test_dir(), 'tmp_border{}'.format(border))
+    root = base_dir
+    testdir = os.path.join(root, f'tmp_border{border}')
     if rgi_id is not None:
-        testdir = os.path.join(get_test_dir(), f'tmp_border{border}_{rgi_id}')
+        testdir = os.path.join(root, f'tmp_border{border}_{rgi_id}')
     if not round_smoothed_dem:
         testdir += '_norsd'
 
@@ -471,6 +452,7 @@ def init_hef(reset=False, border=40, logging_level='INFO', rgi_id=None,
     cfg.PARAMS['prcp_fac'] = 2.5
     cfg.PARAMS['temp_bias_min'] = -10
     cfg.PARAMS['temp_bias_max'] = 10
+    cfg.PARAMS['map_proj'] = 'tmerc'
     hef_file = get_demo_file('Hintereisferner_RGI5.shp')
     entity = gpd.read_file(hef_file).iloc[0]
 
@@ -556,13 +538,20 @@ def init_hef(reset=False, border=40, logging_level='INFO', rgi_id=None,
     return gdir
 
 
-def init_columbia(reset=False):
+def init_columbia(reset=False, *, base_dir):
+    """
+    Parameters
+    ----------
+    base_dir : str
+        Directory to build into, usually from ``tmp_path`` or
+        ``tmp_path_factory``.
+    """
 
     from oggm.core import gis, centerlines
     import geopandas as gpd
 
     # test directory
-    testdir = os.path.join(get_test_dir(), 'tmp_columbia')
+    testdir = os.path.join(base_dir, 'tmp_columbia')
     if not os.path.exists(testdir):
         os.makedirs(testdir)
         reset = True
@@ -578,6 +567,7 @@ def init_columbia(reset=False):
     cfg.PARAMS['prcp_fac'] = 2.5
     cfg.PARAMS['baseline_climate'] = 'CRU'
     cfg.PARAMS['evolution_model'] = 'FluxBased'
+    cfg.PARAMS['map_proj'] = 'tmerc'
 
     entity = gpd.read_file(get_demo_file('01_rgi60_Columbia.shp')).iloc[0]
     gdir = oggm.GlacierDirectory(entity, reset=reset)
@@ -597,13 +587,20 @@ def init_columbia(reset=False):
     return gdir
 
 
-def init_columbia_eb(dir_name, reset=False, round_dem=True):
+def init_columbia_eb(dir_name, reset=False, round_dem=True, *, base_dir):
+    """
+    Parameters
+    ----------
+    base_dir : str
+        Directory to build into, usually from ``tmp_path`` or
+        ``tmp_path_factory``.
+    """
 
     from oggm.core import gis, centerlines
     import geopandas as gpd
 
     # test directory
-    testdir = os.path.join(get_test_dir(), dir_name)
+    testdir = os.path.join(base_dir, dir_name)
     mkdir(testdir, reset=reset)
 
     # Init
@@ -620,6 +617,7 @@ def init_columbia_eb(dir_name, reset=False, round_dem=True):
     cfg.PARAMS['prcp_fac'] = 2.5
     cfg.PARAMS['baseline_climate'] = 'CRU'
     cfg.PARAMS['evolution_model'] = 'FluxBased'
+    cfg.PARAMS['map_proj'] = 'tmerc'
 
     entity = gpd.read_file(get_demo_file('01_rgi60_Columbia.shp')).iloc[0]
     gdir = oggm.GlacierDirectory(entity)

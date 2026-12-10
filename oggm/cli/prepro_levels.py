@@ -58,6 +58,38 @@ CHUNKABLE_STAGES = [('2', '3a'), ('3', '4a')]
 # The integer level each half level belongs to
 _HALF_LEVELS = {'3a': 3, '4a': 4}
 
+# The DEM of each glacier when no dem_source is given: the decision tables of
+# RGITOPO (one row per glacier: rgi_id, dem_source)
+_RGITOPO_URL = 'https://cluster.klima.uni-bremen.de/~oggm/gdirs/oggm_v1.6/rgitopo/2025.4/'
+DEFAULT_DEM_TABLES = {
+    '62': _RGITOPO_URL + 'chosen_dem_RGI62_20251029.csv',
+    '70G': _RGITOPO_URL + 'chosen_dem_RGI70G_20251029.csv',
+    '70C': _RGITOPO_URL + 'chosen_dem_RGI70C_20251029.csv',
+}
+
+
+def _is_dem_table(dem_source):
+    """Whether dem_source is a table of DEM sources per glacier."""
+    return str(dem_source).lower().endswith('.csv')
+
+
+def _read_dem_table(dem_table, rgi_ids):
+    """The DEM source of each glacier, from a table (path or url).
+
+    The table has the glacier ids as first column and a ``dem_source``
+    column. Every glacier of ``rgi_ids`` must be in it.
+    """
+    fp = dem_table if os.path.exists(dem_table) else file_downloader(dem_table)
+    if fp is None:
+        raise InvalidParamsError(f'Could not get the DEM table {dem_table}')
+    df = pd.read_csv(fp, index_col=0)
+    missing = ~ pd.Index(rgi_ids).isin(df.index)
+    if missing.any():
+        raise InvalidParamsError(f'{missing.sum()} glaciers are not in the '
+                                 f'DEM table {dem_table}, e.g. '
+                                 f'{list(pd.Index(rgi_ids)[missing][:3])}')
+    return df.loc[rgi_ids, 'dem_source'].values
+
 
 def _parse_max_level(max_level):
     """Split `max_level` into an int and two "stop early" flags.
@@ -452,10 +484,15 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
     output_folder : str
         path to the output folder (where to put the preprocessed tar files)
     dem_source : str
-        which DEM source to use: default, SOURCE_NAME, STANDARD or ALL
-        ALL is to generate RGITOPO
-        "STANDARD" is doina small RGITOPO using COPDEM + NASADEM
-        default is the current default lookup tables found at
+        which DEM source to use: default, SOURCE_NAME, STANDARD, ALL, or
+        the path or url of a table (.csv) giving the DEM of each glacier.
+        ALL is to generate RGITOPO.
+        "STANDARD" is doing a small RGITOPO using COPDEM + NASADEM.
+        A table has the glacier ids as first column and a ``dem_source``
+        column, like the decision tables of RGITOPO. Every glacier
+        processed has to be in it.
+        default is the current default lookup table of the RGI version
+        (`DEFAULT_DEM_TABLES`), found at
         https://cluster.klima.uni-bremen.de/~oggm/gdirs/oggm_v1.6/rgitopo/2025.4/
     working_dir : str
         path to the OGGM working directory
@@ -513,27 +550,11 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
     keep_dem_folders : bool
         if `select_source_from_dir` is used, wether to keep the original
         DEM folders in or not.
-    add_consensus_thickness : bool
-        adds (reprojects) the consensus estimates thickness to the glacier
-        directories. With elev_bands=True, the data will also be binned.
-    add_itslive_velocity : bool
-        adds (reprojects) the ITS_LIVE velocity to the glacier
-        directories. With elev_bands=True, the data will also be binned.
-    add_millan_thickness : bool
-        adds (reprojects) the millan thickness to the glacier
-        directories. With elev_bands=True, the data will also be binned.
-    add_millan_velocity : bool
-        adds (reprojects) the millan velocity to the glacier
-        directories. With elev_bands=True, the data will also be binned.
-    add_hugonnet_dhdt : bool
-        adds (reprojects) the hugonnet dhdt maps to the glacier
-        directories. With elev_bands=True, the data will also be binned.
-    add_bedmachine : bool
-        adds (reprojects) the bedmachine ice thickness maps to the glacier
-        directories. With elev_bands=True, the data will also be binned.
-    add_glathida : bool
-        adds (reprojects) the glathida thickness data to the glacier
-        directories. Data points are stored as csv files.
+    add_consensus_thickness, add_itslive_velocity, add_millan_thickness,
+    add_millan_velocity, add_hugonnet_dhdt, add_bedmachine, add_glathida : bool
+        not supported anymore: these shop products are add-ons now,
+        made by :py:func:`oggm.cli.prepro_addons.run_prepro_addons` and
+        added to any level with :py:func:`oggm.workflow.apply_addons`.
     add_distributed_thickness : bool
         adds a thickness field to gridded_data using
         distribute_thickness_per_altitude.
@@ -600,8 +621,10 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
         to `L3/summary/inversion_glen_a_{rgi_reg}.json` by the run which did
         it, so they can be given back here.
     inversion_fs : float
-        the sliding parameter to use together with `glen_a_factor`. Ignored if
-        `glen_a_factor` is not set.
+        the sliding parameter to use together with `glen_a_factor` (the `fs`
+        of the same json file: the calibration may have used sliding). Without
+        `glen_a_factor`, the calibration uses this fs: leave it to 0 (the
+        default) to let the calibration add sliding only when needed.
     skip_inversion : bool
          do not run the inversion (level 3 files). This is a temporary
          workaround for workflows that wont run that far into level 3.
@@ -669,6 +692,16 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
         command (the grouping of climate grid points crosses RGI region
         borders, so this has to be done over all the regions at once).
     """
+
+    if any([add_consensus_thickness, add_itslive_velocity,
+            add_millan_thickness, add_millan_velocity, add_hugonnet_dhdt,
+            add_bedmachine, add_glathida]):
+        raise InvalidParamsError(
+            'The shop products (consensus, ITS_LIVE, Millan, Hugonnet, '
+            'BedMachine, GlaThiDa) are not part of the levels anymore: they '
+            'are add-ons, made with `oggm_prepro_addons` from the L1 '
+            'directories and added to any level with '
+            '`workflow.apply_addons`.')
 
     # The temp bias preset overrides a couple of options. We log about it
     # further down, once cfg.initialize() has set the logging up.
@@ -841,10 +874,10 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
     # define the default melt_f depending on the the used mb_model_class
     if mb_model_class == 'MonthlyTIModel':
         mb_model_class = MonthlyTIModel
-        store_mb_diagnostics = False
+        store_mb_model_state = False
     elif mb_model_class == 'SfcTypeTIModel':
         mb_model_class = SfcTypeTIModel
-        store_mb_diagnostics = True
+        store_mb_model_state = True
     else:
         raise NotImplementedError(f"Unknown mb_model: {mb_model_class}")
 
@@ -973,21 +1006,15 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
         rgi_year_by_id = pd.read_csv(fp, index_col=0)['rgi_year'].astype(int).astype(str)
         rgidf['src_date'] = rgidf['rgi_id'].map(rgi_year_by_id) + '-01-01 00:00:00'
 
-    # Add a new default source
+    # The DEM of each glacier: from a table (the default one of this RGI
+    # version, or one given as dem_source)
     if not dem_source:
-        fs_url = 'https://cluster.klima.uni-bremen.de/~oggm/gdirs/oggm_v1.6/rgitopo/2025.4/'
-        if rgi_version == '62':
-            fs = utils.file_downloader(fs_url + 'chosen_dem_RGI62_20251029.csv')
-            dfs = pd.read_csv(fs, index_col=0)
-            rgidf['dem_source'] = dfs.loc[rgidf['RGIId'], 'dem_source'].values
-        if rgi_version == '70G':
-            fs = utils.file_downloader(fs_url + 'chosen_dem_RGI70G_20251029.csv')
-            dfs = pd.read_csv(fs, index_col=0)
-            rgidf['dem_source'] = dfs.loc[rgidf['rgi_id'], 'dem_source'].values
-        if rgi_version == '70C':
-            fs = utils.file_downloader(fs_url + 'chosen_dem_RGI70C_20251029.csv')
-            dfs = pd.read_csv(fs, index_col=0)
-            rgidf['dem_source'] = dfs.loc[rgidf['rgi_id'], 'dem_source'].values
+        dem_source = DEFAULT_DEM_TABLES.get(rgi_version, '')
+    if _is_dem_table(dem_source):
+        log.workflow(f'DEM source of each glacier from {dem_source}')
+        id_col = 'RGIId' if 'RGIId' in rgidf else 'rgi_id'
+        rgidf['dem_source'] = _read_dem_table(dem_source, rgidf[id_col])
+        dem_source = ''
 
     # The glacier directories, from the RGI outlines
     if start_level == 0:
@@ -1165,53 +1192,20 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
         # Centerlines OGGM
         workflow.execute_entity_task(tasks.glacier_masks, gdirs_cent)
 
-        bin_variables = []
-        if add_consensus_thickness:
-            from oggm.shop.bedtopo import add_consensus_thickness
-            workflow.execute_entity_task(add_consensus_thickness, gdirs)
-            bin_variables.append('consensus_ice_thickness')
-        if add_itslive_velocity:
-            from oggm.shop.its_live import itslive_velocity_to_gdir
-            workflow.execute_entity_task(itslive_velocity_to_gdir, gdirs)
-            bin_variables.append('itslive_v')
-        if add_millan_thickness:
-            from oggm.shop.millan22 import millan_thickness_to_gdir
-            workflow.execute_entity_task(millan_thickness_to_gdir, gdirs)
-            bin_variables.append('millan_ice_thickness')
-        if add_millan_velocity:
-            from oggm.shop.millan22 import millan_velocity_to_gdir
-            workflow.execute_entity_task(millan_velocity_to_gdir, gdirs)
-            bin_variables.append('millan_v')
-        if add_hugonnet_dhdt:
-            from oggm.shop.hugonnet_maps import hugonnet_to_gdir
-            workflow.execute_entity_task(hugonnet_to_gdir, gdirs)
-            bin_variables.append('hugonnet_dhdt')
-        if add_bedmachine:
-            from oggm.shop.bedmachine import bedmachine_to_gdir
-            workflow.execute_entity_task(bedmachine_to_gdir, gdirs)
-            bin_variables.append('bedmachine_ice_thickness')
-        if add_glathida:
-            from oggm.shop.glathida import glathida_to_gdir
-            workflow.execute_entity_task(glathida_to_gdir, gdirs)
+        # The shop products (velocities, thicknesses, thickness
+        # observations...) are not part of the levels: they are add-ons,
+        # made by `oggm_prepro_addons`
         if rgi_version == '70C':
             # Some additional data for the 70C glaciers
             workflow.execute_entity_task(tasks.rgi7g_to_complex, gdirs)
 
-        if bin_variables and gdirs_band:
-            workflow.execute_entity_task(tasks.elevation_band_flowline,
-                                         gdirs_band,
-                                         bin_variables=bin_variables)
-            workflow.execute_entity_task(tasks.fixed_dx_elevation_band_flowline,
-                                         gdirs_band,
-                                         bin_variables=bin_variables)
-        else:
-            # HH2015 method without it
-            task_list = [
-                tasks.elevation_band_flowline,
-                tasks.fixed_dx_elevation_band_flowline,
-            ]
-            for task in task_list:
-                workflow.execute_entity_task(task, gdirs_band)
+        # HH2015 method
+        task_list = [
+            tasks.elevation_band_flowline,
+            tasks.fixed_dx_elevation_band_flowline,
+        ]
+        for task in task_list:
+            workflow.execute_entity_task(task, gdirs_band)
 
         # Centerlines OGGM
         task_list = [
@@ -1242,31 +1236,6 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
         utils.mkdir(sum_dir)
         opath = sum_dir / f'glacier_statistics_{rgi_reg}.csv'
         utils.compile_glacier_statistics(gdirs, path=opath)
-
-        if add_itslive_velocity:
-            from oggm.shop.its_live import compile_itslive_statistics
-            opath = sum_dir / f'itslive_statistics_{rgi_reg}.csv'
-            compile_itslive_statistics(gdirs, path=opath)
-        if add_millan_thickness or add_millan_velocity:
-            from oggm.shop.millan22 import compile_millan_statistics
-            opath = sum_dir / f'millan_statistics_{rgi_reg}.csv'
-            compile_millan_statistics(gdirs, path=opath)
-        if add_consensus_thickness:
-            from oggm.shop.bedtopo import compile_consensus_statistics
-            opath = sum_dir / f'consensus_statistics_{rgi_reg}.csv'
-            compile_consensus_statistics(gdirs, path=opath)
-        if add_hugonnet_dhdt:
-            from oggm.shop.hugonnet_maps import compile_hugonnet_statistics
-            opath = sum_dir / f'hugonnet_statistics_{rgi_reg}.csv'
-            compile_hugonnet_statistics(gdirs, path=opath)
-        if add_bedmachine:
-            from oggm.shop.bedmachine import compile_bedmachine_statistics
-            opath = sum_dir / f'bedmachine_statistics_{rgi_reg}.csv'
-            compile_bedmachine_statistics(gdirs, path=opath)
-        if add_glathida:
-            from oggm.shop.glathida import compile_glathida_statistics
-            opath = sum_dir / f'glathida_statistics_{rgi_reg}.csv'
-            compile_glathida_statistics(gdirs, path=opath)
 
         # And for level 2: shapes
         if len(gdirs_cent) > 0:
@@ -1512,7 +1481,7 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
             # (for comparison to old default behavior)
             kwargs_run_from_climate_data = {
                 'min_ys': y0, 'ye': ye, 'mb_model_class': mb_model_class,
-                'save_mb_diagnostics_filesuffix': '_historical' if store_mb_diagnostics else None,
+                'save_mb_model_state_filesuffix': '_historical' if store_mb_model_state else None,
                 'output_filesuffix': '_historical',
                 'fixed_geometry_spinup_yr': dynamic_spinup_start_year,
             }
@@ -1553,8 +1522,8 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
                             dynamic_spinup_extra_years_to_try,
                         'allow_shorter_spinup': dynamic_spinup_allow_shorter,
                     },
-                    'save_mb_diagnostics_filesuffix': ('_spinup_historical'
-                                                       if store_mb_diagnostics else None),
+                    'save_mb_model_state_filesuffix': ('_spinup_historical'
+                                                       if store_mb_model_state else None),
                     'output_filesuffix': '_spinup_historical',
                 }
 
@@ -1749,7 +1718,8 @@ def parse_args(args):
     parser.add_argument('--inversion-fs', type=float, default=0,
                         help='the sliding parameter for the inversion. Mostly '
                              'useful together with --inversion-glen-a-factor, '
-                             'to reproduce a calibration which needed it.')
+                             'to reproduce a calibration which needed it (the '
+                             'fs value of inversion_glen_a_{rgi_reg}.json).')
     parser.add_argument('--working-dir', type=str,
                         help='path to the directory where to write the '
                              'output. Defaults to current directory or '
@@ -1793,13 +1763,16 @@ def parse_args(args):
                              'or temp_melt.')
     parser.add_argument('--dem-source', type=str, default='',
                         help='which DEM source to use. Possible options are '
-                             'the name of a specific DEM (e.g. RAMP, SRTM...) '
+                             'the name of a specific DEM (e.g. RAMP, SRTM...), '
+                             'the path or url of a table (.csv) with the DEM '
+                             'of each glacier (columns: glacier id, '
+                             'dem_source), '
                              'or ALL, in which case all available DEMs will '
                              'be processed and adjoined with a suffix at the '
                              'end of the file name. The ALL option is only '
                              'compatible with level 1 folders, after which '
                              'the processing will stop. The default is to use '
-                             'the default OGGM DEM.')
+                             'the default OGGM DEM table of the RGI version.')
     parser.add_argument('--select-source-from-dir', type=str,
                         default=None,
                         help='if starting from a level 1 "ALL" or "STANDARD" DEM '
@@ -1810,40 +1783,6 @@ def parse_args(args):
     parser.add_argument('--keep-dem-folders', action='store_true',
                         help='if `select_source_from_dir` is used, wether to keep '
                         'the original DEM folders in or not.')
-    parser.add_argument('--add-consensus-thickness', action='store_true',
-                        help='adds (reprojects) the consensus thickness '
-                             'estimates to the glacier directories. '
-                             'With --elev-bands, the data will also be '
-                             'binned.')
-    parser.add_argument('--add-itslive-velocity', action='store_true',
-                        help='adds (reprojects) the ITS_LIVE velocity '
-                             'estimates to the glacier directories. '
-                             'With --elev-bands, the data will also be '
-                             'binned.')
-    parser.add_argument('--add-millan-thickness', action='store_true',
-                        help='adds (reprojects) the millan thickness '
-                             'estimates to the glacier directories. '
-                             'With --elev-bands, the data will also be '
-                             'binned.')
-    parser.add_argument('--add-millan-velocity', action='store_true',
-                        help='adds (reprojects) the millan velocity '
-                             'estimates to the glacier directories. '
-                             'With --elev-bands, the data will also be '
-                             'binned.')
-    parser.add_argument('--add-hugonnet-dhdt', action='store_true',
-                        help='adds (reprojects) the hugonnet dhdt '
-                             'maps to the glacier directories. '
-                             'With --elev-bands, the data will also be '
-                             'binned.')
-    parser.add_argument('--add-bedmachine', action='store_true',
-                        help='adds (reprojects) the Bedmachine ice thickness '
-                             'maps to the glacier directories. '
-                             'With --elev-bands, the data will also be '
-                             'binned.')
-    parser.add_argument('--add-glathida', action='store_true',
-                        help='adds (reprojects) the glathida point thickness '
-                             'observations to the glacier directories. '
-                             'The data points are stored as csv.')
     parser.add_argument('--custom-climate-task', type=str, default=None,
                         help='Custom climate task import path in the form module:function. '
                             'If provided, it replaces the default process_climate_data.')
@@ -2023,13 +1962,6 @@ def parse_args(args):
                 centerlines=args.centerlines,
                 select_source_from_dir=args.select_source_from_dir,
                 keep_dem_folders=args.keep_dem_folders,
-                add_consensus_thickness=args.add_consensus_thickness,
-                add_millan_thickness=args.add_millan_thickness,
-                add_itslive_velocity=args.add_itslive_velocity,
-                add_millan_velocity=args.add_millan_velocity,
-                add_hugonnet_dhdt=args.add_hugonnet_dhdt,
-                add_bedmachine=args.add_bedmachine,
-                add_glathida=args.add_glathida,
                 add_distributed_thickness=args.add_distributed_thickness,
                 add_export_thickness_geotiff=args.add_export_thickness_geotiff,
                 compute_hypsometry=args.compute_hypsometry,

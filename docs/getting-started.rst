@@ -99,7 +99,6 @@ The file should look like::
     dl_cache_readonly = False
     tmp_dir = /path/to/tmp_dir
     rgi_dir = /path/to/rgi_dir
-    test_dir = /path/to/test_dir
     has_internet = True
 
 Some explanations:
@@ -126,10 +125,6 @@ Some explanations:
   this directory might still grow to quite a large size. Simply delete it
   if you want to get this space back.
 - ``rgi_dir`` is the location where the RGI shapefiles are extracted.
-- ``test_dir`` is the location where OGGM will write some of its output during
-  tests. It can be set to ``tmp_dir`` if you want to, but it can also be
-  another directory (for example a fast SSD disk). This folder shouldn't take
-  too much disk space but here again, don't hesitate to delete it if you need to.
 
 .. note::
 

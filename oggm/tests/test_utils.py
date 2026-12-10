@@ -1,4 +1,4 @@
-import unittest
+import bz2
 import glob
 import json
 import logging
@@ -27,13 +27,17 @@ from oggm import cfg
 from oggm.cfg import SEC_IN_YEAR
 from oggm.utils._workflow import compile_to_netcdf
 from oggm.tests import TEMP_BIAS_FILE_W5E5_RGI6, GEODETIC_MB_REGIONAL_AVG
-from oggm.tests.funcs import (get_test_dir, init_hef, TempEnvironmentVariable,
-                              characs_apply_func)
+from oggm.tests import funcs
+from oggm.tests.funcs import (TempEnvironmentVariable,
+                              characs_apply_func, init_columbia,
+                              init_columbia_eb)
 from oggm.utils import shape_factor_adhikari
 from oggm.exceptions import (InvalidParamsError, InvalidDEMError,
                              InvalidWorkflowError,
-                             DownloadVerificationFailedException)
-from oggm.core import flowline
+                             DownloadVerificationFailedException,
+                             DownloadOutageError, HttpDownloadError,
+                             HttpContentTooShortError, FTPSDownloadError)
+from oggm.core import flowline, gis
 
 salem = pytest.importorskip('salem')
 gpd = pytest.importorskip('geopandas')
@@ -67,6 +71,11 @@ def _read_prcp_fac(gdir):
     return gdir.settings['prcp_fac']
 
 
+def _download_lock_type(gdir):
+    # module-level so it can be pickled and sent to multiprocessing workers
+    return type(utils.get_lock()).__name__
+
+
 # module-level so they can be pickled and sent to multiprocessing workers
 @utils.entity_task(logging.getLogger(__name__), workflow_return_value=False)
 def _task_with_costly_return(gdir):
@@ -81,12 +90,6 @@ def _task_with_cheap_return(gdir):
 
 
 class TestFuncs(object):
-
-    def setUp(self):
-        pass
-
-    def tearDown(self):
-        pass
 
     def test_show_versions(self):
         # just see that it runs
@@ -875,12 +878,11 @@ class TestFuncs(object):
         t2 = timeit.timeit('utils.clip_min(a, 15)', number=n, setup=s2)
         assert t2 < t1
 
-    def test_cook_rgidf(self):
+    def test_cook_rgidf(self, tmp_path):
         from oggm import workflow
         cfg.initialize()
         cfg.PARAMS['use_intersects'] = False
-        working_dir = utils.get_temp_dir(dirname='test_cook_rgidf')
-        cfg.PATHS['working_dir'] = utils.mkdir(working_dir, reset=True)
+        cfg.PATHS['working_dir'] = str(tmp_path)
         path = utils.get_demo_file('cgi2.shp')
         cgidf = gpd.read_file(path)
         rgidf = utils.cook_rgidf(cgidf, o1_region='13',
@@ -1155,9 +1157,10 @@ class TestMergeConsecutiveRunOutputs:
                 assert check.attrs['creation_date'] == 'first'
 
 
-class TestInitialize(unittest.TestCase):
+class TestInitialize:
 
-    def setUp(self):
+    @pytest.fixture(autouse=True)
+    def _setup(self):
         cfg.initialize()
         self.homedir = os.path.expanduser('~')
 
@@ -1182,14 +1185,40 @@ class TestInitialize(unittest.TestCase):
 
     def test_defaults(self):
         if os.environ.get('OGGM_WORKDIR'):
-            self.assertTrue(cfg.PATHS['working_dir'])
+            assert cfg.PATHS['working_dir']
         else:
-            self.assertFalse(cfg.PATHS['working_dir'])
+            assert not cfg.PATHS['working_dir']
 
     def test_pathsetter(self):
         cfg.PATHS['working_dir'] = os.path.join('~', 'my_OGGM_wd')
         expected = os.path.join(self.homedir, 'my_OGGM_wd')
         assert cfg.PATHS['working_dir'] == expected
+
+    def test_renamed_params(self, tmp_path):
+        # setting the old name must raise, in scripts and in parameter files
+        with pytest.raises(InvalidParamsError,
+                           match='calving_front_bed_slope'):
+            cfg.PARAMS['calving_front_slope'] = 0.1
+        with pytest.raises(InvalidParamsError,
+                           match='calving_front_bed_slope'):
+            cfg.PARAMS.update({'calving_front_slope': 0.1})
+        assert 'calving_front_slope' not in cfg.PARAMS
+
+        with open(os.path.join(os.path.dirname(cfg.__file__),
+                               'params.cfg')) as f:
+            content = f.read()
+        assert 'calving_front_bed_slope' in content
+        fp = tmp_path / 'params.cfg'
+        fp.write_text(
+            content.replace('calving_front_bed_slope', 'calving_front_slope')
+        )
+        try:
+            with pytest.raises(
+                InvalidParamsError, match='calving_front_bed_slope'
+            ):
+                cfg.initialize(file=str(fp))
+        finally:
+            cfg.initialize()
 
     def test_default_url(self):
         from oggm import DEFAULT_BASE_URL
@@ -1239,19 +1268,13 @@ class TestInitialize(unittest.TestCase):
         assert cfg.INTERSECTS_GDF is None
 
 
-class TestWorkflowTools(unittest.TestCase):
+class TestWorkflowTools:
 
-    def setUp(self):
+    @pytest.fixture(autouse=True)
+    def _hef(self, hef_gdir, tmp_path):
         cfg.initialize()
-        self.testdir = os.path.join(get_test_dir(), 'tmp_gir')
-        self.reset_dir()
-
-    def tearDown(self):
-        if os.path.exists(self.testdir):
-            shutil.rmtree(self.testdir)
-
-    def reset_dir(self):
-        utils.mkdir(self.testdir, reset=True)
+        self.testdir = str(tmp_path)
+        self.hef_gdir = hef_gdir
 
     def test_leclercq_data(self):
 
@@ -1266,7 +1289,7 @@ class TestWorkflowTools(unittest.TestCase):
 
     def test_glacier_statistics_and_climate(self):
 
-        gdir = init_hef()
+        gdir = self.hef_gdir
 
         df = utils.compile_glacier_statistics([gdir],
                                               apply_func=characs_apply_func,
@@ -1316,7 +1339,7 @@ class TestWorkflowTools(unittest.TestCase):
         # cfg.PARAMS isn't re-shipped on every multiprocessing task
         import pickle
 
-        gdir = init_hef()
+        gdir = self.hef_gdir
 
         state = gdir.__getstate__()
         assert 'settings' not in state
@@ -1340,7 +1363,7 @@ class TestWorkflowTools(unittest.TestCase):
         # end-to-end check that gdirs sent through a real worker pool
         # can still read settings correctly after being rebuilt via
         # GlacierDirectory.__setstate__
-        gdir = init_hef()
+        gdir = self.hef_gdir
         orig_prcp_fac = gdir.settings['prcp_fac']
         gdir.settings['prcp_fac'] = 42
 
@@ -1354,12 +1377,23 @@ class TestWorkflowTools(unittest.TestCase):
         # set prcp_fac back for other tests
         gdir.settings['prcp_fac'] = orig_prcp_fac
 
+    def test_pool_workers_share_the_download_lock(self):
+        # the workers must use the lock of the pool's manager, not one of
+        # their own, or they download and extract the same file at once
+        cfg.PARAMS['use_multiprocessing'] = True
+        cfg.PARAMS['mp_processes'] = 2
+        cfg.PARAMS['use_mp_spawn'] = False
+
+        gdir = self.hef_gdir
+        out = workflow.execute_entity_task(_download_lock_type, [gdir, gdir])
+        assert out == ['AcquirerProxy', 'AcquirerProxy']
+
     def test_workflow_return_value(self):
         # tasks flagged with workflow_return_value=False must not have their
         # return value collected by execute_entity_task - with
         # multiprocessing this is what gets pickled back to the main process
         # and kept, one per glacier, until the whole region is done
-        gdir = init_hef()
+        gdir = self.hef_gdir
 
         assert _task_with_costly_return.workflow_return_value is False
         assert _task_with_cheap_return.workflow_return_value is True
@@ -1494,10 +1528,10 @@ class TestWorkflowUtils:
                                         input_filesuffix=filesuffix)
         check_result(ds_2)
 
-    def test_compile_to_netcdf_allows_failing_chunks(self, tmpdir, test_dir):
+    def test_compile_to_netcdf_allows_failing_chunks(self, tmpdir):
 
         logger = mock.Mock()
-        cfg.PATHS['working_dir'] = test_dir
+        cfg.PATHS['working_dir'] = str(tmpdir)
 
         @compile_to_netcdf(logger)
         def _compile_dummy(gdirs, path=True, **kwargs):
@@ -1512,6 +1546,8 @@ class TestWorkflowUtils:
         _compile_dummy(['bad_1', 'bad_2', 'good_1'], path=out, tmp_file_size=2)
         with xr.open_dataset(out) as ds:
             assert ds.rgi_id.values.tolist() == ['good_1']
+        # The temporary files are deleted after merging
+        assert not glob.glob(os.path.join(tmpdir, 'compile_tmp_*.nc'))
         with pytest.raises(RuntimeError, match='Found no valid glaciers!'):
             _compile_dummy(['bad_1', 'bad_2'], path=out, tmp_file_size=1)
 
@@ -1837,7 +1873,7 @@ def test_get_prepro_gdir_bundle_cache(monkeypatch):
     monkeypatch.setattr(_downloads, "_prepro_bundle_format", {})
 
     base_url = "https://example.com/gdirs/"
-    kw = dict(rgi_version="62", border=80, prepro_level=2, base_url=base_url)
+    kw = {"rgi_version": "62", "border": 80, "prepro_level": 2, "base_url": base_url}
     prefix = f"{base_url}RGI62/b_080/L2/RGI60-11/"
 
     p1 = _downloads._get_prepro_gdir_unlocked(rgi_id="RGI60-11.00001", **kw)
@@ -1882,7 +1918,7 @@ class TestPreproCLI:
                                                                90, 100]
         assert kwargs['dynamic_spinup_allow_shorter']
         assert kwargs['mb_calibration_strategy'] == 'informed_threestep'
-        assert not kwargs['add_consensus_thickness']
+        assert not kwargs['compute_hypsometry']
         assert not kwargs['store_hydro_output']
         assert not kwargs['store_monthly_hydro']
         assert kwargs['ref_area_yr'] is None
@@ -1996,10 +2032,7 @@ class TestPreproCLI:
                                            '--select-source-from-dir', 'BY_RES',
                                            '--dem-source', 'ALL',
                                            '--skip-inversion',
-                                           '--add-consensus-thickness',
-                                           '--add-millan-thickness',
-                                           '--add-millan-velocity',
-                                           '--add-hugonnet-dhdt',
+                                           '--compute-hypsometry',
                                            '--override-params', '{"map_proj": "tmerc"}',
                                            ])
 
@@ -2016,11 +2049,21 @@ class TestPreproCLI:
         assert not kwargs['centerlines']
         assert kwargs['select_source_from_dir'] == 'BY_RES'
         assert kwargs['keep_dem_folders'] is False
-        assert kwargs['add_consensus_thickness']
-        assert kwargs['add_millan_thickness']
-        assert kwargs['add_millan_velocity']
-        assert kwargs['add_hugonnet_dhdt']
+        assert kwargs['compute_hypsometry']
         assert kwargs['skip_inversion']
+
+        # The shop products are add-ons now
+        for flag in ['--add-consensus-thickness', '--add-itslive-velocity',
+                     '--add-millan-thickness', '--add-millan-velocity',
+                     '--add-hugonnet-dhdt', '--add-bedmachine',
+                     '--add-glathida']:
+            with pytest.raises(SystemExit):
+                prepro_levels.parse_args(['--rgi-reg', '1',
+                                          '--map-border', '160', flag])
+        for kw in ['add_itslive_velocity', 'add_glathida']:
+            with pytest.raises(InvalidParamsError, match='add-ons'):
+                prepro_levels.run_prepro_levels(rgi_reg='11', border=80,
+                                                **{kw: True})
         assert kwargs['override_params']['map_proj'] == 'tmerc'
 
         kwargs = prepro_levels.parse_args(['--rgi-reg', '1',
@@ -2126,10 +2169,7 @@ class TestPreproCLI:
 
         # passed values should be treated as errors
         for flag in ['--elev-bands', '--centerlines', '--skip-inversion',
-                     '--keep-dem-folders', '--add-consensus-thickness',
-                     '--add-itslive-velocity', '--add-millan-thickness',
-                     '--add-millan-velocity', '--add-hugonnet-dhdt',
-                     '--add-bedmachine', '--add-glathida',
+                     '--keep-dem-folders',
                      '--add-distributed-thickness',
                      '--add-export-thickness-geotiff', '--compute-hypsometry',
                      '--test', '--disable-mp', '--store-fl-diagnostics',
@@ -2244,10 +2284,15 @@ class TestPreproCLI:
         # are allowed. These checks happen before anything is read.
         from oggm.cli.prepro_levels import run_prepro_levels
 
-        common = dict(rgi_version='61', rgi_reg='11', border=20,
-                      output_folder=self.testdir, working_dir=self.testdir,
-                      start_base_url='http://foo',
-                      temp_bias_file_path='foo.csv')
+        common = {
+            "rgi_version": "61",
+            "rgi_reg": "11",
+            "border": 20,
+            "output_folder": self.testdir,
+            "working_dir": self.testdir,
+            "start_base_url": "http://foo",
+            "temp_bias_file_path": "foo.csv",
+        }
 
         for start, end in [('2', '3'), ('2', '4a'), ('2', '5'),
                            (None, '3a'), ('3a', '3'), ('3', '4'), ('4a', '5')]:
@@ -2329,6 +2374,192 @@ class TestPreproCLI:
         assert prepro_chunks.run_prepro_chunks('13', chunk_size=1000) == int(
             df.loc[(df.rgi_version == '62') & (df.rgi_reg == '13') &
                    (df.chunk_size == 1000)].n_chunks.iloc[0])
+
+    def test_addons_parse_args(self):
+
+        from oggm.cli import prepro_addons
+
+        kwargs = prepro_addons.parse_args(['--rgi-reg', '11',
+                                           '--map-border', '80',
+                                           '--products', 'all',
+                                           '--start-base-url', 'http://foo'])
+        assert kwargs['products'] == ['all']
+        assert kwargs['rgi_reg'] == '11'
+        assert kwargs['border'] == 80
+        assert prepro_addons._check_products(['all']) == list(
+            prepro_addons.ADDON_PRODUCTS)
+        assert prepro_addons._check_products('glathida') == ['glathida']
+
+        kwargs = prepro_addons.parse_args(['--rgi-reg', '1',
+                                           '--map-border', '80',
+                                           '--products', 'itslive',
+                                           'iceboost'])
+        assert kwargs['products'] == ['itslive', 'iceboost']
+
+        with pytest.raises(SystemExit):
+            prepro_addons.parse_args(['--rgi-reg', '1', '--map-border', '80',
+                                      '--products', 'foo'])
+        for bad in [None, [], ['foo']]:
+            with pytest.raises(InvalidParamsError, match='products'):
+                prepro_addons._check_products(bad)
+
+    @pytest.mark.slow
+    def test_addons_stage(self, tmpdir, monkeypatch):
+        """Add-ons made from the L1 tree, applied to L1 and L2 and binned."""
+
+        from oggm.cli import prepro_addons
+        from oggm.cli.prepro_levels import run_prepro_levels
+
+        @utils.entity_task(logging.getLogger(__name__),
+                           writes=['gridded_data'])
+        def fake_to_gdir(gdir):
+            """A shop task writing a constant `fake_v`."""
+            with utils.ncDataset(gdir.get_filepath('gridded_data'), 'a') as nc:
+                v = nc.createVariable('fake_v', 'f4', ('y', 'x'), zlib=True,
+                                      fill_value=np.nan)
+                v[:] = 2.
+
+        pts_rids = []  # the glaciers with point data, set below
+
+        @utils.entity_task(logging.getLogger(__name__))
+        def points_to_gdir(gdir):
+            """A shop task writing a csv file, for a few glaciers only."""
+            if gdir.rgi_id in pts_rids:
+                pd.DataFrame({'thick': [10., 20.]}).to_csv(
+                    os.path.join(gdir.dir, 'points.csv'))
+
+        def compile_fake_statistics(gdirs, path=None):
+            pd.DataFrame({'n': [len(gdirs)]}).to_csv(path)
+
+        funcs = {'fake:task': fake_to_gdir, 'fake:stats': compile_fake_statistics,
+                 'points:task': points_to_gdir}
+        monkeypatch.setitem(prepro_addons.ADDON_PRODUCTS, 'fake', dict(
+            task='fake:task', variables=['fake_v', 'fake_err'],
+            statistics='fake:stats', source='test', preserve_totals=False))
+        monkeypatch.setitem(prepro_addons.ADDON_PRODUCTS, 'points', dict(
+            task='points:task', files=['points.csv'],
+            statistics='fake:stats', source='test'))
+        import_product = prepro_addons._import
+        monkeypatch.setattr(prepro_addons, '_import',
+                            lambda p: funcs.get(p) or import_product(p))
+
+        inter, rgidf = _read_shp()
+        odir = str(tmpdir.mkdir('my_levs'))
+        adir = str(tmpdir.mkdir('my_addons'))
+        topof = utils.get_demo_file('srtm_oetztal.tif')
+        run_prepro_levels(rgi_version='61', rgi_reg='11', border=20,
+                          output_folder=odir,
+                          working_dir=str(tmpdir.mkdir('wd')),
+                          is_test=True, rgi_file=rgidf, disable_mp=True,
+                          intersects_file=inter, test_topofile=topof,
+                          elev_bands=True, max_level=2,
+                          temp_bias_file_path=TEMP_BIAS_FILE_W5E5_RGI6,
+                          continue_on_error=False)
+        df = pd.read_csv(os.path.join(odir, 'RGI61', 'b_020', 'L2', 'summary',
+                                      'glacier_statistics_11.csv'),
+                         index_col=0)
+        rids = sorted(df.index)
+        rid = rids[0]
+        entity = rgidf.loc[rgidf.RGIId == rid].iloc[0]
+        pts_rids.append(rid)
+
+        prepro_addons.run_prepro_addons(
+            rgi_version='61', rgi_reg='11', border=20,
+            products=['fake', 'points', 'iceboost'],
+            output_folder=adir, working_dir=str(tmpdir.mkdir('wd_addons')),
+            start_from_dir=odir, version='v0', is_test=True, rgi_file=rgidf,
+            disable_mp=True, continue_on_error=False)
+
+        tree = os.path.join(adir, 'fake', 'RGI61', 'b_020')
+        df = pd.read_csv(os.path.join(tree, 'summary',
+                                      'fake_statistics_11.csv'))
+        assert df['n'].iloc[0] == 4
+        assert glob.glob(os.path.join(tree, 'RGI60-11', 'RGI60-11.*.tar'))
+        index = pd.read_csv(os.path.join(tree, 'index', 'RGI60-11.csv'),
+                            keep_default_na=False)
+        assert sorted(index.rgi_id) == rids
+        assert (index.variables == 'fake_v').all()
+        assert (index.files == '').all()
+
+        # The point data: one glacier only
+        ptree = os.path.join(adir, 'points', 'RGI61', 'b_020')
+        index = pd.read_csv(os.path.join(ptree, 'index', 'RGI60-11.csv'),
+                            keep_default_na=False)
+        assert list(index.rgi_id) == [rid]
+        assert index.files.iloc[0] == 'points.csv'
+        assert index.variables.iloc[0] == ''
+
+        def lev_tars(*levels, rgi_id=rid):
+            return [os.path.join(odir, 'RGI61', 'b_020', f'L{lev}',
+                                 rgi_id[:8], rgi_id[:11], rgi_id + '.tar.gz')
+                    for lev in levels]
+
+        # The elevation band L2 ships no gridded data
+        gdir = oggm.GlacierDirectory(entity, from_tar=lev_tars(1, 2))
+        with open(os.path.join(gdir.dir, 'L2.manifest.json')) as f:
+            files = json.load(f)['files']
+        assert 'variables' not in files
+        assert 'gridded_data.nc' not in files['updated']
+
+        # Add-on on L2, binned
+        workflow.apply_addons([gdir], addons='fake',
+                              base_urls={'fake': os.path.join(adir, 'fake')})
+        with xr.open_dataset(gdir.get_filepath('gridded_data')) as ds:
+            assert (ds.fake_v == 2).all()
+            assert 'fake_err' not in ds  # not written by the task
+        df = pd.read_csv(gdir.get_filepath('elevation_band_flowline'),
+                         index_col=0)
+        assert 'fake_v' in df
+        with open(os.path.join(gdir.dir, 'fake.manifest.json')) as f:
+            m = json.load(f)
+        assert m['addon'] == {'variables': ['fake_v'], 'source': 'test',
+                              'version': 'v0',
+                              'preserve_totals': {'fake_v': False}}
+        # a velocity-like product: binned values are not rescaled
+        fp = gdir.get_filepath('elevation_band_flowline',
+                               filesuffix='_fixed_dx')
+        assert_allclose(pd.read_csv(fp, index_col=0)['fake_v'], 2.)
+
+        # A real product, without statistics: IceBoost. The binned volume
+        # is the IceBoost one (matched to the glacier mask)
+        workflow.apply_addons([gdir], addons='iceboost',
+                              base_urls={'iceboost': os.path.join(
+                                  adir, 'iceboost')})
+        with xr.open_dataset(gdir.get_filepath('gridded_data')) as ds:
+            ref_vol = ds.iceboost_ice_thickness.attrs['iceboost_volume_km3']
+        df = pd.read_csv(gdir.get_filepath('elevation_band_flowline'),
+                         index_col=0)
+        vn = 'iceboost_ice_thickness'
+        assert_allclose((df[vn] * df['area']).sum() * 1e-9, ref_vol,
+                        rtol=1e-4)
+        fdf = pd.read_csv(fp, index_col=0)
+        assert_allclose((fdf[vn] * fdf['area_m2']).sum() * 1e-9, ref_vol,
+                        rtol=1e-4)
+        assert not os.path.exists(os.path.join(adir, 'iceboost', 'RGI61',
+                                               'b_020', 'summary',
+                                               'iceboost_statistics_11.csv'))
+
+        # Add-on on L1: no flowline to bin onto
+        gdir = oggm.GlacierDirectory(entity, from_tar=lev_tars(1))
+        tasks.apply_addon(gdir, addon='fake',
+                          base_url=os.path.join(adir, 'fake'))
+        with xr.open_dataset(gdir.get_filepath('gridded_data')) as ds:
+            assert 'fake_v' in ds
+
+        # The point data: a file, for the glaciers which have some
+        workflow.apply_addons([gdir], addons='points',
+                              base_urls={'points': os.path.join(adir,
+                                                                'points')})
+        df = pd.read_csv(os.path.join(gdir.dir, 'points.csv'), index_col=0)
+        assert_allclose(df.thick, [10, 20])
+        other = rgidf.loc[rgidf.RGIId == rids[1]].iloc[0]
+        gdir = oggm.GlacierDirectory(other,
+                                     from_tar=lev_tars(1, rgi_id=rids[1]))
+        tasks.apply_addon(gdir, addon='points',
+                          base_url=os.path.join(adir, 'points'))
+        assert not os.path.exists(os.path.join(gdir.dir, 'points.csv'))
+        assert not os.path.exists(os.path.join(gdir.dir,
+                                               'points.manifest.json'))
 
     @pytest.mark.slow
     @pytest.mark.parametrize('mb_model_class', ['MonthlyTIModel',
@@ -2557,14 +2788,20 @@ class TestPreproCLI:
         # two chunks is the minimum that actually splits and rejoins
         assert chunks == [8, 9]
 
-        common = dict(rgi_version='61', rgi_reg='11', border=20,
-                      rgi_file=rgidf, intersects_file=inter,
-                      test_topofile=topof, disable_mp=True,
-                      elev_bands=True,
-                      inversion_volume_dataset='consensus',
-                      temp_bias_file_path=TEMP_BIAS_FILE_W5E5_RGI6,
-                      continue_on_error=False,
-                      override_params={})
+        common = {
+            "rgi_version": "61",
+            "rgi_reg": "11",
+            "border": 20,
+            "rgi_file": rgidf,
+            "intersects_file": inter,
+            "test_topofile": topof,
+            "disable_mp": True,
+            "elev_bands": True,
+            "inversion_volume_dataset": "consensus",
+            "temp_bias_file_path": TEMP_BIAS_FILE_W5E5_RGI6,
+            "continue_on_error": False,
+            "override_params": {},
+        }
 
         def wd(name):
             out = os.path.join(self.testdir, name)
@@ -3029,13 +3266,17 @@ class TestPreproCLI:
             )
 
         # The grids are made at L1, but the centerline masks replace the
-        # elevation band ones, so this L2 delta ships gridded_data.nc
+        # elevation band ones: the L2 delta ships them, not the whole file
         with open(os.path.join(gdir.dir, "L1.manifest.json")) as f:
             m1 = json.load(f)
         with open(os.path.join(gdir.dir, "L2.manifest.json")) as f:
             m2 = json.load(f)
         assert 'gridded_data.nc' in m1["files"]["added"]
-        assert 'gridded_data.nc' in m2["files"]["updated"]
+        assert 'gridded_data.nc' not in m2["files"]["updated"]
+        sec = m2["files"]["variables"]["gridded_data.nc"]
+        assert 'glacier_mask' in sec["updated"]
+        assert 'topo' not in sec["updated"]
+        assert m1["grid_id"] == m2["grid_id"]
 
         # L5 is standalone: a single tar suffices
         tarf = _lev_tars(5)[0]
@@ -3459,6 +3700,58 @@ class TestPreproCLI:
         assert m1['parent'] is None
         assert 'USER/dem.tif' in m1['files']['added']
 
+    def test_dem_table_run(self, tmpdir, monkeypatch):
+
+        from oggm.cli import prepro_levels
+        from oggm.cli.prepro_levels import run_prepro_levels
+
+        inter, rgidf = _read_shp()
+        rgidf = rgidf.iloc[:4]
+        ids = list(rgidf.RGIId)
+
+        # A table as written by the RGITOPO decision step
+        table = tmpdir.join('chosen_dem.csv')
+        pd.DataFrame({'dem_source': ['USER'] * 4},
+                     index=pd.Index(ids[::-1], name='rgi_id')).to_csv(table)
+
+        # The table only goes through the glacier directories: record what
+        # each glacier asks for
+        seen = {}
+        orig = gis.get_dem_for_grid
+
+        def get_dem_for_grid(grid, fpath, source=None, gdir=None):
+            seen[gdir.rgi_id] = gdir.rgi_dem_source
+            return orig(grid, fpath, source=source, gdir=gdir)
+        monkeypatch.setattr(gis, 'get_dem_for_grid', get_dem_for_grid)
+
+        kwargs = dict(rgi_version='61', rgi_reg='11', border=20,
+                      is_test=True, test_ids=ids, rgi_file=rgidf,
+                      intersects_file=inter, disable_mp=True,
+                      test_topofile=utils.get_demo_file('srtm_oetztal.tif'),
+                      max_level=1, continue_on_error=False)
+        odir = tmpdir.mkdir('my_levs')
+        run_prepro_levels(output_folder=odir, working_dir=tmpdir.mkdir('wd'),
+                          dem_source=str(table), **kwargs)
+        assert seen == {rid: 'USER' for rid in ids}
+        df = pd.read_csv(os.path.join(odir, 'RGI61', 'b_020', 'L1', 'summary',
+                                      'glacier_statistics_11.csv'))
+        assert len(df) == 4
+        assert (df.dem_source == 'USER').all()
+
+        # Every glacier must be in the table
+        pd.DataFrame({'dem_source': ['USER'] * 3},
+                     index=pd.Index(ids[:3], name='rgi_id')).to_csv(table)
+        with pytest.raises(InvalidParamsError, match='1 glaciers are not'):
+            run_prepro_levels(output_folder=tmpdir.mkdir('my_levs2'),
+                              working_dir=tmpdir.mkdir('wd2'),
+                              dem_source=str(table), **kwargs)
+
+        # The default tables are known for the RGI versions OGGM ships
+        assert set(prepro_levels.DEFAULT_DEM_TABLES) == {'62', '70G', '70C'}
+        default_62 = prepro_levels.DEFAULT_DEM_TABLES['62']
+        assert prepro_levels._is_dem_table(default_62)
+        assert not prepro_levels._is_dem_table('COPDEM30')
+
 
 def _fake_glacier_statistics(grid_points, reg='11', dlon=0.5, dlat=0.5,
                              seed=0):
@@ -3852,18 +4145,11 @@ class TestTempBiasCLI:
             assert_allclose(s['temp_bias'], prior, atol=1e-3)
 
 
-class TestBenchmarkCLI(unittest.TestCase):
+class TestBenchmarkCLI:
 
-    def setUp(self):
-        self.testdir = os.path.join(get_test_dir(), 'tmp_benchmarks')
-        self.reset_dir()
-
-    def tearDown(self):
-        if os.path.exists(self.testdir):
-            shutil.rmtree(self.testdir)
-
-    def reset_dir(self):
-        utils.mkdir(self.testdir, reset=True)
+    @pytest.fixture(autouse=True)
+    def _setup(self, tmp_path):
+        self.testdir = str(tmp_path)
 
     def test_parse_args(self):
 
@@ -4024,6 +4310,595 @@ def make_fake_zipdir(dir_path, fakefile=None, base_dir=None,
     return dir_path + extension
 
 
+class TestDownloadCacheAtomicity:
+    """`_cached_download_helper` writes to a temp file and never caches a
+    truncated or partial download."""
+
+    @pytest.fixture(autouse=True)
+    def setup(self, tmp_path):
+        cfg.initialize()
+        cfg.PATHS["dl_cache_dir"] = str(tmp_path / "dl_cache")
+        # the user's config may set a read-only cache
+        cfg.PARAMS["dl_cache_readonly"] = False
+        cfg.PATHS["working_dir"] = str(tmp_path / "wd")
+        utils.mkdir(cfg.PATHS["dl_cache_dir"])
+        utils.mkdir(cfg.PATHS["working_dir"])
+        self.name = "example.com/atomic_test.txt"
+        self.final = os.path.join(cfg.PATHS["dl_cache_dir"], self.name)
+
+    def test_dl_func_never_sees_the_final_path(self):
+        seen = {}
+
+        def dl(path):
+            seen["path"] = path
+            assert not os.path.exists(self.final)
+            with open(path, "w") as f:
+                f.write("complete")
+            return path
+
+        out = _downloads._cached_download_helper(self.name, dl)
+        assert out == self.final
+        assert seen["path"] != self.final
+        with open(out) as f:
+            assert f.read() == "complete"
+        # nothing but the finished file may remain in the cache dir
+        assert os.listdir(os.path.dirname(self.final)) == [
+            os.path.basename(self.final)
+        ]
+
+    def test_failed_download_leaves_no_cache_entry(self):
+
+        def bad(path):
+            with open(path, "w") as f:
+                f.write("parti")
+            raise OSError("connection lost")
+
+        with pytest.raises(OSError):
+            _downloads._cached_download_helper(self.name, bad)
+        assert not os.path.exists(self.final)
+
+        # the next attempt self-heals
+        def good(path):
+            with open(path, "w") as f:
+                f.write("complete")
+            return path
+
+        out = _downloads._cached_download_helper(self.name, good)
+        assert out == self.final
+        with open(out) as f:
+            assert f.read() == "complete"
+
+    def test_stale_tmp_from_hard_kill_is_never_served(self):
+        # a hard-killed process left a partial tmp behind
+        utils.mkdir(os.path.dirname(self.final))
+        with open(f"{self.final}.tmp{os.getpid() + 1}", "w") as f:
+            f.write("garbage")
+
+        def good(path):
+            with open(path, "w") as f:
+                f.write("complete")
+            return path
+
+        out = _downloads._cached_download_helper(self.name, good)
+        assert out == self.final
+        with open(out) as f:
+            assert f.read() == "complete"
+
+    def _orphan(self, path, age_h):
+        """Write a temp file with the given path and age."""
+        utils.mkdir(os.path.dirname(path))
+        with open(path, "w") as f:
+            f.write("rubbish")
+        old = time.time() - age_h * 3600
+        os.utime(path, (old, old))
+        return path
+
+    @staticmethod
+    def _successful_write(path):
+        with open(path, "w") as f:
+            f.write("complete")
+        return path
+
+    def test_sweeping_of_old_orphans(self):
+        orphan = self._orphan(f"{self.final}.tmp{os.getpid() + 1}", 25)
+        _downloads._cached_download_helper(self.name, self._successful_write)
+        assert not os.path.exists(orphan)
+
+        # # cache hit
+        self._successful_write(self._orphan(self.final, 0))
+        orphan = self._orphan(f"{self.final}.tmp{os.getpid() + 1}", 25)
+
+        def never(path):
+            raise AssertionError("cache hit must not download")
+
+        assert _downloads._cached_download_helper(self.name, never) == (
+            self.final
+        )
+        assert not os.path.exists(orphan)
+
+    @pytest.mark.parametrize("cached", [False, True])
+    def test_live_download_is_never_swept(self, cached):
+        # a slow download in another process, written to 23 h ago
+        if cached:
+            self._successful_write(self._orphan(self.final, 0))
+        live = self._orphan(f"{self.final}.tmp{os.getpid() + 1}", 23)
+        _downloads._cached_download_helper(self.name, self._successful_write)
+        assert os.path.exists(live)
+
+    def test_sweep_only_touches_its_own_entry(self):
+        other = self._orphan(
+            os.path.join(os.path.dirname(self.final), "other.txt.tmp1"), 25
+        )
+        _downloads._cached_download_helper(self.name, self._successful_write)
+        assert os.path.exists(other)
+
+    def test_readonly_cache_is_never_swept(self):
+        self._successful_write(self._orphan(self.final, 0))
+        orphan = self._orphan(f"{self.final}.tmp{os.getpid() + 1}", 25)
+        cfg.PARAMS["dl_cache_readonly"] = True
+        _downloads._cached_download_helper(self.name, self._successful_write)
+        assert os.path.exists(orphan)
+
+    def test_two_writers_one_entry(self, monkeypatch):
+        """Check concurrent downloads don't write to the same file."""
+        pid = os.getpid()
+
+        def second(path):
+            with open(path, "w") as f:
+                f.write("complete")
+            return path
+
+        def first(path):
+            with open(path, "w") as f:
+                f.write("comp")
+                f.flush()
+                monkeypatch.setattr(os, "getpid", lambda: pid + 1)
+                _downloads._cached_download_helper(
+                    self.name, second, reset=True
+                )
+                monkeypatch.setattr(os, "getpid", lambda: pid)
+                f.write("lete")
+            return path
+
+        out = _downloads._cached_download_helper(self.name, first)
+        assert out == self.final
+        with open(out) as f:
+            assert f.read() == "complete"
+        assert os.listdir(os.path.dirname(self.final)) == [
+            os.path.basename(self.final)
+        ]
+
+    @staticmethod
+    def _archive_bytes(ext, tmp_path):
+        """Return the bytes of a complete ``ext`` archive (zip or tar)."""
+        src = tmp_path / "member.bin"
+        src.write_bytes(os.urandom(20000))
+        out = tmp_path / f"src.{ext}"
+        if ext == "zip":
+            import zipfile
+
+            with zipfile.ZipFile(out, "w") as zf:
+                zf.write(src, "member.bin")
+        else:
+            with tarfile.open(out, "w") as tf:
+                tf.add(src, "member.bin")
+        return out.read_bytes()
+
+    @pytest.mark.parametrize("ext", ["zip", "tar"])
+    def test_truncated_archive_hit_is_downloaded_again(self, ext, tmp_path):
+        name = f"example.com/bundle.{ext}"
+        final = os.path.join(cfg.PATHS["dl_cache_dir"], name)
+        data = self._archive_bytes(ext, tmp_path)
+        calls = []
+
+        def dl(path):
+            calls.append(path)
+            with open(path, "wb") as f:
+                f.write(data)
+            return path
+
+        # a truncated file left by an older OGGM
+        utils.mkdir(os.path.dirname(final))
+        with open(final, "wb") as f:
+            f.write(data[: len(data) * 2 // 3])
+
+        assert _downloads._cached_download_helper(name, dl) == final
+        assert len(calls) == 1
+        with open(final, "rb") as f:
+            assert f.read() == data
+
+        # a complete file is served from cache
+        assert _downloads._cached_download_helper(name, dl) == final
+        assert len(calls) == 1
+
+    def test_truncated_readonly_cache_hit_uses_fallback(self, tmp_path):
+        """A truncated file in the read-only global cache is downloaded
+        again into the fallback, i.e. the working directory's cache."""
+        name = "example.com/bundle.tar"
+        data = self._archive_bytes("tar", tmp_path)
+        ro = os.path.join(cfg.PATHS["dl_cache_dir"], name)
+        utils.mkdir(os.path.dirname(ro))
+        with open(ro, "wb") as f:
+            f.write(data[: len(data) // 2])
+        cfg.PARAMS["dl_cache_readonly"] = True
+
+        def dl(path):
+            with open(path, "wb") as f:
+                f.write(data)
+            return path
+
+        out = _downloads._cached_download_helper(name, dl)
+        assert out == os.path.join(cfg.PATHS["working_dir"], "cache", name)
+        with open(out, "rb") as f:
+            assert f.read() == data
+        # the read-only cache is left as it was
+        assert os.path.getsize(ro) == len(data) // 2
+
+    def test_truncated_transfer_is_retried_and_not_cached(self, monkeypatch):
+        import http.server
+        import threading
+
+        requests_seen = []
+
+        class ShortBody(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests_seen.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", "1000000")
+                self.end_headers()
+                self.wfile.write(bytes(300000))
+                self.close_connection = True
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), ShortBody)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        cfg.PARAMS["has_internet"] = True
+        cfg.PARAMS["download_url_allowlist"] = []
+        monkeypatch.setattr(_downloads.time, "sleep", lambda s: None)
+        monkeypatch.setattr(_downloads, "_DEAD_HOSTS", {})
+        monkeypatch.setattr(_downloads, "_DEAD_URLS", {}, raising=False)
+        url = f"http://127.0.0.1:{server.server_port}/short.bin"
+        try:
+            with pytest.raises(DownloadOutageError):
+                utils.file_downloader(url, retry_max=3)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        assert len(requests_seen) == 3
+        cached = os.path.join(cfg.PATHS["dl_cache_dir"], "127.0.0.1")
+        assert not os.path.exists(cached) or os.listdir(cached) == []
+
+    def test_probe_dl_func_returning_none(self):
+        """A probe, i.e. a `dl_func` that finds nothing and returns
+        None, gets None back and leaves nothing in the cache."""
+        out = _downloads._cached_download_helper(self.name, lambda p: None)
+        assert out is None
+        assert not os.path.exists(self.final)
+
+
+class TestDownloadRetries:
+    """`file_downloader` retries transient errors, then raises
+    `DownloadOutageError` and fails fast for the dead host or URL."""
+
+    URL = "https://example.com/dir/file.txt"
+
+    @pytest.fixture(autouse=True)
+    def setup(self, tmp_path, monkeypatch):
+        cfg.initialize()
+        cfg.PATHS["dl_cache_dir"] = str(tmp_path / "dl_cache")
+        cfg.PATHS["working_dir"] = str(tmp_path / "wd")
+        utils.mkdir(cfg.PATHS["dl_cache_dir"])
+        utils.mkdir(cfg.PATHS["working_dir"])
+        monkeypatch.setattr(_downloads, "_DEAD_HOSTS", {})
+        monkeypatch.setattr(_downloads, "_DEAD_URLS", {}, raising=False)
+        self.sleeps = []
+        monkeypatch.setattr(_downloads.time, "sleep", self.sleeps.append)
+
+    def test_outage_error_survives_pickling(self):
+        import pickle
+
+        err = DownloadOutageError(self.URL, 3, OSError("refused"))
+        back = pickle.loads(pickle.dumps(err))
+        assert isinstance(back, RuntimeError)
+        assert back.url == self.URL
+        assert back.attempts == 3
+        assert "refused" in str(back)
+        assert back.last_error == "OSError('refused')"
+        # args must not gain a layer of quotes per round trip
+        assert back.args == err.args
+        assert pickle.loads(pickle.dumps(back)).args == err.args
+
+    def test_outage_error_keeps_message_unquoted(self):
+        err = DownloadOutageError(self.URL, 0, "h failed recently")
+        assert err.last_error == "h failed recently"
+
+    def fake_dl(self, monkeypatch, *outcomes):
+        """Each call to the network pops an outcome: raise it or return it."""
+        outcomes = list(outcomes)
+        calls = []
+
+        def fake(url, **kwargs):
+            calls.append(url)
+            out = outcomes.pop(0) if len(outcomes) > 1 else outcomes[0]
+            if isinstance(out, BaseException):
+                raise out
+            return out
+
+        monkeypatch.setattr(_downloads, "_progress_urlretrieve", fake)
+        return calls
+
+    def test_connection_outage_is_retried_then_raises(self, monkeypatch):
+        import requests
+        from urllib3.exceptions import MaxRetryError, NewConnectionError
+
+        err = requests.ConnectionError(
+            MaxRetryError(None, self.URL, NewConnectionError(None, "refused"))
+        )
+        calls = self.fake_dl(monkeypatch, err)
+        with pytest.raises(DownloadOutageError) as exc:
+            utils.file_downloader(self.URL)
+        assert len(calls) == 3
+        assert self.sleeps == [5, 15]
+        assert exc.value.url == self.URL
+        assert exc.value.attempts == 3
+        assert exc.value.__cause__ is err
+
+    def test_recovers_after_two_failures(self, monkeypatch):
+        import requests
+
+        calls = self.fake_dl(
+            monkeypatch,
+            requests.ConnectionError("a"),
+            requests.ConnectionError("b"),
+            "/tmp/ok",
+        )
+        assert utils.file_downloader(self.URL) == "/tmp/ok"
+        assert len(calls) == 3
+        assert self.sleeps == [5, 15]
+
+    def test_404_is_a_miss_and_403_is_permanent(self, monkeypatch):
+        calls = self.fake_dl(monkeypatch, HttpDownloadError(404, self.URL))
+        assert utils.file_downloader(self.URL) is None
+        assert len(calls) == 1
+
+        calls = self.fake_dl(monkeypatch, HttpDownloadError(403, self.URL))
+        with pytest.raises(HttpDownloadError):
+            utils.file_downloader(self.URL)
+        assert len(calls) == 1
+        assert self.sleeps == []
+
+    @pytest.mark.parametrize(
+        "make_err",
+        [
+            lambda url: __import__("requests").ReadTimeout("slow"),
+            lambda url: HttpContentTooShortError(url),
+            lambda url: HttpDownloadError(503, url),
+            # a certificate failure is a ConnectionError too, so it ends up
+            # labelled an outage (accepted misclassification)
+            lambda url: __import__("requests").exceptions.SSLError("cert"),
+        ],
+    )
+    def test_transient_errors_are_retried(self, monkeypatch, make_err):
+        calls = self.fake_dl(monkeypatch, make_err(self.URL))
+        with pytest.raises(DownloadOutageError):
+            utils.file_downloader(self.URL)
+        assert len(calls) == 3
+
+    @pytest.mark.parametrize(
+        "make_err",
+        [
+            lambda: __import__("requests").ConnectionError("down"),
+            lambda: __import__("requests").ConnectTimeout("no answer"),
+            lambda: FTPSDownloadError("refused"),
+        ],
+    )
+    def test_dead_host_fails_fast_but_serves_cache(self, monkeypatch, make_err):
+        cfg.PARAMS["has_internet"] = True
+        cfg.PARAMS["download_url_allowlist"] = []
+        calls = []
+
+        def net(url, *args):
+            calls.append(url)
+            raise make_err()
+
+        monkeypatch.setattr(_downloads, "_requests_urlretrieve", net)
+        with pytest.raises(DownloadOutageError):
+            utils.file_downloader(self.URL)
+        assert len(calls) == 3
+
+        other = "https://example.com/dir/other.txt"
+        with pytest.raises(DownloadOutageError):
+            utils.file_downloader(other)
+        assert len(calls) == 3
+
+        cached = os.path.join(
+            cfg.PATHS["dl_cache_dir"], "example.com/dir/cached.txt"
+        )
+        utils.mkdir(os.path.dirname(cached))
+        with open(cached, "w") as f:
+            f.write("cached")
+        url = "https://example.com/dir/cached.txt"
+        assert utils.file_downloader(url) == cached
+        assert len(calls) == 3
+
+    @pytest.mark.parametrize(
+        "make_err",
+        [
+            lambda url: HttpDownloadError(503, url),
+            lambda url: HttpContentTooShortError(url),
+            lambda url: __import__("requests").ReadTimeout("stalled"),
+        ],
+    )
+    def test_url_level_failure_blocks_only_that_url(
+        self, monkeypatch, make_err
+    ):
+        """Check fast failures for URLs."""
+        cfg.PARAMS["has_internet"] = True
+        cfg.PARAMS["download_url_allowlist"] = []
+        calls = []
+
+        def net(url, *args):
+            calls.append(url)
+            raise make_err(url)
+
+        monkeypatch.setattr(_downloads, "_requests_urlretrieve", net)
+        with pytest.raises(DownloadOutageError):
+            utils.file_downloader(self.URL)
+        assert len(calls) == 3
+
+        # same URL, fails fast, no network call
+        with pytest.raises(DownloadOutageError) as exc:
+            utils.file_downloader(self.URL)
+        assert exc.value.attempts == 0
+        assert self.URL in str(exc.value)
+        assert len(calls) == 3
+
+        # another file on the same host still reaches the network
+        other = "https://example.com/dir/other.txt"
+        with pytest.raises(DownloadOutageError):
+            utils.file_downloader(other)
+        assert calls[3:] == [other] * 3
+
+    def test_stalled_body_blocks_only_that_url(self):
+        """A body that stalls past the read timeout reaches requests as
+        a plain ConnectionError, but it must block the URL, not the
+        host, and be reported as a read timeout."""
+        import http.server
+        import threading
+
+        import requests
+
+        release = threading.Event()
+
+        class StalledBody(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", "1000000")
+                self.end_headers()
+                self.wfile.write(bytes(1000))
+                self.wfile.flush()
+                release.wait(10)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), StalledBody)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        cfg.PARAMS["has_internet"] = True
+        cfg.PARAMS["download_url_allowlist"] = []
+        host = f"127.0.0.1:{server.server_port}"
+        url = f"http://{host}/stalled.bin"
+        try:
+            with pytest.raises(DownloadOutageError) as exc:
+                utils.file_downloader(url, retry_max=2, timeout=0.5)
+        finally:
+            release.set()
+            server.shutdown()
+            server.server_close()
+
+        assert isinstance(exc.value.__cause__, requests.ReadTimeout)
+        assert "Read timed out" in exc.value.last_error
+        assert url in _downloads._DEAD_URLS
+        assert host not in _downloads._DEAD_HOSTS
+
+    def test_midbody_ssl_error_blocks_the_host(self, monkeypatch):
+        """An SSLError mid-body is a ConnectionError subclass, but
+        unlike a stall it must still block the host."""
+        import requests
+
+        class Response:
+            status_code = 200
+
+            def __init__(self):
+                # so we don't set a mutable default value!
+                self.headers = {"content-length": "1000000"}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def raise_for_status(self):
+                pass
+
+            def iter_content(self, chunk_size):
+                yield bytes(1000)
+                raise requests.exceptions.SSLError("bad record mac")
+
+        monkeypatch.setattr(
+            _downloads.requests, "get", lambda *args, **kwargs: Response()
+        )
+        cfg.PARAMS["has_internet"] = True
+        cfg.PARAMS["download_url_allowlist"] = []
+        with pytest.raises(DownloadOutageError) as exc:
+            utils.file_downloader(self.URL)
+
+        assert isinstance(exc.value.__cause__, requests.exceptions.SSLError)
+        assert "example.com" in _downloads._DEAD_HOSTS
+        assert self.URL not in _downloads._DEAD_URLS
+
+    @pytest.mark.parametrize(
+        "make_err",
+        [
+            lambda url: HttpDownloadError(503, url),
+            lambda url: __import__("requests").ConnectionError("down"),
+        ],
+    )
+    def test_dead_url_and_host_expire_after_120_s(self, monkeypatch, make_err):
+        cfg.PARAMS["has_internet"] = True
+        cfg.PARAMS["download_url_allowlist"] = []
+        clock = [1000.0]
+        monkeypatch.setattr(_downloads.time, "monotonic", lambda: clock[0])
+        calls = []
+
+        def net(url, *args):
+            calls.append(url)
+            raise make_err(url)
+
+        monkeypatch.setattr(_downloads, "_requests_urlretrieve", net)
+        with pytest.raises(DownloadOutageError):
+            utils.file_downloader(self.URL)
+        assert len(calls) == 3
+
+        clock[0] += 119
+        with pytest.raises(DownloadOutageError) as exc:
+            utils.file_downloader(self.URL)
+        assert exc.value.attempts == 0
+
+        clock[0] += 2
+        with pytest.raises(DownloadOutageError) as exc:
+            utils.file_downloader(self.URL)
+        assert exc.value.attempts == 3
+        assert len(calls) == 6
+
+    def test_classic_urlretrieve_takes_the_default_timeout(
+        self, tmp_path, monkeypatch
+    ):
+        import inspect
+
+        timeout = (
+            inspect.signature(utils.file_downloader)
+            .parameters["timeout"]
+            .default
+        )
+        seen = []
+        monkeypatch.setattr(
+            _downloads.urllib.request,
+            "urlretrieve",
+            lambda *a: seen.append(_downloads.socket.getdefaulttimeout()),
+        )
+        _downloads._classic_urlretrieve(
+            self.URL, str(tmp_path / "f"), None, timeout=timeout
+        )
+        assert seen == [60]
+
+
 class FakeDownloadManager():
     """We mess around with oggm internals, so the last we can do is to try
     to keep things clean after the tests."""
@@ -4079,11 +4954,11 @@ def test_rgi_glacier_entities_order(tmp_path, monkeypatch, version):
                                        version=version)
 
 
-class TestFakeDownloads(unittest.TestCase):
+class TestFakeDownloads:
 
-    def setUp(self):
-        self.dldir = os.path.join(get_test_dir(), 'tmp_download')
-        utils.mkdir(self.dldir)
+    @pytest.fixture(autouse=True)
+    def _setup(self, tmp_path):
+        self.dldir = str(tmp_path)
 
         # Get the path to the file before we mess around
         self.dem3_testfile = utils.get_demo_file('T10.zip')
@@ -4094,10 +4969,6 @@ class TestFakeDownloads(unittest.TestCase):
         cfg.PATHS['tmp_dir'] = os.path.join(self.dldir, 'extract')
         cfg.PATHS['rgi_dir'] = os.path.join(self.dldir, 'rgi_test')
         self.reset_dir()
-
-    def tearDown(self):
-        if os.path.exists(self.dldir):
-            shutil.rmtree(self.dldir)
 
     def reset_dir(self):
         if os.path.exists(self.dldir):
@@ -4118,7 +4989,7 @@ class TestFakeDownloads(unittest.TestCase):
                 # This should never be called, if it still is assert
                 assert False
             with FakeDownloadManager('_call_dl_func', fake_down):
-                with self.assertRaises(utils.NoInternetException):
+                with pytest.raises(utils.NoInternetException):
                     tmp = cfg.PARAMS['has_internet']
                     cfg.PARAMS['has_internet'] = False
                     try:
@@ -4140,7 +5011,7 @@ class TestFakeDownloads(unittest.TestCase):
         def down_check(url, *args, **kwargs):
             expected = ('https://cluster.klima.uni-bremen.de/~oggm/'
                         'rgi/www.glims.org/RGI/rgi50_files/rgi50.zip')
-            self.assertEqual(url, expected)
+            assert url == expected
             return rgi_f
 
         with FakeDownloadManager('_progress_urlretrieve', down_check):
@@ -4160,7 +5031,7 @@ class TestFakeDownloads(unittest.TestCase):
         def down_check(url, *args, **kwargs):
             expected = ('https://cluster.klima.uni-bremen.de/~oggm/'
                         'rgi/www.glims.org/RGI/rgi60_files/rgi60.zip')
-            self.assertEqual(url, expected)
+            assert url == expected
             return rgi_f
 
         with FakeDownloadManager('_progress_urlretrieve', down_check):
@@ -4191,9 +5062,11 @@ class TestFakeDownloads(unittest.TestCase):
         rgi_f = make_fake_zipdir(rgi_dir)
 
         def down_check(url, *args, **kwargs):
-            expected = ('https://cluster.klima.uni-bremen.de/data/rgi/' +
-                        'RGI_V50_Intersects.zip')
-            self.assertEqual(url, expected)
+            expected = (
+                "https://cluster.klima.uni-bremen.de/data/rgi/"
+                 "RGI_V50_Intersects.zip"
+            )
+            assert url == expected
             return rgi_f
 
         with FakeDownloadManager('_progress_urlretrieve', down_check):
@@ -4213,9 +5086,9 @@ class TestFakeDownloads(unittest.TestCase):
         rgi_f = make_fake_zipdir(rgi_dir)
 
         def down_check(url, *args, **kwargs):
-            expected = ('https://cluster.klima.uni-bremen.de/data/rgi/' +
+            expected = ('https://cluster.klima.uni-bremen.de/data/rgi/'
                         'RGI_V60_Intersects.zip')
-            self.assertEqual(url, expected)
+            assert url == expected
             return rgi_f
 
         with FakeDownloadManager('_progress_urlretrieve', down_check):
@@ -4225,49 +5098,129 @@ class TestFakeDownloads(unittest.TestCase):
         assert os.path.exists(os.path.join(rgi,
                                            'Intersects_OGGM_Manifest.txt'))
 
-    def test_srtm(self):
-
-        # Make a fake topo file
-        tf = make_fake_zipdir(os.path.join(self.dldir, 'srtm_39_03'),
-                              fakefile='srtm_39_03.tif')
+    @pytest.mark.parametrize(
+        "source, patched, zip_name, fakefile, lon, lat, expected_url",
+        [
+            (
+                "SRTM",
+                "_progress_urlretrieve",
+                "srtm_39_03",
+                "srtm_39_03.tif",
+                [11.3, 11.3],
+                [47.1, 47.1],
+                "http://srtm.csi.cgiar.org/wp-content/uploads/files/"
+                "srtm_5x5/TIFF/srtm_39_03.zip",
+            ),
+            (
+                "NASADEM",
+                "_progress_urlretrieve",
+                "NASADEM_HGT_n47e011",
+                "n47e011.hgt",
+                [11.3, 11.3],
+                [47.1, 47.1],
+                "https://e4ftl01.cr.usgs.gov/MEASURES/NASADEM_HGT.001/"
+                "2000.02.11/NASADEM_HGT_n47e011.zip",
+            ),
+            (
+                "ASTER",
+                "download_with_authentication",
+                "ASTGTMV003_S88W121",
+                "ASTGTMV003_S89W121_dem.tif",
+                [-120.2, -120.2],
+                [-88.1, -88.9],
+                "https://e4ftl01.cr.usgs.gov/ASTT/ASTGTM.003/"
+                "2000.03.01/ASTGTMV003_S89W121.zip",
+            ),
+            (
+                "TANDEM",
+                "download_with_authentication",
+                "TDM1_DEM__30_N60W146",
+                "TDM1_DEM__30_N60W146.tif",
+                [-145.2, -145.3],
+                [60.1, 60.9],
+                "https://download.geoservice.dlr.de/TDM90/files/DEM/"
+                "N60/W140/TDM1_DEM__30_N60W146.zip",
+            ),
+        ],
+        ids=["srtm", "nasadem", "aster", "tandem"],
+    )
+    def test_fake_zip_topo(
+        self, monkeypatch, source, patched, zip_name, fakefile, lon, lat, expected_url
+    ):
+        tf = make_fake_zipdir(os.path.join(self.dldir, zip_name), fakefile=fakefile)
 
         def down_check(url, *args, **kwargs):
-            expected = ('http://srtm.csi.cgiar.org/wp-content/uploads/files/'
-                        'srtm_5x5/TIFF/srtm_39_03.zip')
-            self.assertEqual(url, expected)
+            assert url == expected_url
             return tf
 
-        with FakeDownloadManager('_progress_urlretrieve', down_check):
-            of, source = utils.get_topo_file([11.3, 11.3], [47.1, 47.1],
-                                             source='SRTM')
+        monkeypatch.setattr(_downloads, patched, down_check)
+        of, out_source = utils.get_topo_file(lon, lat, source=source)
 
         assert os.path.exists(of[0])
-        assert source == 'SRTM'
+        assert out_source == source
 
-    def test_nasadem(self):
-
-        # Make a fake topo file
-        tf = make_fake_zipdir(os.path.join(self.dldir, 'NASADEM_HGT_n47e011'),
-                              fakefile='n47e011.hgt')
+    @pytest.mark.parametrize(
+        "source, lon, lat, kwargs, expected_url",
+        [
+            (
+                "MAPZEN",
+                [-120.2, -120.2],
+                [76.8, 76.8],
+                {"dx_meter": 100},
+                "http://s3.amazonaws.com/elevation-tiles-prod/geotiff/10/170/160.tif",
+            ),
+            (
+                "ALASKA",
+                [-140.428, -140.428],
+                [60.177, 60.177],
+                {},
+                "https://cluster.klima.uni-bremen.de/~oggm/dem/"
+                "Alaska_albers_V3/008_004_Alaska_albers_V3/"
+                "008_004_Alaska_albers_V3.tif",
+            ),
+        ],
+        ids=["mapzen", "alaska"],
+    )
+    def test_fake_tif_topo(self, monkeypatch, source, lon, lat, kwargs, expected_url):
+        tf = touch(os.path.join(self.dldir, "file.tif"))
 
         def down_check(url, *args, **kwargs):
-            expected = ('https://e4ftl01.cr.usgs.gov/MEASURES/NASADEM_HGT.001/'
-                        '2000.02.11/NASADEM_HGT_n47e011.zip')
-            self.assertEqual(url, expected)
+            assert url == expected_url
             return tf
 
-        with FakeDownloadManager('_progress_urlretrieve', down_check):
-            of, source = utils.get_topo_file([11.3, 11.3], [47.1, 47.1],
-                                             source='NASADEM')
+        monkeypatch.setattr(_downloads, "_progress_urlretrieve", down_check)
+        of, out_source = utils.get_topo_file(lon, lat, source=source, **kwargs)
 
         assert os.path.exists(of[0])
-        assert source == 'NASADEM'
+        assert out_source == source
+
+    @pytest.mark.parametrize(
+        "source, expected_name",
+        [
+            ("RAMP", "AntarcticDEM_wgs84.tif"),
+            ("GIMP", "gimpdem_90m_v01.1.tif"),
+        ],
+        ids=["ramp", "gimp"],
+    )
+    def test_fake_cluster_topo(self, monkeypatch, source, expected_name):
+
+        def down_check(url, *args, **kwargs):
+            assert url == expected_name
+            return "yo"
+
+        monkeypatch.setattr(_downloads, "_download_topo_file_from_cluster", down_check)
+        of, out_source = utils.get_topo_file(
+            [-120.2, -120.2], [-88, -88], source=source
+        )
+
+        assert of[0] == "yo"
+        assert out_source == source
 
     def test_dem3(self):
 
         def down_check(url, *args, **kwargs):
             expected = 'http://viewfinderpanoramas.org/dem3/T10.zip'
-            self.assertEqual(url, expected)
+            assert url == expected
             return self.dem3_testfile
 
         with FakeDownloadManager('_progress_urlretrieve', down_check):
@@ -4280,7 +5233,7 @@ class TestFakeDownloads(unittest.TestCase):
         def down_check(url, *args, **kwargs):
             expected = ('https://cluster.klima.uni-bremen.de/~oggm/dem/'
                         'DEM3_MERGED/ISL.tif')
-            self.assertEqual(url, expected)
+            assert url == expected
             return self.dem3_testfile
 
         with FakeDownloadManager('_progress_urlretrieve', down_check):
@@ -4288,24 +5241,6 @@ class TestFakeDownloads(unittest.TestCase):
 
         assert os.path.exists(of[0])
         assert source == 'DEM3'
-
-    def test_mapzen(self):
-
-        # Make a fake topo file
-        tf = touch(os.path.join(self.dldir, 'file.tif'))
-
-        def down_check(url, *args, **kwargs):
-            expected = ('http://s3.amazonaws.com/elevation-tiles-prod/'
-                        'geotiff/10/170/160.tif')
-            self.assertEqual(url, expected)
-            return tf
-
-        with FakeDownloadManager('_progress_urlretrieve', down_check):
-            of, source = utils.get_topo_file([-120.2, -120.2], [76.8, 76.8],
-                                             source='MAPZEN', dx_meter=100)
-
-        assert os.path.exists(of[0])
-        assert source == 'MAPZEN'
 
     def test_aw3d30(self):
 
@@ -4318,9 +5253,9 @@ class TestFakeDownloads(unittest.TestCase):
                               archive='gztar', extension='.tar.gz')
 
         def down_check(url, *args, **kwargs):
-            expected = ('ftp://ftp.eorc.jaxa.jp/pub/ALOS/ext1/AW3D30/' +
+            expected = ('ftp://ftp.eorc.jaxa.jp/pub/ALOS/ext1/AW3D30/'
                         'release_v1804/N045W010/N049W006.tar.gz')
-            self.assertEqual(expected, url)
+            assert expected == url
             return tf
 
         with FakeDownloadManager('_progress_urlretrieve', down_check):
@@ -4329,21 +5264,6 @@ class TestFakeDownloads(unittest.TestCase):
 
         assert os.path.exists(of[0])
         assert source == 'AW3D30'
-
-    def test_ramp(self):
-
-        def down_check(url, *args, **kwargs):
-            expected = 'AntarcticDEM_wgs84.tif'
-            self.assertEqual(url, expected)
-            return 'yo'
-
-        with FakeDownloadManager('_download_topo_file_from_cluster',
-                                 down_check):
-            of, source = utils.get_topo_file([-120.2, -120.2], [-88, -88],
-                                             source='RAMP')
-
-        assert of[0] == 'yo'
-        assert source == 'RAMP'
 
     def test_rema(self):
 
@@ -4354,7 +5274,7 @@ class TestFakeDownloads(unittest.TestCase):
             expected = ('https://cluster.klima.uni-bremen.de/~oggm/dem/'
                         'REMA_100m_v1.1/'
                         '40_10_100m_v1.1/40_10_100m_v1.1_reg_dem.tif')
-            self.assertEqual(expected, url)
+            assert expected == url
             return tf
 
         with FakeDownloadManager('_progress_urlretrieve', down_check):
@@ -4371,26 +5291,6 @@ class TestFakeDownloads(unittest.TestCase):
         assert os.path.exists(of[0])
         assert source == 'REMA'
 
-    def test_alaska(self):
-
-        # Make a fake topo file
-        tf = touch(os.path.join(self.dldir, 'file.tif'))
-
-        def down_check(url, *args, **kwargs):
-            expected = ('https://cluster.klima.uni-bremen.de/~oggm/dem/'
-                        'Alaska_albers_V3/008_004_Alaska_albers_V3/'
-                        '008_004_Alaska_albers_V3.tif')
-            self.assertEqual(expected, url)
-            return tf
-
-        with FakeDownloadManager('_progress_urlretrieve', down_check):
-            of, source = utils.get_topo_file([-140.428, -140.428],
-                                             [60.177, 60.177],
-                                             source='ALASKA')
-
-        assert os.path.exists(of[0])
-        assert source == 'ALASKA'
-
     def test_arcticdem(self):
 
         # Make a fake topo file
@@ -4400,7 +5300,7 @@ class TestFakeDownloads(unittest.TestCase):
             expected = ('https://cluster.klima.uni-bremen.de/~oggm/dem/'
                         'ArcticDEM_100m_v3.0/'
                         '14_52_100m_v3.0/14_52_100m_v3.0_reg_dem.tif')
-            self.assertEqual(expected, url)
+            assert expected == url
             return tf
 
         with FakeDownloadManager('_progress_urlretrieve', down_check):
@@ -4416,58 +5316,6 @@ class TestFakeDownloads(unittest.TestCase):
 
         assert os.path.exists(of[0])
         assert source == 'ARCTICDEM'
-
-    def test_gimp(self):
-
-        def down_check(url, *args, **kwargs):
-            expected = 'gimpdem_90m_v01.1.tif'
-            self.assertEqual(url, expected)
-            return 'yo'
-
-        with FakeDownloadManager('_download_topo_file_from_cluster',
-                                 down_check):
-            of, source = utils.get_topo_file([-120.2, -120.2], [-88, -88],
-                                             source='GIMP')
-
-        assert of[0] == 'yo'
-        assert source == 'GIMP'
-
-    def test_aster(self):
-
-        # Make a fake topo file
-        tf = make_fake_zipdir(os.path.join(self.dldir, 'ASTGTMV003_S88W121'),
-                              fakefile='ASTGTMV003_S89W121_dem.tif')
-
-        def down_check(url, *args, **kwargs):
-            expect = ('https://e4ftl01.cr.usgs.gov/ASTT/ASTGTM.003/' +
-                      '2000.03.01/ASTGTMV003_S89W121.zip')
-            self.assertEqual(url, expect)
-            return tf
-
-        with FakeDownloadManager('download_with_authentication', down_check):
-            of, source = utils.get_topo_file([-120.2, -120.2], [-88.1, -88.9],
-                                             source='ASTER')
-
-        assert os.path.exists(of[0])
-        assert source == 'ASTER'
-
-    def test_tandem(self):
-        # Make a fake topo file
-        tf = make_fake_zipdir(os.path.join(self.dldir, 'TDM1_DEM__30_N60W146'),
-                              fakefile='TDM1_DEM__30_N60W146.tif')
-
-        def down_check(url, *args, **kwargs):
-            expect = ('https://download.geoservice.dlr.de/TDM90/files/DEM/'
-                      'N60/W140/TDM1_DEM__30_N60W146.zip')
-            self.assertEqual(url, expect)
-            return tf
-
-        with FakeDownloadManager('download_with_authentication', down_check):
-            of, source = utils.get_topo_file([-145.2, -145.3], [60.1, 60.9],
-                                             source='TANDEM')
-
-        assert os.path.exists(of[0])
-        assert source == 'TANDEM'
 
     def test_tandem_invalid(self):
         # If the TanDEM-X tile does not exist, a invalid file is created.
@@ -4488,11 +5336,11 @@ class TestFakeDownloads(unittest.TestCase):
 
         def down_check(url, *args, **kwargs):
             file = tf.get(url.split('/')[-1])
-            self.assertIsNotNone(file)
+            assert file is not None
 
             expect = 'https://download.geoservice.dlr.de/TDM90/files/DEM/N60/W140/'
             expect += file.split('/')[-1].replace('tif', '.zip')
-            self.assertEqual(url, expect)
+            assert url == expect
 
             return file
 
@@ -4500,33 +5348,28 @@ class TestFakeDownloads(unittest.TestCase):
             of, source = utils.get_topo_file([-144.1, -143.9], [60.5, 60.6],
                                              source='TANDEM')
 
-        self.assertTrue(len(of) == 2)
-        self.assertTrue(os.path.exists(of[0]))
-        self.assertTrue(os.path.exists(of[1]))
-        self.assertTrue(source == 'TANDEM')
+        assert len(of) == 2
+        assert os.path.exists(of[0])
+        assert os.path.exists(of[1])
+        assert source == 'TANDEM'
 
         # check files
         files = [os.path.basename(f) for f in of]
-        self.assertTrue('TDM1_DEM__30_N60W144_DEM.tif' in files)
-        self.assertTrue('TDM1_DEM__30_N60W146_DEM.tif' in files)
-        self.assertFalse('TDM1_DEM__30_N60W145_DEM.tif' in files)
+        assert 'TDM1_DEM__30_N60W144_DEM.tif' in files
+        assert 'TDM1_DEM__30_N60W146_DEM.tif' in files
+        assert 'TDM1_DEM__30_N60W145_DEM.tif' not in files
 
 
-class TestDataFiles(unittest.TestCase):
-    # TODO: Refactor to pytest
+class TestDataFiles:
 
-    def setUp(self):
-        self.dldir = os.path.join(get_test_dir(), 'tmp_download')
-        utils.mkdir(self.dldir)
+    @pytest.fixture(autouse=True)
+    def _setup(self, tmp_path):
+        self.dldir = str(tmp_path)
         cfg.initialize()
         cfg.PATHS['dl_cache_dir'] = os.path.join(self.dldir, 'dl_cache')
         cfg.PATHS['working_dir'] = os.path.join(self.dldir, 'wd')
         cfg.PATHS['tmp_dir'] = os.path.join(self.dldir, 'extract')
         self.reset_dir()
-
-    def tearDown(self):
-        if os.path.exists(self.dldir):
-            shutil.rmtree(self.dldir)
 
     def reset_dir(self):
         if os.path.exists(self.dldir):
@@ -4538,19 +5381,19 @@ class TestDataFiles(unittest.TestCase):
     def test_download_demo_files(self):
 
         f = utils.get_demo_file('Hintereisferner_RGI5.shp')
-        self.assertTrue(os.path.exists(f))
+        assert os.path.exists(f)
 
         sh = salem.read_shapefile(f)
-        self.assertTrue(hasattr(sh, 'geometry'))
+        assert hasattr(sh, 'geometry')
 
         # Data files
         cfg.initialize()
 
         lf, df = utils.get_wgms_files()
-        self.assertTrue(os.path.exists(df))
+        assert os.path.exists(df)
 
         lf = utils.get_glathida_file()
-        self.assertTrue(os.path.exists(lf))
+        assert os.path.exists(lf)
 
     def test_file_extractor(self):
 
@@ -4590,6 +5433,23 @@ class TestDataFiles(unittest.TestCase):
         # Raise error if nothing to extract
         with pytest.raises(InvalidParamsError):
             utils.file_extractor(tmp_file)
+
+    def test_file_extractor_leaves_no_partial_file(self):
+        # a truncated archive fails half way through the extraction: no
+        # partial file may be left, or the next call would return it
+        tmp_file = os.path.join(cfg.PATHS['working_dir'], 'ftrunc.nc')
+        with open(tmp_file, 'wb') as f:
+            f.write(np.random.default_rng(0).bytes(2**20))
+        tmp_comp = tmp_file + '.bz2'
+        with open(tmp_file, 'rb') as f_in, bz2.open(tmp_comp, 'wb') as f:
+            shutil.copyfileobj(f_in, f)
+        with open(tmp_comp, 'r+b') as f:
+            f.truncate(os.path.getsize(tmp_comp) // 2)
+
+        with pytest.raises(EOFError):
+            utils.file_extractor(tmp_comp)
+        tmpdir = cfg.PATHS['tmp_dir']
+        assert not glob.glob(os.path.join(tmpdir, '*ftrunc.nc*'))
 
     def test_get_dataframe_from_file(self):
         wd = cfg.PATHS["working_dir"]
@@ -4633,126 +5493,118 @@ class TestDataFiles(unittest.TestCase):
         with pytest.raises(NotImplementedError):
             utils.get_geodetic_mb_dataframe(rgi_version='70C')
 
-    def test_srtmzone(self):
+    @pytest.mark.parametrize(
+        "lon_ex, lat_ex, expected",
+        [
+            ([-112, -112], [57, 57], ["14_01"]),
+            ([-72, -73], [-52, -53], ["22_23"]),
+            ([6, 14], [41, 48], sorted(["39_04", "38_03", "38_04", "39_03"])),
+        ],
+        ids=["canada", "patagonia", "alps"],
+    )
+    def test_srtm_zone(self, lon_ex, lat_ex, expected):
+        assert utils.srtm_zone(lon_ex=lon_ex, lat_ex=lat_ex) == expected
 
-        z = utils.srtm_zone(lon_ex=[-112, -112], lat_ex=[57, 57])
-        self.assertTrue(len(z) == 1)
-        self.assertEqual('14_01', z[0])
+    @pytest.mark.parametrize(
+        "lon_ex, lat_ex, expected",
+        [
+            (
+                [-112.1, -112.1],
+                [-57.1, -57.1],
+                ["S58/W110/TDM1_DEM__30_S58W113"],
+            ),
+            ([71, 71], [52, 52], ["N52/E070/TDM1_DEM__30_N52E071"]),
+            ([71, 71], [62, 62], ["N62/E070/TDM1_DEM__30_N62E070"]),
+            ([71, 71], [-82.1, -82.1], ["S83/E060/TDM1_DEM__30_S83E068"]),
+            (
+                [-1.3, 1.4],
+                [-1.3, 1.4],
+                sorted(
+                    [
+                        "N00/E000/TDM1_DEM__30_N00E000",
+                        "N00/E000/TDM1_DEM__30_N00E001",
+                        "N00/W000/TDM1_DEM__30_N00W001",
+                        "N00/W000/TDM1_DEM__30_N00W002",
+                        "N01/E000/TDM1_DEM__30_N01E000",
+                        "N01/E000/TDM1_DEM__30_N01E001",
+                        "N01/W000/TDM1_DEM__30_N01W001",
+                        "N01/W000/TDM1_DEM__30_N01W002",
+                        "S01/E000/TDM1_DEM__30_S01E000",
+                        "S01/E000/TDM1_DEM__30_S01E001",
+                        "S01/W000/TDM1_DEM__30_S01W001",
+                        "S01/W000/TDM1_DEM__30_S01W002",
+                        "S02/E000/TDM1_DEM__30_S02E000",
+                        "S02/E000/TDM1_DEM__30_S02E001",
+                        "S02/W000/TDM1_DEM__30_S02W001",
+                        "S02/W000/TDM1_DEM__30_S02W002",
+                    ]
+                ),
+            ),
+            # Tile widths change with latitude: three tiles, W145 in the middle
+            (
+                [-144.1, -143.9],
+                [60.5, 60.6],
+                [
+                    "N60/W140/TDM1_DEM__30_N60W144",
+                    "N60/W140/TDM1_DEM__30_N60W145",
+                    "N60/W140/TDM1_DEM__30_N60W146",
+                ],
+            ),
+        ],
+        ids=["s58", "n52", "n62-wide", "s83-wide", "equator-16", "alaska-3"],
+    )
+    def test_tandem_zone(self, lon_ex, lat_ex, expected):
+        assert utils.tandem_zone(lon_ex=lon_ex, lat_ex=lat_ex) == expected
 
-        z = utils.srtm_zone(lon_ex=[-72, -73], lat_ex=[-52, -53])
-        self.assertTrue(len(z) == 1)
-        self.assertEqual('22_23', z[0])
+    @pytest.mark.parametrize(
+        "lon_ex, lat_ex, expected",
+        [
+            ([137.5, 137.5], [-72.5, -72.5], ["ASTGTMV003_S73E137"]),
+            ([-95.5, -95.5], [30.5, 30.5], ["ASTGTMV003_N30W096"]),
+            (
+                [-96.5, -94.5],
+                [30.5, 30.5],
+                [
+                    "ASTGTMV003_N30W095",
+                    "ASTGTMV003_N30W096",
+                    "ASTGTMV003_N30W097",
+                ],
+            ),
+        ],
+        ids=["antarctica", "texas", "texas-3"],
+    )
+    def test_aster_zone(self, lon_ex, lat_ex, expected):
+        assert utils.aster_zone(lon_ex=lon_ex, lat_ex=lat_ex) == expected
 
-        # Alps
-        ref = sorted(['39_04', '38_03', '38_04', '39_03'])
-        z = utils.srtm_zone(lon_ex=[6, 14], lat_ex=[41, 48])
-        self.assertTrue(len(z) == 4)
-        self.assertEqual(ref, z)
+    @pytest.mark.parametrize(
+        "lon_ex, lat_ex, expected",
+        [
+            ([137.5, 137.5], [-72.5, -72.5], ["s73e137"]),
+            ([-95.5, -95.5], [30.5, 30.5], ["n30w096"]),
+            ([-96.5, -94.5], [30.5, 30.5], ["n30w095", "n30w096", "n30w097"]),
+        ],
+        ids=["antarctica", "texas", "texas-3"],
+    )
+    def test_nasadem_zone(self, lon_ex, lat_ex, expected):
+        assert utils.nasadem_zone(lon_ex=lon_ex, lat_ex=lat_ex) == expected
 
-    def test_tandemzone(self):
+    @pytest.mark.parametrize(
+        "lon_ex, lat_ex, kwargs, expected",
+        [
+            ([137.5, 137.5], [45, 45], {"zoom": 10}, ["10/903/368.tif"]),
+            ([137.5, 137.5], [45, 45], {"dx_meter": 110}, ["10/903/368.tif"]),
+            ([137.5, 137.5], [-45, -45], {"zoom": 10}, ["10/903/655.tif"]),
+            ([137.5, 137.5], [-45, -45], {"dx_meter": 110}, ["10/903/655.tif"]),
+        ],
+        ids=["north-zoom", "north-dx", "south-zoom", "south-dx"],
+    )
+    def test_mapzen_zone(self, lon_ex, lat_ex, kwargs, expected):
+        assert (
+            utils.mapzen_zone(lon_ex=lon_ex, lat_ex=lat_ex, **kwargs)
+            == expected
+        )
 
-        z = utils.tandem_zone(lon_ex=[-112.1, -112.1], lat_ex=[-57.1, -57.1])
-        self.assertTrue(len(z) == 1)
-        self.assertEqual('S58/W110/TDM1_DEM__30_S58W113', z[0])
-
-        z = utils.tandem_zone(lon_ex=[71, 71], lat_ex=[52, 52])
-        self.assertTrue(len(z) == 1)
-        self.assertEqual('N52/E070/TDM1_DEM__30_N52E071', z[0])
-
-        z = utils.tandem_zone(lon_ex=[71, 71], lat_ex=[62, 62])
-        self.assertTrue(len(z) == 1)
-        self.assertEqual('N62/E070/TDM1_DEM__30_N62E070', z[0])
-
-        z = utils.tandem_zone(lon_ex=[71, 71], lat_ex=[-82.1, -82.1])
-        self.assertTrue(len(z) == 1)
-        self.assertEqual('S83/E060/TDM1_DEM__30_S83E068', z[0])
-
-        ref = sorted(['N00/E000/TDM1_DEM__30_N00E000',
-                      'N00/E000/TDM1_DEM__30_N00E001',
-                      'N00/W000/TDM1_DEM__30_N00W001',
-                      'N00/W000/TDM1_DEM__30_N00W002',
-                      'N01/E000/TDM1_DEM__30_N01E000',
-                      'N01/E000/TDM1_DEM__30_N01E001',
-                      'N01/W000/TDM1_DEM__30_N01W001',
-                      'N01/W000/TDM1_DEM__30_N01W002',
-                      'S01/E000/TDM1_DEM__30_S01E000',
-                      'S01/E000/TDM1_DEM__30_S01E001',
-                      'S01/W000/TDM1_DEM__30_S01W001',
-                      'S01/W000/TDM1_DEM__30_S01W002',
-                      'S02/E000/TDM1_DEM__30_S02E000',
-                      'S02/E000/TDM1_DEM__30_S02E001',
-                      'S02/W000/TDM1_DEM__30_S02W001',
-                      'S02/W000/TDM1_DEM__30_S02W002'
-                      ])
-        z = utils.tandem_zone(lon_ex=[-1.3, 1.4], lat_ex=[-1.3, 1.4])
-        self.assertTrue(len(z) == len(ref))
-        self.assertEqual(ref, z)
-
-        z = utils.tandem_zone(lon_ex=[-144.1, -143.9], lat_ex=[60.5, 60.6])
-        self.assertTrue(len(z) == 3)
-        self.assertEqual('N60/W140/TDM1_DEM__30_N60W145', z[1])
-
-    def test_asterzone(self):
-
-        z = utils.aster_zone(lon_ex=[137.5, 137.5],
-                             lat_ex=[-72.5, -72.5])
-        self.assertTrue(len(z) == 1)
-        self.assertEqual('ASTGTMV003_S73E137', z[0])
-
-        z = utils.aster_zone(lon_ex=[-95.5, -95.5],
-                             lat_ex=[30.5, 30.5])
-        self.assertTrue(len(z) == 1)
-        self.assertEqual('ASTGTMV003_N30W096', z[0])
-
-        z = utils.aster_zone(lon_ex=[-96.5, -94.5],
-                             lat_ex=[30.5, 30.5])
-        self.assertTrue(len(z) == 3)
-        self.assertEqual('ASTGTMV003_N30W095', z[0])
-        self.assertEqual('ASTGTMV003_N30W096', z[1])
-        self.assertEqual('ASTGTMV003_N30W097', z[2])
-
-    def test_nasazone(self):
-
-        z = utils.nasadem_zone(lon_ex=[137.5, 137.5],
-                               lat_ex=[-72.5, -72.5])
-        self.assertTrue(len(z) == 1)
-        self.assertEqual('s73e137', z[0])
-
-        z = utils.nasadem_zone(lon_ex=[-95.5, -95.5],
-                               lat_ex=[30.5, 30.5])
-        self.assertTrue(len(z) == 1)
-        self.assertEqual('n30w096', z[0])
-
-        z = utils.nasadem_zone(lon_ex=[-96.5, -94.5],
-                               lat_ex=[30.5, 30.5])
-        self.assertTrue(len(z) == 3)
-        self.assertEqual('n30w095', z[0])
-        self.assertEqual('n30w096', z[1])
-        self.assertEqual('n30w097', z[2])
-
-    def test_mapzen_zone(self):
-
-        z = utils.mapzen_zone(lon_ex=[137.5, 137.5], lat_ex=[45, 45],
-                              zoom=10)
-        self.assertTrue(len(z) == 1)
-        self.assertEqual('10/903/368.tif', z[0])
-
-        z = utils.mapzen_zone(lon_ex=[137.5, 137.5], lat_ex=[45, 45],
-                              dx_meter=110)
-        self.assertTrue(len(z) == 1)
-        self.assertEqual('10/903/368.tif', z[0])
-
-        z = utils.mapzen_zone(lon_ex=[137.5, 137.5], lat_ex=[-45, -45],
-                              zoom=10)
-        self.assertTrue(len(z) == 1)
-        self.assertEqual('10/903/655.tif', z[0])
-
-        z = utils.mapzen_zone(lon_ex=[137.5, 137.5], lat_ex=[-45, -45],
-                              dx_meter=110)
-        self.assertTrue(len(z) == 1)
-        self.assertEqual('10/903/655.tif', z[0])
-
-        # Check the minimum zoom level
+    def test_mapzen_zone_min_zoom(self):
         dx = 200
         for lat in np.arange(10) * 10:
             z = utils.mapzen_zone(lon_ex=[137.5, 137.5], lat_ex=[lat, lat],
@@ -4762,117 +5614,134 @@ class TestDataFiles(unittest.TestCase):
                                   dx_meter=dx)
             assert int(z[0].split('/')[0]) > 9
 
-    def test_dem3_viewpano_zone(self):
+    @pytest.mark.parametrize(
+        "lon_ex, lat_ex, expected",
+        [
+            (-22.26, 66.16, ["ISL"]),
+            (17, 80, ["SVALBARD"]),
+            (-8, 71, ["JANMAYEN"]),
+            (60, 80, ["FJ"]),
+            (-7, 62, ["FAR"]),
+            (19, 74.5, ["BEAR"]),
+            (-1, 60.5, ["SHL"]),
+            (-30.733021, 82.930238, ["GL-North"]),
+            (-52, 70, ["GL-West"]),
+            (-43, 60, ["GL-South"]),
+            (-24.7, 69.8, ["GL-East"]),
+            (-127.592802, -74.479523, ["01-15"]),
+            (-60.648126, -72.383226, ["16-30"]),
+            (65.482151, -67.993527, ["31-45"]),
+            (166.878916, -71.670896, ["46-60"]),
+            ([-179.0, -178.0], [65.0, 65.0], ["Q01"]),
+            ([107, 107], [69, 69], ["R48"]),
+            (
+                [6, 14],
+                [41, 48],
+                sorted(
+                    [
+                        "K31",
+                        "K32",
+                        "K33",
+                        "L31",
+                        "L32",
+                        "L33",
+                        "M31",
+                        "M32",
+                        "M33",
+                    ]
+                ),
+            ),
+        ],
+        ids=[
+            "isl",
+            "svalbard",
+            "janmayen",
+            "fj",
+            "far",
+            "bear",
+            "shl",
+            "gl-north",
+            "gl-west",
+            "gl-south",
+            "gl-east",
+            "ant-01-15",
+            "ant-16-30",
+            "ant-31-45",
+            "ant-46-60",
+            "tile-q01",
+            "tile-r48",
+            "alps",
+        ],
+    )
+    def test_dem3_viewpano_zone(self, lon_ex, lat_ex, expected):
+        assert utils.dem3_viewpano_zone(lon_ex, lat_ex) == expected
 
-        lon_ex = -22.26
-        lat_ex = 66.16
-        assert utils.dem3_viewpano_zone(lon_ex, lat_ex) == ['ISL']
-
-        lon_ex = 17
-        lat_ex = 80
-        assert utils.dem3_viewpano_zone(lon_ex, lat_ex) == ['SVALBARD']
-
-        lon_ex = -8
-        lat_ex = 71
-        assert utils.dem3_viewpano_zone(lon_ex, lat_ex) == ['JANMAYEN']
-
-        lon_ex = 60
-        lat_ex = 80
-        assert utils.dem3_viewpano_zone(lon_ex, lat_ex) == ['FJ']
-
-        lon_ex = -7
-        lat_ex = 62
-        assert utils.dem3_viewpano_zone(lon_ex, lat_ex) == ['FAR']
-
-        lon_ex = 19
-        lat_ex = 74.5
-        assert utils.dem3_viewpano_zone(lon_ex, lat_ex) == ['BEAR']
-
-        lon_ex = -1
-        lat_ex = 60.5
-        assert utils.dem3_viewpano_zone(lon_ex, lat_ex) == ['SHL']
-
-        lon_ex = -30.733021
-        lat_ex = 82.930238
-        assert utils.dem3_viewpano_zone(lon_ex, lat_ex) == ['GL-North']
-
-        lon_ex = -52
-        lat_ex = 70
-        assert utils.dem3_viewpano_zone(lon_ex, lat_ex) == ['GL-West']
-
-        lon_ex = -43
-        lat_ex = 60
-        assert utils.dem3_viewpano_zone(lon_ex, lat_ex) == ['GL-South']
-
-        lon_ex = -24.7
-        lat_ex = 69.8
-        assert utils.dem3_viewpano_zone(lon_ex, lat_ex) == ['GL-East']
-
-        lon_ex = -22.26
-        lat_ex = 66.16
-        assert utils.dem3_viewpano_zone(lon_ex, lat_ex) == ['ISL']
-
-        lon_ex = -127.592802
-        lat_ex = -74.479523
-        assert utils.dem3_viewpano_zone(lon_ex, lat_ex) == ['01-15']
-
-        lat_ex = -72.383226
-        lon_ex = -60.648126
-        assert utils.dem3_viewpano_zone(lon_ex, lat_ex) == ['16-30']
-
-        lat_ex = -67.993527
-        lon_ex = 65.482151
-        assert utils.dem3_viewpano_zone(lon_ex, lat_ex) == ['31-45']
-
-        lat_ex = -71.670896
-        lon_ex = 166.878916
-        assert utils.dem3_viewpano_zone(lon_ex, lat_ex) == ['46-60']
-
-        # normal tile
-        z = utils.dem3_viewpano_zone([-179., -178.], [65., 65.])
-        self.assertTrue(len(z) == 1)
-        self.assertEqual('Q01', z[0])
-
-        # normal tile
-        z = utils.dem3_viewpano_zone([107, 107], [69, 69])
-        self.assertTrue(len(z) == 1)
-        self.assertEqual('R48', z[0])
-
-        # Alps
-        ref = sorted(['K31', 'K32', 'K33', 'L31', 'L32',
-                      'L33', 'M31', 'M32', 'M33'])
-        z = utils.dem3_viewpano_zone([6, 14], [41, 48])
-        self.assertTrue(len(z) == 9)
-        self.assertEqual(ref, z)
-
-    def test_copdemzone(self):
-        z = utils.copdem_zone([-77.6, -77.3], [-9.8, -9.5], 'COPDEM90')
-        self.assertTrue(len(z) == 1)
-        eurl = ('https://opentopography.s3.sdsc.edu/raster/COP90/COP90_hh/'
-                'Copernicus_DSM_30_S10_00_W078_00_DEM.tif')
-        self.assertEqual(eurl, z[0][0])
-        self.assertEqual('Copernicus_DSM_30_S10_00_W078_00_DEM', z[0][1])
-
-        z = utils.copdem_zone([-77.6, -77.3], [-9.8, -9.5], 'COPDEM30')
-        self.assertTrue(len(z) == 1)
-        eurl = ('https://opentopography.s3.sdsc.edu/raster/COP30/COP30_hh/'
-                'Copernicus_DSM_10_S10_00_W078_00_DEM.tif')
-        self.assertEqual(eurl, z[0][0])
-        self.assertEqual('Copernicus_DSM_10_S10_00_W078_00_DEM', z[0][1])
-
-        z = utils.copdem_zone([7.89, 8.12], [46.37, 46.59], 'COPDEM90')
-        self.assertTrue(len(z) == 2)
-        self.assertTrue('Copernicus_DSM_30_N46_00_E008_00_DEM' in
-                        [z[0][1], z[1][1]])
-        self.assertTrue('Copernicus_DSM_30_N46_00_E007_00_DEM' in
-                        [z[0][1], z[1][1]])
-
-        z = utils.copdem_zone([7.89, 8.12], [46.37, 46.59], 'COPDEM30')
-        self.assertTrue(len(z) == 2)
-        self.assertTrue('Copernicus_DSM_10_N46_00_E008_00_DEM' in
-                        [z[0][1], z[1][1]])
-        self.assertTrue('Copernicus_DSM_10_N46_00_E007_00_DEM' in
-                        [z[0][1], z[1][1]])
+    @pytest.mark.parametrize(
+        "lon_ex, lat_ex, source, expected",
+        [
+            (
+                [-77.6, -77.3],
+                [-9.8, -9.5],
+                "COPDEM90",
+                [
+                    (
+                        "https://opentopography.s3.sdsc.edu/raster/COP90/COP90_hh/"
+                        "Copernicus_DSM_30_S10_00_W078_00_DEM.tif",
+                        "Copernicus_DSM_30_S10_00_W078_00_DEM",
+                    )
+                ],
+            ),
+            (
+                [-77.6, -77.3],
+                [-9.8, -9.5],
+                "COPDEM30",
+                [
+                    (
+                        "https://opentopography.s3.sdsc.edu/raster/COP30/COP30_hh/"
+                        "Copernicus_DSM_10_S10_00_W078_00_DEM.tif",
+                        "Copernicus_DSM_10_S10_00_W078_00_DEM",
+                    )
+                ],
+            ),
+            (
+                [7.89, 8.12],
+                [46.37, 46.59],
+                "COPDEM90",
+                [
+                    (
+                        "https://opentopography.s3.sdsc.edu/raster/COP90/COP90_hh/"
+                        "Copernicus_DSM_30_N46_00_E007_00_DEM.tif",
+                        "Copernicus_DSM_30_N46_00_E007_00_DEM",
+                    ),
+                    (
+                        "https://opentopography.s3.sdsc.edu/raster/COP90/COP90_hh/"
+                        "Copernicus_DSM_30_N46_00_E008_00_DEM.tif",
+                        "Copernicus_DSM_30_N46_00_E008_00_DEM",
+                    ),
+                ],
+            ),
+            (
+                [7.89, 8.12],
+                [46.37, 46.59],
+                "COPDEM30",
+                [
+                    (
+                        "https://opentopography.s3.sdsc.edu/raster/COP30/COP30_hh/"
+                        "Copernicus_DSM_10_N46_00_E007_00_DEM.tif",
+                        "Copernicus_DSM_10_N46_00_E007_00_DEM",
+                    ),
+                    (
+                        "https://opentopography.s3.sdsc.edu/raster/COP30/COP30_hh/"
+                        "Copernicus_DSM_10_N46_00_E008_00_DEM.tif",
+                        "Copernicus_DSM_10_N46_00_E008_00_DEM",
+                    ),
+                ],
+            ),
+        ],
+        ids=["cop90-1tile", "cop30-1tile", "cop90-2tiles", "cop30-2tiles"],
+    )
+    def test_copdem_zone(self, lon_ex, lat_ex, source, expected):
+        assert utils.copdem_zone(lon_ex, lat_ex, source) == expected
 
     def test_is_dem_source_available(self):
         assert utils.is_dem_source_available('SRTM', [11, 11], [47, 47])
@@ -4933,20 +5802,20 @@ class TestDataFiles(unittest.TestCase):
         # init handler for dldir and ending 'foo'
         lru_foo1 = cfg.get_lru_handler(self.dldir, ending='.foo')
         # no maxsize specified: use default
-        self.assertTrue(lru_foo1.maxsize == cfg.PARAMS['lru_maxsize'])
+        assert lru_foo1.maxsize == cfg.PARAMS['lru_maxsize']
         # all files should exist
-        self.assertTrue(all([os.path.exists(f) for f in foo]))
+        assert all([os.path.exists(f) for f in foo])
 
         # init handler for dldir and ending bar
         cfg.get_lru_handler(self.dldir, maxsize=3, ending='.bar')
         # all files should exist
-        self.assertTrue(all([os.path.exists(b) for b in bar]))
+        assert all([os.path.exists(b) for b in bar])
 
         # update foo handler, decreasing maxsize should delete first file
         lru_foo2 = cfg.get_lru_handler(self.dldir, maxsize=2, ending='.foo')
-        self.assertFalse(os.path.exists(foo[0]))
-        self.assertTrue(os.path.exists(foo[1]))
-        self.assertTrue(os.path.exists(foo[2]))
+        assert not os.path.exists(foo[0])
+        assert os.path.exists(foo[1])
+        assert os.path.exists(foo[2])
         # but this should be the same handler instance as above
         assert lru_foo1 is lru_foo2
         lru_foo2.append('tessst')
@@ -4956,221 +5825,174 @@ class TestDataFiles(unittest.TestCase):
         assert 'tessst' in lru_foo2.files
         assert 'tessst' in lru_foo3.files
 
-        self.assertTrue(lru_foo1.maxsize == 2)
+        assert lru_foo1.maxsize == 2
 
         # And bar files should not be affected by decreased cache size of foo
-        self.assertTrue(all([os.path.exists(b) for b in bar]))
+        assert all([os.path.exists(b) for b in bar])
 
-    @pytest.mark.download
-    def test_srtmdownload(self):
-        from oggm.utils._downloads import _download_srtm_file
+    # Zones that exist and are small enough to download
+    @pytest.mark.parametrize(
+        "dl_func, zone",
+        [
+            pytest.param(
+                "_download_srtm_file",
+                "68_11",
+                marks=pytest.mark.download,
+                id="srtm",
+            ),
+            pytest.param(
+                "_download_nasadem_file",
+                "n01e119",
+                marks=pytest.mark.download,
+                id="nasadem",
+            ),
+            pytest.param(
+                "_download_tandem_file",
+                "N47/E010/TDM1_DEM__30_N47E011",
+                marks=[pytest.mark.download, pytest.mark.creds],
+                id="tandem",
+            ),
+            pytest.param(
+                "_download_copdem_file",
+                "https://opentopography.s3.sdsc.edu/raster/COP90/"
+                "COP90_hh/Copernicus_DSM_30_S10_00_W078_00_DEM.tif",
+                marks=pytest.mark.download,
+                id="copdem",
+            ),
+            pytest.param(
+                "_download_aster_file",
+                "ASTGTMV003_S73E137",
+                marks=pytest.mark.creds,
+                id="aster",
+            ),
+            pytest.param(
+                "_download_mapzen_file",
+                "10/903/368.tif",
+                marks=pytest.mark.download,
+                id="mapzen",
+            ),
+            pytest.param(
+                "_download_dem3_viewpano",
+                "L32",
+                marks=pytest.mark.download,
+                id="dem3-L32",
+            ),
+            pytest.param(
+                "_download_dem3_viewpano",
+                "U44",
+                marks=pytest.mark.download,
+                id="dem3-U44",
+            ),
+            pytest.param(
+                "_download_aw3d30_file",
+                "N000E105/N002E107",
+                marks=pytest.mark.download,
+                id="aw3d30-N000E105",
+            ),
+            pytest.param(
+                "_download_aw3d30_file",
+                "S085W050/S081W048",
+                marks=pytest.mark.download,
+                id="aw3d30-S085W050",
+            ),
+        ],
+    )
+    def test_dem_download(self, dl_func, zone):
+        dl_func = getattr(_downloads, dl_func)
+        assert os.path.exists(dl_func(zone))
+        assert os.path.exists(dl_func(zone))
 
-        # this zone does exist and file should be small enough for download
-        zone = '68_11'
-        fp = _download_srtm_file(zone)
-        self.assertTrue(os.path.exists(fp))
-        fp = _download_srtm_file(zone)
-        self.assertTrue(os.path.exists(fp))
-
-    @pytest.mark.download
-    def test_srtmdownloadfails(self):
-        from oggm.utils._downloads import _download_srtm_file
-
-        # this zone does not exist
-        zone = '41_20'
-        self.assertTrue(_download_srtm_file(zone) is None)
-
-    @pytest.mark.download
-    def test_nasadownload(self):
-        from oggm.utils._downloads import _download_nasadem_file
-
-        # this zone does exist and file should be small enough for download
-        zone = 'n01e119'
-        fp = _download_nasadem_file(zone)
-        self.assertTrue(os.path.exists(fp))
-        fp = _download_nasadem_file(zone)
-        self.assertTrue(os.path.exists(fp))
-
-    @pytest.mark.download
-    def test_nasademdownloadfails(self):
-        from oggm.utils._downloads import _download_nasadem_file
-
-        # this zone does not exist
-        zone = 'n80w100'
-        self.assertTrue(_download_nasadem_file(zone) is None)
-
-    @pytest.mark.download
-    @pytest.mark.creds
-    def test_tandemdownload(self):
-        from oggm.utils._downloads import _download_tandem_file
-
-        # this zone does exist and file should be small enough for download
-        zone = 'N47/E010/TDM1_DEM__30_N47E011'
-        fp = _download_tandem_file(zone)
-        self.assertTrue(os.path.exists(fp))
-        fp = _download_tandem_file(zone)
-        self.assertTrue(os.path.exists(fp))
-
-    @pytest.mark.download
-    @pytest.mark.creds
-    def test_tandemdownloadfails(self):
-        from oggm.utils._downloads import _download_tandem_file
-
-        # this zone does not exist, so it should return None
-        zone = 'N47/E010/TDM1_DEM__30_NxxExxx'
-        fp = _download_tandem_file(zone)
-        self.assertIsNone(fp)
-
-    @pytest.mark.download
-    def test_copdemdownload(self):
-        from oggm.utils._downloads import _download_copdem_file
-
-        # this zone does exist
-        cppfile, tilename = utils.copdem_zone([-77.6, -77.3], [-9.8, -9.5], 'COPDEM90')[0]
-        print(cppfile, tilename)
-        fp = _download_copdem_file(cppfile)
-        self.assertTrue(os.path.exists(fp))
-
-    @pytest.mark.creds
-    def test_asterdownload(self):
-        from oggm.utils._downloads import _download_aster_file
-
-        # this zone does exist and file should be small enough for download
-        zone = 'ASTGTMV003_S73E137'
-        fp = _download_aster_file(zone)
-        self.assertTrue(os.path.exists(fp))
-
-    @pytest.mark.download
-    def test_mapzen_download(self):
-        from oggm.utils._downloads import _download_mapzen_file
-
-        # this zone does exist and file should be small enough for download
-        zone = '10/903/368.tif'
-        fp = _download_mapzen_file(zone)
-        self.assertTrue(os.path.exists(fp))
+    # Zones that don't exist
+    @pytest.mark.parametrize(
+        "dl_func, zone",
+        [
+            pytest.param(
+                "_download_srtm_file",
+                "41_20",
+                marks=pytest.mark.download,
+                id="srtm",
+            ),
+            pytest.param(
+                "_download_nasadem_file",
+                "n80w100",
+                marks=pytest.mark.download,
+                id="nasadem",
+            ),
+            pytest.param(
+                "_download_tandem_file",
+                "N47/E010/TDM1_DEM__30_NxxExxx",
+                marks=[pytest.mark.download, pytest.mark.creds],
+                id="tandem",
+            ),
+            pytest.param(
+                "_download_aster_file",
+                "ASTGTMV003_S99E010",
+                marks=pytest.mark.creds,
+                id="aster",
+            ),
+            pytest.param(
+                "_download_dem3_viewpano",
+                "dummy",
+                marks=pytest.mark.download,
+                id="dem3",
+            ),
+        ],
+    )
+    def test_dem_download_fails(self, dl_func, zone):
+        assert getattr(_downloads, dl_func)(zone) is None
 
     @pytest.mark.download
     def test_gimp(self):
         fp, z = utils.get_topo_file([-25], [72], source='GIMP')
-        self.assertTrue(os.path.exists(fp[0]))
-        self.assertEqual(z, 'GIMP')
+        assert os.path.exists(fp[0])
+        assert z == 'GIMP'
 
     @pytest.mark.download
     def test_iceland(self):
         fp, z = utils.get_topo_file([-20, -20], [65, 65], source='DEM3')
-        self.assertTrue(os.path.exists(fp[0]))
-
-    @pytest.mark.creds
-    def test_asterdownloadfails(self):
-        from oggm.utils._downloads import _download_aster_file
-
-        # this zone does not exist
-        zone = 'ASTGTMV003_S99E010'
-        self.assertTrue(_download_aster_file(zone) is None)
+        assert os.path.exists(fp[0])
 
     @pytest.mark.download
     def test_download_histalp(self):
 
         from oggm.shop.histalp import get_histalp_file
         of = get_histalp_file('tmp')
-        self.assertTrue(os.path.exists(of))
+        assert os.path.exists(of)
         of = get_histalp_file('pre')
-        self.assertTrue(os.path.exists(of))
+        assert os.path.exists(of)
 
     @pytest.mark.download
-    def test_download_rgi5(self):
-
-        tmp = cfg.PATHS['rgi_dir']
-        cfg.PATHS['rgi_dir'] = os.path.join(self.dldir, 'rgi_extract')
-
-        of = utils.get_rgi_dir(version='5')
-        of = os.path.join(of, '01_rgi50_Alaska', '01_rgi50_Alaska.shp')
-        self.assertTrue(os.path.exists(of))
-
-        cfg.PATHS['rgi_dir'] = tmp
-
-    @pytest.mark.download
-    def test_download_rgi6(self):
-
-        tmp = cfg.PATHS['rgi_dir']
-        cfg.PATHS['rgi_dir'] = os.path.join(self.dldir, 'rgi_extract')
-
-        of = utils.get_rgi_dir(version='6')
-        of = os.path.join(of, '01_rgi60_Alaska', '01_rgi60_Alaska.shp')
-        self.assertTrue(os.path.exists(of))
-
-        cfg.PATHS['rgi_dir'] = tmp
+    @pytest.mark.parametrize(
+        "version, rel_shp",
+        [
+            ("5", "01_rgi50_Alaska/01_rgi50_Alaska.shp"),
+            ("6", "01_rgi60_Alaska/01_rgi60_Alaska.shp"),
+            ("61", "01_rgi61_Alaska/01_rgi61_Alaska.shp"),
+        ],
+        ids=["rgi5", "rgi6", "rgi61"],
+    )
+    def test_download_rgi(self, version, rel_shp, monkeypatch):
+        monkeypatch.setitem(
+            cfg.PATHS, "rgi_dir", os.path.join(self.dldir, "rgi_extract")
+        )
+        of = utils.get_rgi_dir(version=version)
+        assert os.path.exists(os.path.join(of, rel_shp))
 
     @pytest.mark.download
-    def test_download_rgi61(self):
-
-        tmp = cfg.PATHS['rgi_dir']
-        cfg.PATHS['rgi_dir'] = os.path.join(self.dldir, 'rgi_extract')
-
-        of = utils.get_rgi_dir(version='61')
-        of = os.path.join(of, '01_rgi61_Alaska', '01_rgi61_Alaska.shp')
-        self.assertTrue(os.path.exists(of))
-
-        cfg.PATHS['rgi_dir'] = tmp
-
-    @pytest.mark.download
-    def test_download_rgi60_intersects(self):
-
-        tmp = cfg.PATHS['rgi_dir']
-        cfg.PATHS['rgi_dir'] = os.path.join(self.dldir, 'rgi_extract')
-
-        of = utils.get_rgi_intersects_dir(version='6')
-        of = os.path.join(of, '01_rgi60_Alaska',
-                          'intersects_01_rgi60_Alaska.shp')
-        self.assertTrue(os.path.exists(of))
-
-        cfg.PATHS['rgi_dir'] = tmp
-
-    @pytest.mark.download
-    def test_download_rgi61_intersects(self):
-
-        tmp = cfg.PATHS['rgi_dir']
-        cfg.PATHS['rgi_dir'] = os.path.join(self.dldir, 'rgi_extract')
-
-        of = utils.get_rgi_intersects_dir(version='61')
-        of = os.path.join(of, '01_rgi61_Alaska',
-                          'intersects_01_rgi61_Alaska.shp')
-        self.assertTrue(os.path.exists(of))
-
-        cfg.PATHS['rgi_dir'] = tmp
-
-    @pytest.mark.download
-    def test_download_dem3_viewpano(self):
-        from oggm.utils._downloads import _download_dem3_viewpano
-
-        # this zone does exist and file should be small enough for download
-        zone = 'L32'
-        fp = _download_dem3_viewpano(zone)
-        self.assertTrue(os.path.exists(fp))
-        zone = 'U44'
-        fp = _download_dem3_viewpano(zone)
-        self.assertTrue(os.path.exists(fp))
-
-    @pytest.mark.download
-    def test_download_dem3_viewpano_fails(self):
-        from oggm.utils._downloads import _download_dem3_viewpano
-
-        # this zone does not exist
-        zone = 'dummy'
-        fp = _download_dem3_viewpano(zone)
-        self.assertTrue(fp is None)
-
-    @pytest.mark.download
-    def test_download_aw3d30(self):
-        from oggm.utils._downloads import _download_aw3d30_file
-
-        # this zone does exist and file should be small enough for download
-        zone = 'N000E105/N002E107'
-        fp = _download_aw3d30_file(zone)
-        self.assertTrue(os.path.exists(fp))
-        zone = 'S085W050/S081W048'
-        fp = _download_aw3d30_file(zone)
-        self.assertTrue(os.path.exists(fp))
+    @pytest.mark.parametrize(
+        "version, rel_shp",
+        [
+            ("6", "01_rgi60_Alaska/intersects_01_rgi60_Alaska.shp"),
+            ("61", "01_rgi61_Alaska/intersects_01_rgi61_Alaska.shp"),
+        ],
+        ids=["rgi60", "rgi61"],
+    )
+    def test_download_rgi_intersects(self, version, rel_shp, monkeypatch):
+        monkeypatch.setitem(
+            cfg.PATHS, "rgi_dir", os.path.join(self.dldir, "rgi_extract")
+        )
+        of = utils.get_rgi_intersects_dir(version=version)
+        assert os.path.exists(os.path.join(of, rel_shp))
 
     @pytest.mark.download
     def test_download_aw3d30_fails(self):
@@ -5179,7 +6001,8 @@ class TestDataFiles(unittest.TestCase):
 
         # this zone does not exist
         zone = 'N000E005/N000E005'
-        self.assertRaises(URLError, _download_aw3d30_file, zone)
+        with pytest.raises(URLError):
+            _download_aw3d30_file(zone)
 
     @pytest.mark.download
     def test_from_prepro(self):
@@ -5203,7 +6026,7 @@ class TestDataFiles(unittest.TestCase):
         workflow.execute_entity_task(tasks.glacier_masks, gdirs)
 
 
-class TestSkyIsFalling(unittest.TestCase):
+class TestSkyIsFalling:
 
     def test_projplot(self):
 
@@ -5227,11 +6050,19 @@ class TestSkyIsFalling(unittest.TestCase):
         np.testing.assert_allclose(lon, 70.75731, atol=1e-5)
 
 
-class TestELAComputation(unittest.TestCase):
+class TestELAComputation:
+
+    @pytest.fixture(autouse=True)
+    def _hef(self, hef_gdir, class_case_dir):
+        self.hef_gdir = hef_gdir
+        # compile_ela writes into working_dir, which init_hef points to
+        # at the shared base
+        cfg.PATHS['working_dir'] = class_case_dir
+
     def test_computing_ela(self):
         from oggm.core.massbalance import MonthlyTIModel, compute_ela
 
-        gdir = init_hef()
+        gdir = self.hef_gdir
 
         ys = 1990
         ye = 2000
@@ -5254,7 +6085,7 @@ class TestELAComputation(unittest.TestCase):
             assert ela.shape == (1 + (ye - ys),)
 
     def test_compile(self):
-        gdir = init_hef()
+        gdir = self.hef_gdir
 
         ys = 1990
         ye = 2000
@@ -5266,6 +6097,118 @@ class TestELAComputation(unittest.TestCase):
         ela2 = pd.read_parquet(fpath.replace('.csv', '.parquet'))
 
         assert_allclose(ela1, ela2, rtol=1e-3)
+
+
+@pytest.fixture
+def isolated_config(tmp_path, monkeypatch):
+    """Points ``cfg.oggm_static_paths`` at a config file in ``tmp_path``.
+
+    ``oggm_static_paths`` writes to the user's home and fills the global
+    ``cfg.PATHS``, so redirect the first and restore the second.
+    """
+    paths = dict(cfg.PATHS)
+    params = {k: cfg.PARAMS[k] for k in ("has_internet", "dl_cache_readonly")}
+    monkeypatch.setattr(cfg, "CONFIG_FILE", str(tmp_path / ".oggm_config"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    for var in (
+        "OGGM_DOWNLOAD_CACHE",
+        "OGGM_DOWNLOAD_CACHE_RO",
+        "OGGM_EXTRACT_DIR",
+        "OGGM_RGI_DIR",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    yield tmp_path
+    cfg.PATHS.clear()
+    cfg.PATHS.update(paths)
+    cfg.PARAMS.do_log = False
+    cfg.PARAMS.update(params)
+    cfg.PARAMS.do_log = True
+
+
+def _write_config(tmp_path, **extra):
+    lines = [f"{k} = {tmp_path / k}" for k in ("dl_cache_dir", "tmp_dir", "rgi_dir")]
+    lines += ["dl_cache_readonly = False", "has_internet = True"]
+    lines += [f"{k} = {v}" for k, v in extra.items()]
+    (tmp_path / ".oggm_config").write_text("\n".join(lines) + "\n")
+
+
+class TestStaticPaths:
+    def test_config_without_test_dir_loads(self, isolated_config):
+        _write_config(isolated_config)
+        cfg.oggm_static_paths()
+        assert cfg.PATHS["tmp_dir"] == str(isolated_config / "tmp_dir")
+
+    def test_config_with_test_dir_loads(self, isolated_config):
+        # Configs written before test_dir was dropped still have this key
+        _write_config(isolated_config, test_dir=isolated_config / "tests")
+        cfg.oggm_static_paths()
+        assert cfg.PATHS["tmp_dir"] == str(isolated_config / "tmp_dir")
+
+    def test_new_config_omits_test_dir(self, isolated_config):
+        from configobj import ConfigObj
+
+        cfg.oggm_static_paths()
+        written = ConfigObj(str(isolated_config / ".oggm_config"))
+        assert "tmp_dir" in written
+        assert "test_dir" not in written
+
+
+class TestHefBase:
+    def test_non_persistent_hef_gdir_base(self, hef_gdir_base, tmp_path_factory):
+        # check that base dirs are not persistent across sessions
+        basetemp = str(tmp_path_factory.getbasetemp())
+        assert hef_gdir_base.dir.startswith(basetemp)
+
+
+class TestColumbiaHelpers:
+
+    @pytest.mark.parametrize(
+        "init",
+        [
+            pytest.param(
+                lambda **kw: init_columbia_eb("eb", **kw), id="init_columbia_eb"
+            ),
+            pytest.param(
+                init_columbia, id="init_columbia", marks=pytest.mark.slow
+            ),
+        ],
+    )
+    def test_builds_in_base_dir(self, init, tmp_path):
+        # Builds in a persistent dir are reused by later tests and sessions
+        gdir = init(base_dir=str(tmp_path))
+        assert gdir.dir.startswith(str(tmp_path))
+
+
+class TestBuildHelpersRequireBaseDir:
+
+    @pytest.mark.parametrize(
+        "init",
+        [
+            pytest.param(funcs.init_hef, id="init_hef"),
+            pytest.param(funcs.init_columbia, id="init_columbia"),
+            pytest.param(
+                lambda: funcs.init_columbia_eb("eb"), id="init_columbia_eb"
+            ),
+        ],
+    )
+    def test_missing_base_dir_raises(self, init):
+        # A default would send builds to a dir that outlives the session
+        with pytest.raises(TypeError, match="base_dir"):
+            init()
+
+
+class TestCaseDirs:
+    """Tests that the case directories are temporary."""
+
+    # Files left in a persistent dir leak into later tests and sessions.
+    def test_case_dir_is_temporary(self, case_dir, tmp_path_factory):
+        assert case_dir.startswith(str(tmp_path_factory.getbasetemp()))
+
+    def test_class_case_dir_is_temporary(
+        self, class_case_dir, tmp_path_factory
+    ):
+        assert class_case_dir.startswith(str(tmp_path_factory.getbasetemp()))
 
 
 class TestShapefileTar:

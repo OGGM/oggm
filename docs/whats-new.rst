@@ -18,6 +18,12 @@ Enhancements
   (``prcp_default_gradient = 0``). The new parameters are in
   ``MB_GLOBAL_PARAMS`` and checked at run time against the calibration. The
   TI models also accept ``temp_default_gradient`` as argument.
+- ``oggm_prepro --dem-source`` (``run_prepro_levels(dem_source=...)``) also
+  takes the path or url of a table (.csv) giving the DEM of each glacier
+  (columns: glacier id, ``dem_source``), as written by the RGITOPO decision
+  step. Without ``--dem-source``, the default table of the RGI version is
+  used as before (``prepro_levels.DEFAULT_DEM_TABLES``), and a glacier
+  missing from the table is now a clear error.
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - New shop module ``oggm.shop.iceboost``: ``iceboost_to_gdir`` adds the
   IceBoost v2.0 ice thickness (and optionally its uncertainty) of a glacier
@@ -31,6 +37,30 @@ Enhancements
   ``mb_calibration_from_scalar_mb`` and ``mb_calibration_to_rmsd`` then
   dont read the flowlines and call ``get_specific_mb`` without
   geometry.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
+- Smaller output files: the flowline diagnostics (``fl_diagnostics``, also
+  the quantiles) and the ``gridded_simulation`` files of
+  ``distribute_thickness_from_simulation`` are now written as float32
+  (compressed), like the compiled run outputs and the gridded data. The
+  monthly hydro variables in ``model_diagnostics`` are now compressed. This
+  halves the size of ``fl_diagnostics`` and saves a third of
+  ``model_diagnostics`` for long runs with monthly hydro output. The model
+  geometry files, used to restart runs, stay as they are (float64). The
+  temporary files of the ``compile_*`` tasks are now deleted after merging.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
+- Smaller add-ons: ``utils.write_addon`` has a new
+  ``least_significant_digit`` kwarg, which rounds the variables of the
+  add-on before compressing them. It uses the option of the same name of
+  netCDF4-python: the values are rounded to a binary step at least as fine
+  as the number of decimals asked for (for 1 decimal, multiples of 1/16,
+  an error of at most 0.031), which leaves the last bits of the float32
+  values at zero and makes noisy data compress much better. The files stay
+  normal float32 netCDF files. ``oggm_prepro_addons`` now keeps one
+  decimal for the velocities and thicknesses, and two for the Hugonnet
+  dh/dt. The noisy products are much smaller (ITS_LIVE about 4x, Hugonnet
+  dh/dt about 3.5x, Millan velocity about 2x), and the binned values change
+  by less than 0.03 m (or m yr-1). The shop tasks are not affected
+  (:pull:`2073`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - Various performance improvements to the flowline model runs
   (:pull:`2024`, :pull:`2025`, :pull:`2026`).
@@ -59,9 +89,9 @@ Enhancements
   rounded to the nearest meter before being written to ``dem.tif`` and to
   ``gridded_data.nc`` (``topo``). This saves a lot of disk space for DEMs
   stored as floats (e.g. COPDEM). The data type is unchanged (float32).
-  The new ``PARAMS['round_smoothed_dem']`` (``True`` per default) does the 
-  same for ``topo_smoothed``: it saves about as much space again. 
-  This changes the results slightly. Set both to ``False`` to recover 
+  The new ``PARAMS['round_smoothed_dem']`` (``True`` per default) does the
+  same for ``topo_smoothed``: it saves about as much space again.
+  This changes the results slightly. Set both to ``False`` to recover
   the previous behavior (:pull:`2014`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - ``compute_downstream_line`` now also finds the domain exits located on
@@ -247,8 +277,8 @@ Enhancements
   newly created URLs use the 100-glacier bundles. Both RGI6 and RGI7 IDs are
   supported (:pull:`1925`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_
-- Some tests have been refactored from unittest to pytest. (:pull:`1925`,
-  :pull:`1936`).
+- All tests have been refactored from unittest to pytest, many are now
+  parametrised. (:pull:`1925`, :pull:`1936`, :pull:`2022`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_
 - Replaced `scipy.linalg.solve_banded` with `scipy.linalg.lapack.dgtsv` for
   solving linear systems with a tridiagonal matrix in `SemiImplicitModel`. This
@@ -286,12 +316,29 @@ Enhancements
   :pull:`1830`, :pull:`1831`, :pull:`1899`, :pull:`1916`, :pull:`1928`,
   :pull:`1939`, :pull:`1944`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
-- New ``mb_diagnostics.nc`` files to store the ``SfcTypeTIModel`` state at the
+- New ``mb_model_state.nc`` files to store the ``SfcTypeTIModel`` state at the
   end of a dynamic run. In particular, these files can be used to initialize the
   buckets again to continue a dynamic run (e.g. to run multiple projections, all
   starting from the same model state). It is also possible to store a
-  ``MultipleFlowlineMassBalance``, when working with multiple flowlines
-  (:pull:`1899`).
+  ``MultipleFlowlineMassBalance``, when working with multiple flowlines.
+  The files only store what is needed to continue a run (the bucket state
+  and the model parameters), not the history of the run: a model loaded with
+  ``load_from_file`` starts at the date of the saved buckets.
+  ``run_from_climate_data`` selects the file automatically when a
+  ``SfcTypeTIModel`` run is restarted with ``init_model_filesuffix``:
+  ``mb_model_state{init_model_filesuffix}.nc`` is used if it exists and if
+  its bucket state is valid for the start year of the run, otherwise the
+  buckets are rebuilt with a fresh spinup and a warning is logged (set
+  ``mb_model_state_filesuffix=False`` to switch this off). The file provides
+  the state of the buckets and the model options, while the mass balance
+  parameters (``melt_f``, ``temp_bias``, ``prcp_fac``, ``temp_melt``) are the
+  ones of the settings of the run (``settings_filesuffix``), which allows
+  sensitivity experiments which all start from the same state (see also the
+  ``settings_filesuffix`` kwarg of ``load_from_file``). To avoid restarts
+  from an outdated state, a run which replaces
+  ``model_geometry{output_filesuffix}.nc`` also deletes an existing
+  ``mb_model_state{output_filesuffix}.nc``
+  (:pull:`1899`, :pull:`2051`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - New model output variable ``mass_kg``, the total glacier mass. When using
   ``SfcTypeTIModel``, volume, mass and thickness diagnostics are further
@@ -347,13 +394,71 @@ Enhancements
   scratch when no ``--start-level`` is given (``--start-level 0`` is no
   longer accepted) (:pull:`1951`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_.
+- Add-ons: optional data (e.g. velocity or thickness products such as
+  IceBoost, GlaThiDa thickness observations) can be added to the glacier directories with
+  :py:func:`workflow.apply_addons`, whatever chain they were built from. An
+  add-on is matched to a glacier directory by its grid. Its variables are
+  added to ``gridded_data.nc`` (at any level from L1 to L4) and binned onto
+  the elevation band flowlines, and its files (e.g. the GlaThiDa points)
+  are copied to the glacier directory. Each add-on tree has an index of the
+  glaciers it has data for, so the others are skipped. The add-on trees are
+  made from the L1 directories with the new ``oggm_prepro_addons`` command
+  (:pull:`2011`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_ and
+  `Fabien Maussion <https://github.com/fmaussion>`_
+- New task :py:func:`tasks.bin_gridded_variables`, which bins gridded_data
+  variables onto existing elevation band flowlines, at any level from L2 on,
+  without touching the flowlines or their calibration (:pull:`2011`).
+  By `Fabien Maussion <https://github.com/fmaussion>`_
+- The prepro levels now ship ``gridded_data.nc`` variable by variable: a
+  level which adds or changes some variables (e.g. the centerline glacier
+  masks) ships only these, instead of the whole file (:pull:`2011`).
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - Documentation changes in ``docs/`` no longer trigger the entire test
   suite if the previous commit passed its tests (:pull:`2028`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_.
+- Adds a new ``DownloadOutageError`` exception, with a corresponding workflow to
+  indicate when this happens in pytest/GitHub Actions. This exception is raised
+  when a download fails due to a network outage, rather than a logic error
+  (:pull:`2012`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_
+- The test suite can now run in parallel on several cores with
+  `pytest-xdist <https://pytest-xdist.readthedocs.io>`_, e.g.
+  ``pytest -n 4 --dist worksteal oggm`` (``pytest-xdist`` is now part of the
+  ``tests`` extra). On 8 cores, the tests without ``--run-slow`` run in
+  4.5 minutes instead of 11. This is worth it for the entire suite or a
+  whole test module, not for a few tests, since each worker sets up its own
+  test data first. The tests then run in no fixed order. CI now runs every
+  test environment with one worker per core (:issue:`1917`, :pull:`2064`).
+  By `Fabien Maussion <https://github.com/fmaussion>`_
+- Test runs with ``--run-test-env`` (as on CI) now stop with an error if a
+  test has no ``test_env`` marker. These tests were silently skipped in every
+  CI job before (:issue:`2058`, :pull:`2064`).
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 
 Bug fixes
 ~~~~~~~~~
 
+- With multiprocessing, the worker processes did not share the lock that
+  protects the downloads and the extraction of the climate files (CRU,
+  HISTALP) - this is now fixed (:pull:`2064`).
+  By `Fabien Maussion <https://github.com/fmaussion>`_
+- With ``mb_elev_feedback='monthly'`` (or ``'always'``) and annual storage
+  (``store_monthly_step=False``, the default), the flowline diagnostic
+  ``climatic_mb`` was the January mass balance rate multiplied by the seconds
+  of the whole year, instead of the annual mass balance. ``flux_divergence``
+  is computed from it and was wrong as well, and so was the volume of a
+  ``fixed_geometry_spinup_yr`` period in the same configuration. These
+  outputs are now the sum of the 12 monthly mass balances, computed on the
+  surface at the start of the year. The glacier dynamics and all other
+  outputs were not affected, and results with the default
+  ``mb_elev_feedback='annual'`` are unchanged (:pull:`2052`).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
+- The gridded shop tasks (ITS_LIVE, Millan thickness and velocity,
+  Hugonnet, BedMachine, IceBoost) now raise an ``InvalidWorkflowError``
+  when the product covers the region but has no valid value on the glacier
+  grid, like they do when no file is found. (:pull:`2011`).
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - With ``SfcTypeTIModel``, the volume calibration of the inversion now
   matches ice + snow/firn to the reference volume. Before, only the ice was
   matched, and the dynamical model then added the snow/firn buckets on top
@@ -367,6 +472,30 @@ Bug fixes
   The ``ref_volume_m3`` observation is ice + firn. Results with other mass
   balance models are unchanged.
   By `Fabien Maussion <https://github.com/fmaussion>`_
+- The sliding fallback of ``calibrate_inversion_from_ref_table`` and
+  ``calibrate_inversion_from_volume`` (``apply_fs_on_mismatch=True``) is
+  fixed and changed. Before, it read the default Glen A from settings
+  that the first pass had overwritten with 10 times the default, so it
+  searched A in a wrong range and reported a Glen A factor that did not
+  match the A in use. It also used a fixed ``fs=5.7e-20``, and kept it
+  even when that made the glaciers too thin at the lowest A. Now, when the
+  glaciers are still too thick at the highest A, A stays at that value
+  and fs is calibrated between 0 and 5.7e-20. The calibrated fs is reported
+  (``df.attrs['fs']``, and ``inversion_glen_a_{rgi_reg}.json`` in the
+  preprocessing), so the calibration can be reproduced with
+  ``glen_a_factor`` and ``fs``. ``calibrate_inversion_from_volume`` now
+  also includes the firn volume when it decides to use sliding.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
+- ``find_inversion_calving_from_any_mb`` stored the surface slope at the
+  calving front as ``calving_front_slope`` in the glacier settings, which
+  overwrote the parameter of the same name (the slope of the ocean floor
+  beyond the front, default 0.05). ``init_present_time_glacier`` then used
+  the surface slope to extend the bed of tidewater glaciers. The diagnostic
+  is now called ``calving_front_surface_slope`` (in the settings, the
+  diagnostics and the output of the task), and the parameter
+  ``calving_front_bed_slope`` (see breaking changes below)
+  (:issue:`2041`, :pull:`2053`).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - :py:func:`utils.get_rgi_glacier_entities` now returns the glacier outlines
   in the same order as the input list of RGI ids. They were previously
   sorted by RGI region and by their order in the RGI files (:issue:`1005`).
@@ -466,10 +595,47 @@ Bug fixes
   ``error_during_run`` flags of the latter. Both files' attributes are now
   kept, the first file still winning on the keys they share (:pull:`1991`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
+- Tests no longer write to a shared file, test directories are no longer
+  persistent. This affects the test fixtures `hef_gdir`, `case_dir` and
+  `class_case_dir` (:pull:`2022`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_.
+- Truncated downloads are detected and re-downloaded. Fixed issue with urllib3
+  breaking retries. Temporary files left in the cache by a killed process are
+  deleted if a cache hit occurs after 24 hours (:pull:`2012`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_
 
 Breaking changes
 ~~~~~~~~~~~~~~~~
 
+- The default map projection of the glacier directories
+  (``cfg.PARAMS['map_proj']``) is now ``'utm'`` instead of ``'tmerc'``.
+  This is what the preprocessed directories have been using for a while.
+  UTM zones are only defined between 80°S and 84°N, which includes all
+  RGI6 and RGI7 glaciers. For custom outlines outside this band, set
+  ``map_proj`` back to ``'tmerc'``. Many tests still use ``'tmerc'`` so
+  that their reference values stay the same.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
+
+- The shop products are not part of the prepro levels anymore: they are
+  add-ons (see above). The ``--add-consensus-thickness``,
+  ``--add-itslive-velocity``, ``--add-millan-thickness``,
+  ``--add-millan-velocity``, ``--add-hugonnet-dhdt``, ``--add-bedmachine``
+  and ``--add-glathida`` flags of ``oggm_prepro`` (and the corresponding
+  ``run_prepro_levels`` kwargs) are replaced by ``oggm_prepro_addons``, and
+  the L2 directories don't hold these products or their binned values
+  anymore (:pull:`2011`).
+  By `Fabien Maussion <https://github.com/fmaussion>`_
+- ``shop.millan22.compile_millan_statistics`` is replaced by
+  ``compile_millan_thickness_statistics`` and
+  ``compile_millan_velocity_statistics``, one table per product, like the
+  other shop products (:pull:`2011`).
+  By `Fabien Maussion <https://github.com/fmaussion>`_
+- The geometry of the elevation band flowlines no longer depends on the
+  ``bin_variables`` of :py:func:`tasks.elevation_band_flowline`: an elevation
+  band without data for these variables is kept (with NaN values), where it
+  was dropped before. This changes the flowlines of a few glaciers computed
+  with ``bin_variables`` (:pull:`2011`).
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - ``mb_calibration_to_rmsd`` now compares the reference MB to the modelled
   MB of hydrological years (October to September in the northern
   hemisphere, April to March in the southern hemisphere, from
@@ -501,9 +667,9 @@ Breaking changes
   ``downstream_line`` file. Before, with a large default lambda, the bottom
   width was often clipped to ``PARAMS['downstream_min_bottom_width']``
   (renamed from ``PARAMS['trapezoid_min_bottom_width']``),
-  which made the valley too wide. On a sample of 100 Alpine glaciers, 
-  the median fitted lambda is about 10 for glaciers smaller than 0.1 km2 
-  and about 4 for glaciers larger than 2 km2. Directories processed with older 
+  which made the valley too wide. On a sample of 100 Alpine glaciers,
+  the median fitted lambda is about 10 for glaciers smaller than 0.1 km2
+  and about 4 for glaciers larger than 2 km2. Directories processed with older
   versions still use the default lambda downstream (:pull:`2034`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - The boolean flags of the ``oggm_prepro``, ``oggm_benchmark`` and
@@ -629,11 +795,20 @@ Breaking changes
   supported by ``read_store`` (:pull:`1908`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_.
 - New ``PARAMS['round_dem']`` and ``PARAMS['round_smoothed_dem']`` params
-  changed a bit the centerlines and downstream lines results. This is most 
+  changed a bit the centerlines and downstream lines results. This is most
   noticeable in the centerlines representation (:pull:`2014`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - OGGM now requires Python 3.12 or newer (:pull:`1951`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
+- The ``calving_front_slope`` parameter (the slope of the ocean floor beyond
+  the calving front) is renamed to ``calving_front_bed_slope``, to
+  distinguish it from the new ``calving_front_surface_slope`` diagnostic.
+  Setting the old name (in a parameter file or in ``cfg.PARAMS``) raises an
+  ``InvalidParamsError`` (:pull:`2053`).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
+- OGGM no longer uses or requires the ``test_dir`` entry in ``~/.oggm_config``.
+  Test helpers marked ``init_*`` in ``oggm.tests.funcs`` now require the keyword argument ``base_dir``, and ``get_test_dir`` has been removed (:pull:`2022`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_
 
 
 v1.6.3 (April 13, 2026)
