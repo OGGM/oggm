@@ -18,6 +18,14 @@ Enhancements
   (``prcp_default_gradient = 0``). The new parameters are in
   ``MB_GLOBAL_PARAMS`` and checked at run time against the calibration. The
   TI models also accept ``temp_default_gradient`` as argument.
+- Optional monthly temperature lapse rates in the TI models
+  (``temp_use_lapserates_clim``, switched off by default): 12 values, the
+  same for all years, stored in the glacier settings
+  (``temp_lapserates_clim``) by the new task ``process_lapserates_clim``
+  from a climatology of the ERA5 lapse rates (1979-2018). They can be used
+  with any climate data. The TI models also accept
+  ``temp_use_lapserates_clim`` as argument.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - ``oggm_prepro --dem-source`` (``run_prepro_levels(dem_source=...)``) also
   takes the path or url of a table (.csv) giving the DEM of each glacier
   (columns: glacier id, ``dem_source``), as written by the RGITOPO decision

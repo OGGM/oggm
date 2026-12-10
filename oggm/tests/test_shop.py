@@ -936,6 +936,22 @@ class Test_ecmwf:
                 np.testing.assert_allclose(t[1] - t[0], clim[m - 1] * 1000,
                                            rtol=1e-5)
 
+        # The kwargs override the settings
+        kw = dict(melt_f=5, temp_bias=0, prcp_fac=2, check_calib_params=False)
+        mb = MonthlyTIModel(gdir, temp_use_lapserates_clim=False, **kw)
+        assert not mb.temp_use_lapserates_clim
+        np.testing.assert_allclose(mb.grad, -0.0065)
+        mb = MonthlyTIModel(gdir, temp_use_lapserates_clim=False,
+                            temp_default_gradient=-0.005, **kw)
+        np.testing.assert_allclose(mb.grad, -0.005)
+        # A constant gradient can't be used with the monthly lapse rates
+        with pytest.raises(InvalidParamsError):
+            MonthlyTIModel(gdir, temp_default_gradient=-0.005, **kw)
+        gdir.settings['temp_use_lapserates_clim'] = False
+        mb = MonthlyTIModel(gdir, temp_use_lapserates_clim=True, **kw)
+        assert mb.temp_use_lapserates_clim
+        np.testing.assert_allclose(mb.grad, clim[mb.months - 1])
+
         # Not available for other datasets
         with pytest.raises(InvalidParamsError):
             tasks.process_lapserates_clim(gdir, dataset='ERA5L')

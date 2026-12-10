@@ -28,7 +28,36 @@ The parameter :math:`d_f` indicates the temperature sensitivity of the
 glacier, and it needs to be calibrated. :math:`d_f` is called ``melt_f`` (melt factor) in the OGGM code.
 The model needs to compute the temperature and precipitation at the altitude :math:`z` of the glacier
 grid points. The default is to use a fixed lapse rate of
--6.5K km :math:`^{-1}` and no gradient for precipitation.
+-6.5K km :math:`^{-1}` (``temp_default_gradient``) and no gradient for
+precipitation.
+
+Temperature lapse rate
+~~~~~~~~~~~~~~~~~~~~~~
+
+Optionally, the temperature can be computed with 12 monthly lapse rates
+:math:`\gamma_m` instead of the fixed one (``temp_use_lapserates_clim``,
+switched off by default):
+
+.. math::
+
+    T_i(z) = T_i^{clim} + \gamma_{m(i)} (z - z_{ref})
+
+where :math:`m(i)` is the calendar month of :math:`T_i` and :math:`z_{ref}`
+the reference height of the climate data. The same 12 values are used for
+every year. They are stored in the glacier settings
+(``temp_lapserates_clim``, January to December) by
+:py:func:`tasks.process_lapserates_clim`, which takes them from a monthly
+climatology of the ERA5 lapse rates (computed from the pressure levels,
+1979-2018 average, 0.25° grid). As they don't depend on the climate data,
+they can be used with any baseline climate (e.g. W5E5) and with the GCM
+data. You can also set your own values in the settings.
+
+.. note::
+
+    Changing the temperature or precipitation gradients requires a new
+    calibration. For the informed three-step calibration, use a temperature
+    bias file made with the same gradients. The relation used to decide on
+    the winter precipitation factor was derived with the default gradients.
 
 Precipitation gradient
 ~~~~~~~~~~~~~~~~~~~~~~
