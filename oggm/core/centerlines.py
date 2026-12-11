@@ -62,6 +62,11 @@ from oggm.exceptions import (InvalidParamsError, InvalidGeometryError,
 # Module logger
 log = logging.getLogger(__name__)
 
+# The local factors of the mass balance (see params.cfg). These are at the
+# same time the names of the attributes of the flowlines and the standard
+# names of the variables in the elevation band tables (and in gridded_data)
+LOCAL_FACTOR_NAMES = ('local_prcp_factors', 'local_melt_f_factors')
+
 # Variable needed later
 LABEL_STRUCT = np.array([[0, 1, 0],
                          [1, 1, 1],
@@ -130,6 +135,10 @@ class Centerline(object, metaclass=SuperclassMeta):
         self.flux = None  # Flux (kg m-2)
         self.flux_needs_correction = False  # whether this branch was baaad
         self.flux_out = None  # Flux (kg m-2) flowing out of the centerline
+        # Local factors of the mass balance, one value per grid point and
+        # constant in time (see LOCAL_FACTOR_NAMES). None: no data
+        self.local_prcp_factors = None
+        self.local_melt_f_factors = None
 
     def set_flows_to(self, other, check_tail=True, to_head=False):
         """Find the closest point in "other" and sets all the corresponding
@@ -2398,6 +2407,51 @@ def _bands_to_fixed_dx(df, var, dis_along_flowline, widths_m, dx_meter,
     return interp
 
 
+def _local_factors_on_fixed_dx(df, dis_along_flowline, widths_m, rgi_id=''):
+    """The local mass balance factors of the fixed dx flowline.
+
+    The factors are interpolated and then scaled so that their area
+    weighted mean is the same on the bands and on the flowline: with the
+    same climate everywhere, the glacier gets the same amount of snow (or
+    melt) from the factors of the flowline as from the ones of the bands.
+    Their total is not preserved as for the other binned variables: the
+    area of the flowline is the RGI area, not the area of the bands.
+
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        the elevation band flowline table
+    dis_along_flowline : ndarray
+        the points of the fixed dx flowline, see `_fixed_dx_points`
+    widths_m : ndarray
+        the widths of the fixed dx flowline
+    rgi_id : str
+        for the error message
+
+    Returns
+    -------
+    dict: the factors found in the table (see LOCAL_FACTOR_NAMES), on the
+    fixed dx flowline. A band without valid data has a factor of 1.
+    """
+    out = {}
+    for var in LOCAL_FACTOR_NAMES:
+        if var not in df:
+            continue
+        # No data means "nothing known": the factor is 1. Filled before the
+        # interpolation, which would spread the NaNs to the neighbours
+        vals = df[var].fillna(1.).values
+        if not np.all(np.isfinite(vals)) or np.any(vals < 0):
+            raise InvalidParamsError(f'({rgi_id}) the binned variable `{var}` '
+                                     'has to be finite and not negative.')
+        fac = np.interp(dis_along_flowline, df.index, vals)
+        mean_in = np.sum(vals * df['area'].values) / np.sum(df['area'].values)
+        mean_out = np.sum(fac * widths_m) / np.sum(widths_m)
+        if mean_out > 0:
+            fac *= mean_in / mean_out
+        out[var] = fac
+    return out
+
+
 @entity_task(log, writes=['elevation_band_flowline'])
 def elevation_band_flowline(gdir, bin_variables=None, preserve_totals=True):
     """Compute "squeezed" or "collapsed" glacier flowlines from Huss 2012.
@@ -2528,6 +2582,16 @@ def fixed_dx_elevation_band_flowline(gdir, bin_variables=None,
     onto a regular grid with the same dx as the one that OGGM would choose
     (cfg.PARAMS['flowline_dx'] * map_dx).
 
+    If the elevation band table has the local factors of the mass balance
+    (the columns ``local_prcp_factors`` and / or ``local_melt_f_factors``,
+    e.g. binned by `tasks.elevation_band_flowline`), they are interpolated
+    as well and stored in the flowline (attributes of the same name), also
+    when they are not listed in ``bin_variables``. Bands without valid data
+    get a factor of 1, and the area weighted mean of the factors is the
+    same on the flowline as on the bands (whatever ``preserve_totals``).
+    See ``use_local_prcp_factors`` and ``use_local_melt_f_factors`` in
+    ``params.cfg``.
+
     Parameters
     ----------
     gdir : :py:class:`oggm.GlacierDirectory`
@@ -2561,19 +2625,22 @@ def fixed_dx_elevation_band_flowline(gdir, bin_variables=None,
     # Additional vars
     if bin_variables is not None:
         bin_variables = utils.tolist(bin_variables)
+        preserve_totals = utils.tolist(preserve_totals,
+                                       length=len(bin_variables))
 
         # Check if there and do not raise when not available
         keep = []
-        for var in bin_variables:
+        keep_preserve = []
+        for var, do_p in zip(bin_variables, preserve_totals):
             if var in df:
                 keep.append(var)
+                keep_preserve.append(do_p)
             else:
                 log.warning('{}: var `{}` not found in gridded_data.'
                             ''.format(gdir.rgi_id, var))
         bin_variables = keep
+        preserve_totals = keep_preserve
 
-        preserve_totals = utils.tolist(preserve_totals,
-                                       length=len(bin_variables))
         odf = pd.DataFrame(index=dis_along_flowline)
         odf.index.name = 'dis_along_flowline'
         odf['widths_m'] = widths_m
@@ -2598,8 +2665,66 @@ def fixed_dx_elevation_band_flowline(gdir, bin_variables=None,
         fl.is_rectangular[-5:] = True
         fl.is_trapezoid[-5:] = False
 
+    # The local factors of the mass balance, if they were binned
+    local_factors = _local_factors_on_fixed_dx(df, dis_along_flowline,
+                                               widths_m, rgi_id=gdir.rgi_id)
+    for var, fac in local_factors.items():
+        setattr(fl, var, fac)
+
     gdir.write_store([fl], 'inversion_flowlines')
     gdir.add_to_diagnostics('flowline_type', 'elevation_band')
+
+
+@entity_task(log, writes=['inversion_flowlines'])
+def local_factors_to_flowlines(gdir):
+    """Store the binned local mass balance factors in the inversion flowline.
+
+    :py:func:`fixed_dx_elevation_band_flowline` does this when the flowline
+    is computed. This task is for factors which were binned afterwards with
+    :py:func:`bin_gridded_variables` (e.g. data added with an add-on to a
+    pre-processed directory), which does not touch the flowlines. It reads
+    the columns ``local_prcp_factors`` and ``local_melt_f_factors`` of the
+    elevation band table and sets the attributes of the same name of the
+    inversion flowline (``None`` for a factor which is not in the table).
+    Nothing else changes in the flowline.
+
+    The mass balance has to be calibrated again to use the factors (see
+    ``use_local_prcp_factors`` and ``use_local_melt_f_factors`` in
+    ``params.cfg``), and the model flowlines get them from
+    :py:func:`oggm.core.flowline.init_present_time_glacier`.
+
+    Parameters
+    ----------
+    gdir : :py:class:`oggm.GlacierDirectory`
+        where to write the data
+
+    Raises
+    ------
+    InvalidWorkflowError
+        if the glacier directory has no elevation band flowline (e.g.
+        centerlines), or if the inversion flowline does not match it.
+    """
+
+    if gdir.get_diagnostics().get('flowline_type') != 'elevation_band':
+        raise InvalidWorkflowError(
+            f'({gdir.rgi_id}) local_factors_to_flowlines needs elevation '
+            'band flowlines (computed by `elevation_band_flowline` and '
+            '`fixed_dx_elevation_band_flowline`).')
+
+    df = pd.read_csv(gdir.get_filepath('elevation_band_flowline'), index_col=0)
+    fls = gdir.read_store('inversion_flowlines')
+    fl = fls[-1]
+    dis_along_flowline = _fixed_dx_points(df, fl.dx * gdir.grid.dx)
+    if len(dis_along_flowline) != fl.nx:
+        raise InvalidWorkflowError(
+            f'({gdir.rgi_id}) the inversion flowline does not match the '
+            'elevation band flowline.')
+    local_factors = _local_factors_on_fixed_dx(df, dis_along_flowline,
+                                               fl.widths * gdir.grid.dx,
+                                               rgi_id=gdir.rgi_id)
+    for var in LOCAL_FACTOR_NAMES:
+        setattr(fl, var, local_factors.get(var))
+    gdir.write_store(fls, 'inversion_flowlines')
 
 
 @entity_task(log, writes=['elevation_band_flowline'])

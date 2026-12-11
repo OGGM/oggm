@@ -38,7 +38,8 @@ from oggm.core.massbalance import (MultipleFlowlineMassBalance,
                                    MonthlyTIModel,
                                    RandomMassBalance,
                                    SfcTypeTIModel)
-from oggm.core.centerlines import Centerline, line_order
+from oggm.core.centerlines import (Centerline, line_order,
+                                   LOCAL_FACTOR_NAMES)
 from oggm.core.inversion import (find_sia_flux_from_thickness,
                                  get_inversion_lambdas)
 
@@ -327,6 +328,11 @@ class Flowline(Centerline):
             pass
         ds['surface_h'] = (['x'], h)
         ds['bed_h'] = (['x'], self.bed_h)
+        # The local factors of the mass balance, when there are some
+        for name in LOCAL_FACTOR_NAMES:
+            fac = getattr(self, name, None)
+            if fac is not None:
+                ds[name] = (['x'], fac)
         ds.attrs['class'] = type(self).__name__
         ds.attrs['map_dx'] = self.map_dx
         ds.attrs['dx'] = self.dx
@@ -2793,6 +2799,7 @@ class SemiImplicitModel(FlowlineModel):
         # convert pure RectangularBedFlowline to TrapezoidalBedFlowline with
         # lambda = 0
         if isinstance(self.fls[0], RectangularBedFlowline):
+            rect_fl = self.fls[0]
             self.fls[0] = TrapezoidalBedFlowline(
                 line=self.fls[-1].line, dx=self.fls[-1].dx,
                 map_dx=self.fls[-1].map_dx, surface_h=self.fls[-1].surface_h,
@@ -2801,6 +2808,8 @@ class SemiImplicitModel(FlowlineModel):
                 water_level=self.fls[-1].water_level, gdir=None,
                 settings_filesuffix=settings_filesuffix,
             )
+            for name in LOCAL_FACTOR_NAMES:
+                setattr(self.fls[0], name, getattr(rect_fl, name, None))
 
         if isinstance(self.fls[0], MixedBedFlowline):
             if ~np.all(self.fls[0].is_trapezoid):
@@ -3698,13 +3707,19 @@ def flowline_from_dataset(ds):
     have = {'c', 'x', 'surface_h', 'linecoords', 'bed_h', 'z', 'p', 'n',
             'time', 'month', 'year', 'ts_width_m', 'ts_section',
             'ts_calving_bucket_m3'}
+    # Not arguments of the flowline classes: set after the instantiation
+    have.update(LOCAL_FACTOR_NAMES)
     missing_vars = set(ds.variables.keys()).difference(have)
     for k in missing_vars:
         data = ds[k].values
         if ds[k].dims[0] == 'z':
             data = data[0]
         args[k] = data
-    return cl(**args)
+    fl = cl(**args)
+    for name in LOCAL_FACTOR_NAMES:
+        if name in ds.variables:
+            setattr(fl, name, ds[name].values)
+    return fl
 
 
 def glacier_from_netcdf(path):
@@ -3955,6 +3970,15 @@ def init_present_time_glacier(gdir, settings_filesuffix='',
                                rgi_id=cl.rgi_id,
                                gdir=gdir,
                                settings_filesuffix=settings_filesuffix,)
+
+        # The local factors of the mass balance stay at their grid points.
+        # Where the flowline was extended (downstream line, calving front)
+        # nothing is known: the factor is 1
+        for name in LOCAL_FACTOR_NAMES:
+            fac = getattr(cl, name, None)
+            if fac is not None:
+                fac = np.append(fac, np.ones(nfl.nx - len(fac)))
+            setattr(nfl, name, fac)
 
         # Update attrs
         if cl.flows_to:
@@ -5148,12 +5172,14 @@ def run_with_hydro(gdir, settings_filesuffix='',
                         flt_yr = utils.date_to_floatyear(int(yr), m)
                         mb_out = mb_mod.get_monthly_mb(bin_elev, fl_id=fl_id,
                                                        year=flt_yr,
+                                                       fls=fmod.fls,
                                                        add_climate=True)
                         mb, temp, _, prcp, prcpsol = mb_out
                         seconds = mb_mod.sec_in_month(flt_yr)
                     else:
                         mb_out = mb_mod.get_annual_mb(bin_elev, fl_id=fl_id,
-                                                      year=yr, add_climate=True)
+                                                      year=yr, fls=fmod.fls,
+                                                      add_climate=True)
                         mb, temp, _, prcp, prcpsol = mb_out
                         seconds = mb_mod.sec_in_year(yr)
                 except ValueError as e:

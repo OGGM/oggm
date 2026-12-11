@@ -30,6 +30,7 @@ from oggm.utils import (SuperclassMeta, get_geodetic_mb_dataframe,
 from oggm.exceptions import (InvalidWorkflowError, InvalidParamsError,
                              MassBalanceCalibrationError)
 from oggm import entity_task, __version__
+from oggm.core.centerlines import LOCAL_FACTOR_NAMES
 
 # Module logger
 log = logging.getLogger(__name__)
@@ -50,6 +51,59 @@ MB_GLOBAL_PARAMS = ['temp_default_gradient',
                     'prcp_top_reduction_fac',
                     'prcp_top_reduction_min_zrange',
                     ]
+
+# The switches of the local factors (see params.cfg), with the name of the
+# flowline attribute holding the factors: `use_local_prcp_factors` for
+# `local_prcp_factors`, `use_local_melt_f_factors` for
+# `local_melt_f_factors`. A calibration done before they existed was done
+# without local factors.
+LOCAL_FACTOR_SWITCHES = {'use_' + name: name for name in LOCAL_FACTOR_NAMES}
+MB_GLOBAL_PARAMS += list(LOCAL_FACTOR_SWITCHES)
+
+
+def _get_local_factors(heights, fl_id=None, fls=None,
+                       use_local_prcp_factors=False,
+                       use_local_melt_f_factors=False):
+    """The local factors of a mass balance call.
+
+    The factors belong to the grid points of a flowline. They are therefore
+    used only if the call says which flowline the heights are for (``fls``
+    and ``fl_id``), and if this flowline has them.
+
+    Parameters
+    ----------
+    heights : array_like
+        the heights of the call: the grid points of the flowline
+    fl_id : int, optional
+        the index of the flowline in ``fls``
+    fls : list of flowlines, optional
+        the flowlines
+    use_local_prcp_factors, use_local_melt_f_factors : bool
+        the switches (see params.cfg)
+
+    Returns
+    -------
+    (local_prcp_factors, local_melt_f_factors): arrays of the length of
+    ``heights``, or None for the factors which are not used.
+    """
+    use = (use_local_prcp_factors, use_local_melt_f_factors)
+    if fls is None or fl_id is None or not any(use):
+        return None, None
+    fl = fls[fl_id]
+    out = []
+    for do_use, name in zip(use, LOCAL_FACTOR_SWITCHES.values()):
+        # getattr: flowlines stored before the factors existed
+        fac = getattr(fl, name, None) if do_use else None
+        if fac is not None:
+            fac = np.asarray(fac, dtype=np.float64)
+            if fac.shape != np.shape(heights):
+                raise InvalidParamsError(
+                    f'The flowline has {fac.size} `{name}` but the mass '
+                    f'balance is asked for {np.size(heights)} heights: with '
+                    '`fls` and `fl_id`, the heights have to be the grid '
+                    'points of the flowline.')
+        out.append(fac)
+    return tuple(out)
 
 
 class MassBalanceModel(object, metaclass=SuperclassMeta):
@@ -622,7 +676,18 @@ class LinearMassBalance(MassBalanceModel):
 
 
 class MonthlyTIModel(MassBalanceModel):
-    """Monthly temperature index model."""
+    """Monthly temperature index model.
+
+    If switched on (settings ``use_local_prcp_factors`` and
+    ``use_local_melt_f_factors``), the local factors of the flowlines are
+    used by ``get_annual_mb``, ``get_monthly_mb`` and their series when
+    these are called with the flowlines (``fls`` and ``fl_id``): the
+    heights are then the grid points of ``fls[fl_id]``, and its
+    ``local_prcp_factors`` multiply the solid precipitation, its
+    ``local_melt_f_factors`` the melt (flowlines without them: no factor).
+    Calls with heights only, the ``get_*_climate`` methods and ``get_ela``
+    never use them.
+    """
 
     def __init__(
         self,
@@ -786,10 +851,16 @@ class MonthlyTIModel(MassBalanceModel):
                   'prcp_top_reduction_min_zrange']:
             setattr(self, k, gdir.settings[k])
         self._prcp_top_reduction_zrange = prcp_top_reduction_zrange
+        # Local factors: used for the calls with flowlines which have them
+        for k in LOCAL_FACTOR_SWITCHES:
+            setattr(self, k, bool(gdir.settings[k]))
 
         # Check the climate related params to the GlacierDir to make sure
         if check_calib_params:
             mb_calib = self.calib_params['mb_global_params']
+            # calibrations from before the local factors: without them
+            mb_calib = {**{k: False for k in LOCAL_FACTOR_SWITCHES},
+                        **mb_calib}
             for k, v in mb_calib.items():
                 if v != getattr(self, k):
                     msg = ('You seem to use different mass balance parameters '
@@ -1019,6 +1090,73 @@ class MonthlyTIModel(MassBalanceModel):
         fac = 1 - (temp - self.temp_all_solid) / (self.temp_all_liq - self.temp_all_solid)
         return prcp * clip_array(fac, 0, 1)
 
+    def _get_mb_terms(self, tmelt, prcp, prcpsol, heights, fl_id=None,
+                      fls=None, **kwargs):
+        """The two terms of the temperature index equation.
+
+        This is where the local factors of the flowline are applied (see
+        ``use_local_prcp_factors`` and ``use_local_melt_f_factors`` in
+        params.cfg), if the call says which flowline the heights are for
+        (``fls`` and ``fl_id``). Without them the heights are just heights.
+
+        Parameters
+        ----------
+        tmelt, prcp, prcpsol : ndarray
+            the climate at the heights: 1D, or 2D (heights, time)
+        heights : array_like
+            the heights of the call
+        fl_id : int, optional
+            the index of the flowline in ``fls``
+        fls : list of flowlines, optional
+            the flowlines
+        **kwargs
+            ignored (other arguments of the mass balance call)
+
+        Returns
+        -------
+        (melt, prcp, prcpsol): the melt (``melt_f * tmelt``) and the solid
+        precipitation, both with their local factor, and the total
+        precipitation: the snow added or removed by the local factor is
+        added to it, the liquid precipitation does not change.
+        """
+        f_prcp, f_melt = _get_local_factors(
+            heights, fl_id=fl_id, fls=fls,
+            use_local_prcp_factors=self.use_local_prcp_factors,
+            use_local_melt_f_factors=self.use_local_melt_f_factors)
+        melt = self.melt_f * tmelt
+        if f_melt is not None:
+            melt = melt * (f_melt if melt.ndim == 1 else f_melt[:, np.newaxis])
+        if f_prcp is not None:
+            if prcpsol.ndim > 1:
+                f_prcp = f_prcp[:, np.newaxis]
+            prcp = prcp + (f_prcp - 1) * prcpsol
+            prcpsol = prcpsol * f_prcp
+        return melt, prcp, prcpsol
+
+    def get_ela(self, year=None, **kwargs):
+        """Get the equilibrium line altitude for a given year.
+
+        This is the ELA of the climatic mass balance: the mass balance is
+        computed at arbitrary heights, the local factors of the flowlines
+        (if any) are not used.
+
+        Parameters
+        ----------
+        year : array_like[float] or float, default None
+            Year, or a range of years in "floating year" convention.
+        **kwargs
+            Any other keyword argument accepted by ``self.get_annual_mb``
+            (``fl_id`` and ``fls`` are ignored).
+
+        Returns
+        -------
+        float or np.ndarray:
+            The equilibrium line altitude (ELA) in m.
+        """
+        kwargs.pop('fl_id', None)
+        kwargs.pop('fls', None)
+        return super().get_ela(year=year, **kwargs)
+
     @property
     def prcp_top_reduction_zrange(self):
         """(min, max) glacier elevation used for the top prcp reduction.
@@ -1239,7 +1377,9 @@ class MonthlyTIModel(MassBalanceModel):
         t, tmelt, prcp, prcpsol = self.get_monthly_climate(heights, year=year)
 
         # length of the month in days already considered in tmelt in get_monthly_climate
-        mb_month = prcpsol - self.melt_f * tmelt
+        melt, prcp, prcpsol = self._get_mb_terms(tmelt, prcp, prcpsol,
+                                                 heights, **kwargs)
+        mb_month = prcpsol - melt
         sec_in_month = self.sec_in_month(year=year)
         mb_month -= (self.bias * sec_in_month / self.sec_in_year(year=year))
         if add_climate:
@@ -1278,7 +1418,9 @@ class MonthlyTIModel(MassBalanceModel):
         # get tmelt for the entire month
         tmelt *= days_of_month
 
-        mb_annual = np.sum(prcpsol - self.melt_f * tmelt, axis=1)
+        melt, prcp, prcpsol = self._get_mb_terms(tmelt, prcp, prcpsol,
+                                                 heights, **kwargs)
+        mb_annual = np.sum(prcpsol - melt, axis=1)
         mb_annual = ((mb_annual - self.bias) / self.sec_in_year(year=year) /
                      self.ice_density)
         if add_climate:
@@ -1347,7 +1489,10 @@ class MonthlyTIModel(MassBalanceModel):
             _, tmelt, _, prcpsol = self._get_2d_climate_for_index(heights,
                                                                   pok[sl])
             tmelt = tmelt * days[sl]
-            mb = prcpsol - self.melt_f * tmelt
+            melt, _, prcpsol = self._get_mb_terms(tmelt, prcpsol, prcpsol,
+                                                  heights, fl_id=fl_id,
+                                                  fls=fls)
+            mb = prcpsol - melt
             mb -= self.bias * sec_in_month[sl] / sec_in_year[sl]
             out[:, sl] = mb / sec_in_month[sl] / self.ice_density
         return out
@@ -1378,7 +1523,10 @@ class MonthlyTIModel(MassBalanceModel):
             _, tmelt, _, prcpsol = self._get_2d_climate_for_index(
                 heights, pok[sl].ravel())
             tmelt = tmelt * days[sl].ravel()
-            mb = prcpsol - self.melt_f * tmelt
+            melt, _, prcpsol = self._get_mb_terms(tmelt, prcpsol, prcpsol,
+                                                  heights, fl_id=fl_id,
+                                                  fls=fls)
+            mb = prcpsol - melt
             mb = mb.reshape(len(heights), n, 12).sum(axis=2)
             out[:, sl] = (mb - self.bias) / sec_in_year[sl] / self.ice_density
         return out
@@ -1633,7 +1781,9 @@ class DailyTIModel(MonthlyTIModel):
         """
         t, tmelt, prcp, prcpsol = self.get_daily_climate(heights, year=year)
 
-        mb_daily = prcpsol - self.melt_f * tmelt
+        melt, prcp, prcpsol = self._get_mb_terms(tmelt, prcp, prcpsol,
+                                                 heights, **kwargs)
+        mb_daily = prcpsol - melt
         mb_daily -= (self.bias * SEC_IN_DAY / self.sec_in_year(year=year))
 
         if add_climate:
@@ -1675,8 +1825,9 @@ class DailyTIModel(MonthlyTIModel):
         """
         t, tmelt, prcp, prcpsol = self._get_2d_monthly_climate(heights, year)
 
-        mb_month = np.sum(prcpsol - self.melt_f * tmelt,
-                          axis=1)
+        melt, prcp, prcpsol = self._get_mb_terms(tmelt, prcp, prcpsol,
+                                                 heights, **kwargs)
+        mb_month = np.sum(prcpsol - melt, axis=1)
         sec_in_month = self.sec_in_month(year=year)
         mb_month -= (self.bias * sec_in_month / self.sec_in_year(year=year))
 
@@ -1720,8 +1871,9 @@ class DailyTIModel(MonthlyTIModel):
         """
         t, tmelt, prcp, prcpsol = self._get_2d_annual_climate(heights, year)
 
-        mb_annual = np.sum(prcpsol - self.melt_f * tmelt,
-                           axis=1)
+        melt, prcp, prcpsol = self._get_mb_terms(tmelt, prcp, prcpsol,
+                                                 heights, **kwargs)
+        mb_annual = np.sum(prcpsol - melt, axis=1)
         mb_annual = ((mb_annual - self.bias) / self.sec_in_year(year=year) /
                      self.ice_density)
 
@@ -1830,7 +1982,13 @@ class SfcTypeTIModel(MassBalanceModel):
             The flowline for defining the grid-points. If None, the flowline
             defined in `use_main_fl_from` is used. During all consecutive calls
             it is always checked the length of provided heights equals the
-            length of the grid-points of the flowline.
+            length of the grid-points of the flowline. If the flowline has
+            local factors (``local_prcp_factors``, ``local_melt_f_factors``)
+            and they are switched on in the settings, they are used for all
+            climate steps of the model: ``local_prcp_factors`` for the solid
+            precipitation added to the buckets, ``local_melt_f_factors`` for
+            the melt of ice only (it is meant for the ice surface, e.g. a
+            debris cover: snow and firn melt without it).
         use_main_fl_from: str, default 'inversion_flowlines'
             If the main flowline of 'inversion_flowlines' or 'model_flowlines'
             should be used. If fl is provided this is ignored.
@@ -1965,6 +2123,23 @@ class SfcTypeTIModel(MassBalanceModel):
                 raise InvalidParamsError("We need a flowline or height bins "
                                          "(hbins) for defining the number of "
                                          "buckets we want to compute!")
+
+        # The local factors (see params.cfg). The buckets belong to the grid
+        # points of the flowline, and so do the factors: they are taken from
+        # the flowline here and used for all climate steps (also the spinup),
+        # whatever the mass balance is called with afterwards. None without
+        # a flowline (hbins), without factors or when switched off.
+        for k, name in LOCAL_FACTOR_SWITCHES.items():
+            fac = None
+            if _fl is not None and getattr(self.mbmod, k, False):
+                fac = getattr(_fl, name, None)
+            if fac is not None:
+                fac = np.array(fac, dtype=np.float64)
+                if fac.shape != (_fl.nx,):
+                    raise InvalidParamsError(
+                        f'The flowline has {_fl.nx} grid points but '
+                        f'{fac.size} `{name}`.')
+            setattr(self, name, fac)
 
         # create labels for the grid_points and define heights used during spinup
         if _fl is not None:
@@ -2290,6 +2465,16 @@ class SfcTypeTIModel(MassBalanceModel):
         """The climate is the one of the underlying mb model."""
         return self.mbmod.get_annual_climate(heights, year=year)
 
+    def _add_local_climate(self, t, tmelt, prcp, prcpsol):
+        # The climate returned with the mass balance (add_climate): as for
+        # the TI models, the snow is the one the mass balance gets (with the
+        # local factor), the liquid precipitation does not change
+        f_prcp = self.local_prcp_factors
+        if f_prcp is not None:
+            prcp = prcp + (f_prcp - 1) * prcpsol
+            prcpsol = prcpsol * f_prcp
+        return t, tmelt, prcp, prcpsol
+
     def set_melt_f_buckets(self):
         """Set the melt factor for each bucket."""
         if self.melt_f_change == "linear":
@@ -2403,6 +2588,11 @@ class SfcTypeTIModel(MassBalanceModel):
             raise NotImplementedError(
                 f"climate_resolution: {self.climate_resolution}")
 
+        # the local factor of the snow at the grid points. The one of the
+        # melt is for the ice only (see below)
+        if self.local_prcp_factors is not None:
+            prcpsol = prcpsol * self.local_prcp_factors
+
         # now we use tmelt for melting the buckets in order, the following
         # algorithm is optimized for np arrays smaller to shape (1000, 72),
         # which corresponds to 1000 flowline grid points and 72 buckets (= 6
@@ -2462,6 +2652,11 @@ class SfcTypeTIModel(MassBalanceModel):
                               melt_f_buckets_firn[-1])
             # _melt_f_buckets_np[0, -1] is ice melt_f
             ice_melt_kg_m2 = remaining_tfm * self._melt_f_buckets_np[0, -1]
+            # the local factor of the melt is the one of the ice surface
+            # (e.g. debris cover): snow and firn melt as everywhere
+            if self.local_melt_f_factors is not None:
+                ice_melt_kg_m2 = (ice_melt_kg_m2 * self.local_melt_f_factors[
+                    all_melted_grid_points])
             # we use -= here because there could be some newly formed ice
             # already in the ice bucket after aging
             self.mb_buckets_np[all_melted_grid_points, -1] -= ice_melt_kg_m2
@@ -2866,8 +3061,9 @@ class SfcTypeTIModel(MassBalanceModel):
             # because of the use of different climate resolutions we always need
             # to make a distinct call here, even it is potentially already
             # called in _apply_climate_step_and_aging_to_buckets
-            t, tmelt, prcp, prcpsol = self.mbmod.get_annual_climate(
-                heights=self._stored_heights(year), year=year)
+            t, tmelt, prcp, prcpsol = self._add_local_climate(
+                *self.mbmod.get_annual_climate(
+                    heights=self._stored_heights(year), year=year))
             return annual_mb, t, tmelt, prcp, prcpsol
         else:
             return annual_mb
@@ -2951,8 +3147,9 @@ class SfcTypeTIModel(MassBalanceModel):
             # because of the use of different climate resolutions we always need
             # to make a distinct call here, even it is potentially already
             # called in _apply_climate_step_and_aging_to_buckets
-            t, tmelt, prcp, prcpsol = self.mbmod.get_monthly_climate(
-                heights=self._stored_heights(year), year=year)
+            t, tmelt, prcp, prcpsol = self._add_local_climate(
+                *self.mbmod.get_monthly_climate(
+                    heights=self._stored_heights(year), year=year))
             return monthly_mb, t, tmelt, prcp, prcpsol
         else:
             return monthly_mb
@@ -3042,8 +3239,9 @@ class SfcTypeTIModel(MassBalanceModel):
             # because of the use of different climate resolutions we always need
             # to make a distinct call here, even it is potentially already
             # called in _apply_climate_step_and_aging_to_buckets
-            t, tmelt, prcp, prcpsol = self.mbmod.get_daily_climate(
-                heights=self._stored_heights(year), year=year)
+            t, tmelt, prcp, prcpsol = self._add_local_climate(
+                *self.mbmod.get_daily_climate(
+                    heights=self._stored_heights(year), year=year))
             return daily_mb, t, tmelt, prcp, prcpsol
         else:
             return daily_mb
@@ -3187,6 +3385,14 @@ class SfcTypeTIModel(MassBalanceModel):
                 dims=['bucket_date'],
                 attrs={'long_name': 'float years for which buckets are stored'},
             )
+
+        # the local factors the buckets were computed with
+        for name in LOCAL_FACTOR_SWITCHES.values():
+            fac = getattr(self, name, None)
+            if fac is not None:
+                data_vars[name] = xr.DataArray(
+                    fac, dims=['grid_point'],
+                    attrs={'long_name': f'{name} of the grid points'})
 
         if self.hbins is not None:
             data_vars['hbins'] = xr.DataArray(
@@ -3428,6 +3634,14 @@ class SfcTypeTIModel(MassBalanceModel):
             # Restore exact grid labels
             model.buckets_grid_point_label = saved_grid_label
 
+            # The local factors of the grid points: the model is built
+            # without the flowline, they come from the file (also when
+            # other settings are given: they belong to the saved state)
+            for name in LOCAL_FACTOR_SWITCHES.values():
+                if name in ds:
+                    setattr(model, name,
+                            ds[name].values.astype(np.float64))
+
             # _init_buckets already placed saved_mb_buckets[:,:-1] into
             # mb_buckets_np via spinup_buckets and set mb_buckets_year = ys.
             # Override with the full saved array (ice column included).
@@ -3532,9 +3746,7 @@ class ConstantMassBalance(MassBalanceModel):
 
     @temp_bias.setter
     def temp_bias(self, value):
-        for attr_name in ['_lazy_interp_yr', '_lazy_interp_m']:
-            if hasattr(self, attr_name):
-                delattr(self, attr_name)
+        self._reset_interp()
         self.mbmod.temp_bias = value
 
     @property
@@ -3544,10 +3756,15 @@ class ConstantMassBalance(MassBalanceModel):
 
     @prcp_fac.setter
     def prcp_fac(self, value):
-        for attr_name in ['_lazy_interp_yr', '_lazy_interp_m']:
+        self._reset_interp()
+        self.mbmod.prcp_fac = value
+
+    def _reset_interp(self):
+        # The interpolators are computed again when needed
+        for attr_name in ['_lazy_interp_yr', '_lazy_interp_m',
+                          '_lazy_interp_terms_yr', '_lazy_interp_terms_m']:
             if hasattr(self, attr_name):
                 delattr(self, attr_name)
-        self.mbmod.prcp_fac = value
 
     @property
     def bias(self):
@@ -3579,6 +3796,61 @@ class ConstantMassBalance(MassBalanceModel):
                 mb_on_h += mb
             interp_m.append(interp1d(self.hbins, mb_on_h / len(self.years)))
         return interp_m
+
+    # The local factors of the flowlines belong to grid points and not to
+    # heights: they cannot be part of the interpolated mass balance. They
+    # are applied after the interpolation, to the two terms of the
+    # temperature index equation (accumulation and melt), which are
+    # interpolated as well when needed.
+
+    def _terms_on_hbins(self, yrs, climate_function, seconds_function):
+        # (accumulation, melt) averaged over the period (m of ice s-1)
+        acc = self.hbins * 0.
+        melt = self.hbins * 0.
+        for yr in yrs:
+            _, tmelt, _, prcpsol = climate_function(self.hbins, year=yr)
+            fac = seconds_function(yr) * self.mbmod.ice_density
+            acc += prcpsol / fac
+            melt += self.mbmod.melt_f * tmelt / fac
+        return (interp1d(self.hbins, acc / len(yrs)),
+                interp1d(self.hbins, melt / len(yrs)))
+
+    @lazy_property
+    def interp_terms_yr(self):
+        return self._terms_on_hbins(self.years, self.mbmod.get_annual_climate,
+                                    self.mbmod.sec_in_year)
+
+    @lazy_property
+    def interp_terms_m(self):
+        return [self._terms_on_hbins(date_to_floatyear(self.years, m),
+                                     self.mbmod.get_monthly_climate,
+                                     self.mbmod.sec_in_month)
+                for m in np.arange(12) + 1]
+
+    def _get_local_factors(self, heights, fl_id=None, fls=None, **kwargs):
+        # see _get_local_factors: None without flowlines and their factors
+        mbmod = self.mbmod
+        return _get_local_factors(
+            heights, fl_id=fl_id, fls=fls,
+            **{k: getattr(mbmod, k, False) for k in LOCAL_FACTOR_SWITCHES})
+
+    @staticmethod
+    def _add_local_terms(mb, heights, factors, interp_terms):
+        f_prcp, f_melt = factors
+        if f_prcp is not None:
+            mb = mb + (f_prcp - 1) * interp_terms[0](heights)
+        if f_melt is not None:
+            mb = mb - (f_melt - 1) * interp_terms[1](heights)
+        return mb
+
+    @staticmethod
+    def _add_local_climate(prcp, prcpsol, factors):
+        # as in MonthlyTIModel._get_mb_terms
+        f_prcp = factors[0]
+        if f_prcp is not None:
+            prcp = prcp + (f_prcp - 1) * prcpsol
+            prcpsol = prcpsol * f_prcp
+        return prcp, prcpsol
 
     def is_year_valid(self, year):
         return True
@@ -3647,15 +3919,26 @@ class ConstantMassBalance(MassBalanceModel):
 
     def get_monthly_mb(self, heights, year=None, add_climate=False, **kwargs):
         yr, m = floatyear_to_date(year)
+        mb = self.interp_m[m-1](heights)
+        factors = self._get_local_factors(heights, **kwargs)
+        if any(f is not None for f in factors):
+            mb = self._add_local_terms(mb, heights, factors,
+                                       self.interp_terms_m[m-1])
         if add_climate:
             t, tmelt, prcp, prcpsol = self.get_monthly_climate(heights, year=year)
-            return self.interp_m[m-1](heights), t, tmelt, prcp, prcpsol
-        return self.interp_m[m-1](heights)
+            prcp, prcpsol = self._add_local_climate(prcp, prcpsol, factors)
+            return mb, t, tmelt, prcp, prcpsol
+        return mb
 
     def get_annual_mb(self, heights, year=None, add_climate=False, **kwargs):
         mb = self.interp_yr(heights)
+        factors = self._get_local_factors(heights, **kwargs)
+        if any(f is not None for f in factors):
+            mb = self._add_local_terms(mb, heights, factors,
+                                       self.interp_terms_yr)
         if add_climate:
             t, tmelt, prcp, prcpsol = self.get_annual_climate(heights)
+            prcp, prcpsol = self._add_local_climate(prcp, prcpsol, factors)
             return mb, t, tmelt, prcp, prcpsol
         return mb
 
@@ -3918,7 +4201,8 @@ class UncertainMassBalance(MassBalanceModel):
         self.mbmod.prcp_fac = self._get_state_prcp(year) + _p
         self.mbmod.bias = self._get_state_bias(year) + _b
         try:
-            out = self.mbmod.get_annual_mb(heights, year=year, fl_id=fl_id)
+            out = self.mbmod.get_annual_mb(heights, year=year, fl_id=fl_id,
+                                           fls=kwargs.get('fls'))
         except BaseException:
             self.mbmod.temp_bias = _t
             self.mbmod.prcp_fac = _p
@@ -4107,6 +4391,7 @@ class MultipleFlowlineMassBalance(MassBalanceModel):
 
         return self.flowline_mb_models[fl_id].get_daily_mb(heights,
                                                            year=year,
+                                                           fl_id=fl_id,
                                                            **kwargs)
 
     def get_monthly_mb(self, heights, year=None, fl_id=None, **kwargs):
@@ -4117,6 +4402,7 @@ class MultipleFlowlineMassBalance(MassBalanceModel):
 
         return self.flowline_mb_models[fl_id].get_monthly_mb(heights,
                                                              year=year,
+                                                             fl_id=fl_id,
                                                              **kwargs)
 
     def get_annual_mb(self, heights, year=None, fl_id=None, **kwargs):
@@ -4127,6 +4413,7 @@ class MultipleFlowlineMassBalance(MassBalanceModel):
 
         return self.flowline_mb_models[fl_id].get_annual_mb(heights,
                                                             year=year,
+                                                            fl_id=fl_id,
                                                             **kwargs)
 
     def has_fast_mb_series(self, time_resolution='annual'):
@@ -4138,14 +4425,14 @@ class MultipleFlowlineMassBalance(MassBalanceModel):
             raise ValueError('`fl_id` is required for '
                              'MultipleFlowlineMassBalance!')
         return self.flowline_mb_models[fl_id].get_monthly_mb_series(
-            heights, years, fls=fls)
+            heights, years, fl_id=fl_id, fls=fls)
 
     def get_annual_mb_series(self, heights, years, fl_id=None, fls=None):
         if fl_id is None:
             raise ValueError('`fl_id` is required for '
                              'MultipleFlowlineMassBalance!')
         return self.flowline_mb_models[fl_id].get_annual_mb_series(
-            heights, years, fls=fls)
+            heights, years, fl_id=fl_id, fls=fls)
 
     def _get_mb_on_flowlines(self, fls=None, year=None, mb_call=None):
         if fls is None:
@@ -4158,7 +4445,7 @@ class MultipleFlowlineMassBalance(MassBalanceModel):
             h = fl.surface_h
             heights = np.append(heights, h)
             widths = np.append(widths, fl.widths)
-            mbs = np.append(mbs, mb_call(h, year=year, fl_id=i))
+            mbs = np.append(mbs, mb_call(h, year=year, fl_id=i, fls=fls))
 
         return heights, widths, mbs
 
@@ -4283,9 +4570,9 @@ class MultipleFlowlineMassBalance(MassBalanceModel):
             for fl_id, (fl, mb_mod) in enumerate(
                 zip(self.fls, self.flowline_mb_models)
             ):
-                elas.append(
-                    mb_mod.get_ela(year=mb_yr, fl_id=fl_id, fls=self.fls)
-                )
+                # no fls: the ELA is the one of the climatic mass balance,
+                # at arbitrary heights (no local factors of the flowlines)
+                elas.append(mb_mod.get_ela(year=mb_yr, fl_id=fl_id))
                 areas.append(np.sum(fl.widths))
             stack.append(weighted_average_1d(elas, areas))
 
