@@ -1091,6 +1091,10 @@ class compile_to_netcdf(object):
                     # an unbelievable stalling problem in multiproc
                     ds.load().to_netcdf(path)
 
+            # The temporary files are merged, we don't need them anymore
+            for spath in tmp_paths:
+                os.remove(spath)
+
             # We can't return the dataset without loading it, so we don't
             return None
 
@@ -5578,7 +5582,7 @@ def copy_to_basedir(gdir, base_dir=None, setup='run'):
         paths = ['model_flowlines', 'inversion_params', 'outlines',
                  'settings', 'climate_historical', 'glacier_grid',
                  'gcm_data', 'diagnostics', 'log', 'model_run',
-                 'model_diagnostics', 'model_geometry']
+                 'model_diagnostics', 'model_geometry', 'mb_model_state']
         paths = ('*' + p + '*' for p in paths)
         shutil.copytree(gdir.dir, new_dir,
                         ignore=include_patterns(*paths))
@@ -5880,12 +5884,19 @@ def _nc_var_digests(fp: str) -> dict:
     return out
 
 
-def _nc_copy_vars(src, dst, names: list):
+def _nc_copy_vars(src, dst, names: list,
+                  least_significant_digit: dict | None = None):
     """Copies variables (and the dimensions they need) between datasets.
 
     Both datasets must have ``set_auto_maskandscale(False)``, so that the
     raw data is copied.
+
+    ``least_significant_digit`` maps some of the variables to the number
+    of decimals to keep: netCDF4 rounds them before compressing them,
+    which makes noisy data (e.g. velocities) much smaller. The default
+    keeps the data as it is.
     """
+    lsd = least_significant_digit or {}
     for name in names:
         for d in src.variables[name].dimensions:
             if d not in dst.dimensions:
@@ -5895,14 +5906,18 @@ def _nc_copy_vars(src, dst, names: list):
         v = src.variables[name]
         attrs = _nc_attrs(v)
         fill_value = attrs.pop("_FillValue", None)
+        kwargs = {}
+        if lsd.get(name) is not None:
+            kwargs["least_significant_digit"] = lsd[name]
         nv = dst.createVariable(name, v.dtype, v.dimensions, zlib=True,
-                                fill_value=fill_value)
+                                fill_value=fill_value, **kwargs)
         nv.set_auto_maskandscale(False)
         nv.setncatts(attrs)
         nv[:] = v[:]
 
 
-def _write_nc_patch(src_fp: str, dst_fp: str, variables: list):
+def _write_nc_patch(src_fp: str, dst_fp: str, variables: list,
+                    least_significant_digit: dict | None = None):
     """Writes some variables of a gridded netCDF file to a patch file.
 
     The patch also holds the coordinate variables and the global
@@ -5916,6 +5931,9 @@ def _write_nc_patch(src_fp: str, dst_fp: str, variables: list):
         Path to the patch file to write.
     variables : list of str
         The variables to write.
+    least_significant_digit : dict, optional
+        The number of decimals to keep for some of the variables (see
+        :func:`_nc_copy_vars`). The default keeps the data as it is.
     """
     with ncDataset(src_fp) as src:
         missing = [v for v in variables if v not in src.variables]
@@ -5926,7 +5944,8 @@ def _write_nc_patch(src_fp: str, dst_fp: str, variables: list):
         names = coords + [v for v in variables if v not in coords]
         with ncDataset(dst_fp, "w", format=src.data_model) as dst:
             dst.setncatts(_nc_attrs(src))
-            _nc_copy_vars(src, dst, names)
+            _nc_copy_vars(src, dst, names,
+                          least_significant_digit=least_significant_digit)
 
 
 def _apply_nc_patch(target_fp: str, patch_fp: str, removed=(),
@@ -6455,6 +6474,7 @@ def write_addon(
     source: str | None = None,
     version: str | None = None,
     preserve_totals: bool | list = True,
+    least_significant_digit: int | dict | None = None,
 ) -> str:
     """Packs data of a glacier as an add-on.
 
@@ -6491,6 +6511,19 @@ def write_addon(
         :func:`apply_addon`) preserves its total over the glacier. True
         for extensive quantities (e.g. a thickness, whose total is the
         volume), False for intensive ones (e.g. a velocity).
+    least_significant_digit : int or dict, optional
+        The number of decimals to keep in the variables, passed to the
+        ``least_significant_digit`` option of netCDF4-python's
+        ``createVariable``. The values are rounded to a binary step at
+        least that fine before they are compressed: for 1 decimal,
+        multiples of 1/16 = 0.0625 (an error of at most 0.031), for 2,
+        multiples of 1/128 (at most 0.004). Binary steps leave the last
+        bits of the float32 values at zero, so noisy data (e.g. ITS_LIVE
+        velocities) compresses several times better. The file stays a
+        normal float32 netCDF file, which any reader reads as usual. An
+        int applies to all variables, a dict to the ones it names. The
+        default keeps the data as it is. The precision is recorded in the
+        ``least_significant_digit`` attribute of the variables.
 
     Returns
     -------
@@ -6517,8 +6550,12 @@ def write_addon(
     mkdir(root, reset=True)
     meta = {}
     if variables:
+        lsd = least_significant_digit
+        if lsd is not None and not isinstance(lsd, dict):
+            lsd = dict.fromkeys(variables, lsd)
         _write_nc_patch(gdir.get_filepath("gridded_data"),
-                        os.path.join(root, f"{label}.nc"), variables)
+                        os.path.join(root, f"{label}.nc"), variables,
+                        least_significant_digit=lsd)
         preserve_totals = tolist(preserve_totals, length=len(variables))
         meta["variables"] = variables
         meta["preserve_totals"] = dict(zip(variables,

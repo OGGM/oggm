@@ -58,6 +58,38 @@ CHUNKABLE_STAGES = [('2', '3a'), ('3', '4a')]
 # The integer level each half level belongs to
 _HALF_LEVELS = {'3a': 3, '4a': 4}
 
+# The DEM of each glacier when no dem_source is given: the decision tables of
+# RGITOPO (one row per glacier: rgi_id, dem_source)
+_RGITOPO_URL = 'https://cluster.klima.uni-bremen.de/~oggm/gdirs/oggm_v1.6/rgitopo/2025.4/'
+DEFAULT_DEM_TABLES = {
+    '62': _RGITOPO_URL + 'chosen_dem_RGI62_20251029.csv',
+    '70G': _RGITOPO_URL + 'chosen_dem_RGI70G_20251029.csv',
+    '70C': _RGITOPO_URL + 'chosen_dem_RGI70C_20251029.csv',
+}
+
+
+def _is_dem_table(dem_source):
+    """Whether dem_source is a table of DEM sources per glacier."""
+    return str(dem_source).lower().endswith('.csv')
+
+
+def _read_dem_table(dem_table, rgi_ids):
+    """The DEM source of each glacier, from a table (path or url).
+
+    The table has the glacier ids as first column and a ``dem_source``
+    column. Every glacier of ``rgi_ids`` must be in it.
+    """
+    fp = dem_table if os.path.exists(dem_table) else file_downloader(dem_table)
+    if fp is None:
+        raise InvalidParamsError(f'Could not get the DEM table {dem_table}')
+    df = pd.read_csv(fp, index_col=0)
+    missing = ~ pd.Index(rgi_ids).isin(df.index)
+    if missing.any():
+        raise InvalidParamsError(f'{missing.sum()} glaciers are not in the '
+                                 f'DEM table {dem_table}, e.g. '
+                                 f'{list(pd.Index(rgi_ids)[missing][:3])}')
+    return df.loc[rgi_ids, 'dem_source'].values
+
 
 def _parse_max_level(max_level):
     """Split `max_level` into an int and two "stop early" flags.
@@ -452,10 +484,15 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
     output_folder : str
         path to the output folder (where to put the preprocessed tar files)
     dem_source : str
-        which DEM source to use: default, SOURCE_NAME, STANDARD or ALL
-        ALL is to generate RGITOPO
-        "STANDARD" is doina small RGITOPO using COPDEM + NASADEM
-        default is the current default lookup tables found at
+        which DEM source to use: default, SOURCE_NAME, STANDARD, ALL, or
+        the path or url of a table (.csv) giving the DEM of each glacier.
+        ALL is to generate RGITOPO.
+        "STANDARD" is doing a small RGITOPO using COPDEM + NASADEM.
+        A table has the glacier ids as first column and a ``dem_source``
+        column, like the decision tables of RGITOPO. Every glacier
+        processed has to be in it.
+        default is the current default lookup table of the RGI version
+        (`DEFAULT_DEM_TABLES`), found at
         https://cluster.klima.uni-bremen.de/~oggm/gdirs/oggm_v1.6/rgitopo/2025.4/
     working_dir : str
         path to the OGGM working directory
@@ -837,10 +874,10 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
     # define the default melt_f depending on the the used mb_model_class
     if mb_model_class == 'MonthlyTIModel':
         mb_model_class = MonthlyTIModel
-        store_mb_diagnostics = False
+        store_mb_model_state = False
     elif mb_model_class == 'SfcTypeTIModel':
         mb_model_class = SfcTypeTIModel
-        store_mb_diagnostics = True
+        store_mb_model_state = True
     else:
         raise NotImplementedError(f"Unknown mb_model: {mb_model_class}")
 
@@ -969,21 +1006,15 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
         rgi_year_by_id = pd.read_csv(fp, index_col=0)['rgi_year'].astype(int).astype(str)
         rgidf['src_date'] = rgidf['rgi_id'].map(rgi_year_by_id) + '-01-01 00:00:00'
 
-    # Add a new default source
+    # The DEM of each glacier: from a table (the default one of this RGI
+    # version, or one given as dem_source)
     if not dem_source:
-        fs_url = 'https://cluster.klima.uni-bremen.de/~oggm/gdirs/oggm_v1.6/rgitopo/2025.4/'
-        if rgi_version == '62':
-            fs = utils.file_downloader(fs_url + 'chosen_dem_RGI62_20251029.csv')
-            dfs = pd.read_csv(fs, index_col=0)
-            rgidf['dem_source'] = dfs.loc[rgidf['RGIId'], 'dem_source'].values
-        if rgi_version == '70G':
-            fs = utils.file_downloader(fs_url + 'chosen_dem_RGI70G_20251029.csv')
-            dfs = pd.read_csv(fs, index_col=0)
-            rgidf['dem_source'] = dfs.loc[rgidf['rgi_id'], 'dem_source'].values
-        if rgi_version == '70C':
-            fs = utils.file_downloader(fs_url + 'chosen_dem_RGI70C_20251029.csv')
-            dfs = pd.read_csv(fs, index_col=0)
-            rgidf['dem_source'] = dfs.loc[rgidf['rgi_id'], 'dem_source'].values
+        dem_source = DEFAULT_DEM_TABLES.get(rgi_version, '')
+    if _is_dem_table(dem_source):
+        log.workflow(f'DEM source of each glacier from {dem_source}')
+        id_col = 'RGIId' if 'RGIId' in rgidf else 'rgi_id'
+        rgidf['dem_source'] = _read_dem_table(dem_source, rgidf[id_col])
+        dem_source = ''
 
     # The glacier directories, from the RGI outlines
     if start_level == 0:
@@ -1267,6 +1298,10 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
             else:
                 workflow.execute_entity_task(tasks.process_climate_data, gdirs)
 
+            if cfg.PARAMS['temp_use_lapserates_clim']:
+                workflow.execute_entity_task(tasks.process_lapserates_clim,
+                                             gdirs)
+
             if mb_calibration_strategy == 'informed_threestep':
                 workflow.execute_entity_task(tasks.mb_calibration_from_geodetic_mb,
                                              gdirs,
@@ -1450,7 +1485,7 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
             # (for comparison to old default behavior)
             kwargs_run_from_climate_data = {
                 'min_ys': y0, 'ye': ye, 'mb_model_class': mb_model_class,
-                'save_mb_diagnostics_filesuffix': '_historical' if store_mb_diagnostics else None,
+                'save_mb_model_state_filesuffix': '_historical' if store_mb_model_state else None,
                 'output_filesuffix': '_historical',
                 'fixed_geometry_spinup_yr': dynamic_spinup_start_year,
             }
@@ -1491,8 +1526,8 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
                             dynamic_spinup_extra_years_to_try,
                         'allow_shorter_spinup': dynamic_spinup_allow_shorter,
                     },
-                    'save_mb_diagnostics_filesuffix': ('_spinup_historical'
-                                                       if store_mb_diagnostics else None),
+                    'save_mb_model_state_filesuffix': ('_spinup_historical'
+                                                       if store_mb_model_state else None),
                     'output_filesuffix': '_spinup_historical',
                 }
 
@@ -1732,13 +1767,16 @@ def parse_args(args):
                              'or temp_melt.')
     parser.add_argument('--dem-source', type=str, default='',
                         help='which DEM source to use. Possible options are '
-                             'the name of a specific DEM (e.g. RAMP, SRTM...) '
+                             'the name of a specific DEM (e.g. RAMP, SRTM...), '
+                             'the path or url of a table (.csv) with the DEM '
+                             'of each glacier (columns: glacier id, '
+                             'dem_source), '
                              'or ALL, in which case all available DEMs will '
                              'be processed and adjoined with a suffix at the '
                              'end of the file name. The ALL option is only '
                              'compatible with level 1 folders, after which '
                              'the processing will stop. The default is to use '
-                             'the default OGGM DEM.')
+                             'the default OGGM DEM table of the RGI version.')
     parser.add_argument('--select-source-from-dir', type=str,
                         default=None,
                         help='if starting from a level 1 "ALL" or "STANDARD" DEM '

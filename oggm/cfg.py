@@ -278,10 +278,10 @@ _doc = "A dict containing the glacier's mass balance calibration parameters."
 BASENAMES['mb_calib'] = ('mb_calib.json', _doc)
 
 _doc = ('A group netcdf file containing the complete state of a SfcTypeTIModel '
-        'instance. This is useful for projeciton runs to start from historical '
+        'instance. This is useful for projection runs to start from historical '
         'snow bucket state. Netcdf groups = fl_{i}, with i between 0 and '
         'n_flowlines - 1')
-BASENAMES['mb_diagnostics'] = ('mb_diagnostics.nc', _doc)
+BASENAMES['mb_model_state'] = ('mb_model_state.nc', _doc)
 
 _doc = 'The monthly GCM climate timeseries stored in a netCDF file.'
 BASENAMES['gcm_data'] = ('gcm_data.nc', _doc)
@@ -540,6 +540,9 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
     PARAMS['rgi_version'] = cp['rgi_version']
     PARAMS['use_rgi_area'] = cp.as_bool('use_rgi_area')
     PARAMS['compress_climate_netcdf'] = cp.as_bool('compress_climate_netcdf')
+    PARAMS['temp_use_lapserates_clim'] = cp.as_bool('temp_use_lapserates_clim')
+    PARAMS['use_local_prcp_factors'] = cp.as_bool('use_local_prcp_factors')
+    PARAMS['use_local_melt_f_factors'] = cp.as_bool('use_local_melt_f_factors')
     PARAMS['use_tar_shapefiles'] = cp.as_bool('use_tar_shapefiles')
     PARAMS['keep_multipolygon_outlines'] = cp.as_bool('keep_multipolygon_outlines')
     PARAMS['clip_tidewater_border'] = cp.as_bool('clip_tidewater_border')
@@ -616,7 +619,9 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
            'store_diagnostic_variables', 'store_fl_diagnostic_variables',
            'geodetic_mb_period', 'store_fl_diagnostics', 'use_mb_profiles',
            'mb_series_cache_size',
-           'prcp_fac', 'downstream_line_shape', 'keep_multipolygon_outlines']
+           'prcp_fac', 'downstream_line_shape', 'keep_multipolygon_outlines',
+           'temp_use_lapserates_clim', 'use_local_prcp_factors',
+           'use_local_melt_f_factors']
     for k in ltr:
         cp.pop(k, None)
 
@@ -848,8 +853,18 @@ def pack_config():
     }
 
 
-def unpack_config(cfg_dict):
-    """Unpack and apply the config packed via pack_config."""
+def unpack_config(cfg_dict, pool_worker=False):
+    """Unpack and apply the config packed via pack_config.
+
+    Parameters
+    ----------
+    cfg_dict : dict
+        the output of pack_config
+    pool_worker : bool
+        set by the initializer of a multiprocessing pool: the dicts already
+        shared with the other processes (DATA, DL_VERIFIED,
+        DEM_SOURCE_TABLE, see set_manager) are left as they are.
+    """
 
     global IS_INITIALIZED, PARAMS, PATHS, BASENAMES, LRUHANDLERS, DATA
     global DL_VERIFIED, DEM_SOURCE_TABLE, INTERSECTS_GDF
@@ -863,16 +878,21 @@ def unpack_config(cfg_dict):
     PARAMS.clear()
     PATHS.clear()
     LRUHANDLERS.clear()
-    DATA.clear()
-    DL_VERIFIED.clear()
-    DEM_SOURCE_TABLE.clear()
-
     PARAMS.update(cfg_dict['PARAMS'])
     PATHS.update(cfg_dict['PATHS'])
     LRUHANDLERS.update(cfg_dict['LRUHANDLERS'])
-    DATA.update(cfg_dict['DATA'])
-    DL_VERIFIED.update(cfg_dict['DL_VERIFIED'])
-    DEM_SOURCE_TABLE.update(cfg_dict['DEM_SOURCE_TABLE'])
+
+    # In a pool, DATA, DL_VERIFIED and DEM_SOURCE_TABLE are shared between
+    # the processes (manager dicts, see set_manager): a forked worker
+    # inherits the proxies, which already hold the packed content. Clearing
+    # them would empty them for the workers already running, which then fail
+    # on a key they just checked (e.g. KeyError: 'copdem_tilelist').
+    for shared, key in [(DATA, 'DATA'), (DL_VERIFIED, 'DL_VERIFIED'),
+                        (DEM_SOURCE_TABLE, 'DEM_SOURCE_TABLE')]:
+        if pool_worker and not isinstance(shared, dict):
+            continue
+        shared.clear()
+        shared.update(cfg_dict[key])
 
     PARAMS.do_log = prev_log
 

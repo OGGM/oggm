@@ -124,6 +124,7 @@ OGGM Shop
     shop.cru.process_dummy_cru_file
     shop.ecmwf.get_ecmwf_file
     shop.ecmwf.process_ecmwf_data
+    shop.ecmwf.process_lapserates_clim
     shop.histalp.get_histalp_file
     shop.histalp.process_histalp_data
     shop.hugonnet_maps.hugonnet_to_gdir
@@ -184,6 +185,7 @@ the majority of OGGM's tasks). They are parallelizable.
     tasks.elevation_band_flowline
     tasks.fixed_dx_elevation_band_flowline
     tasks.bin_gridded_variables
+    tasks.local_factors_to_flowlines
     tasks.process_climate_data
     tasks.process_custom_climate_data
     tasks.historical_delta_method
@@ -201,6 +203,7 @@ the majority of OGGM's tasks). They are parallelizable.
     tasks.process_dummy_cru_file
     tasks.process_histalp_data
     tasks.process_ecmwf_data
+    tasks.process_lapserates_clim
     tasks.process_gcm_data
     tasks.process_cesm_data
     tasks.process_monthly_isimip_data

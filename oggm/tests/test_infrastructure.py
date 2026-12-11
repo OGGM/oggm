@@ -19,8 +19,14 @@ def outage():
 """
 
 
-@pytest.fixture
-def run(pytester, monkeypatch):
+@pytest.fixture(params=["serial", "xdist"])
+def run(request, pytester, monkeypatch):
+    # with xdist, the tests run in the workers but the exit code and the
+    # summary are made by the controller
+    args = []
+    if request.param == "xdist":
+        pytest.importorskip("xdist")
+        args = ["-n", "2"]
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     pytester.makeconftest(
@@ -31,7 +37,7 @@ def run(pytester, monkeypatch):
 
     def _run(body):
         pytester.makepyfile(OUTAGE + body)
-        return pytester.runpytest()
+        return pytester.runpytest(*args)
 
     return _run
 
@@ -97,13 +103,11 @@ def test_swallowed():
 
 def test_local_summary_section(run):
     res = run(TWO_OUTAGES)
-    res.stdout.fnmatch_lines(
-        [
-            "*= INFRA OUTAGE =*",
-            f"*::test_task: {URL}: 3 attempts*",
-            f"*::test_swallowed: probable: {URL}*",
-        ]
-    )
+    # one line at a time: with xdist the order of the tests is not fixed
+    res.stdout.fnmatch_lines(["*= INFRA OUTAGE =*",
+                              f"*::test_task: {URL}: 3 attempts*"])
+    res.stdout.fnmatch_lines(["*= INFRA OUTAGE =*",
+                              f"*::test_swallowed: probable: {URL}*"])
     assert "::error" not in res.stdout.str()
 
 
@@ -112,20 +116,20 @@ def test_github_annotations_and_step_summary(run, monkeypatch, tmp_path):
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
     monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
     res = run(TWO_OUTAGES)
-    res.stdout.fnmatch_lines(
-        [
-            f"::error title=Download outage::*::test_task: {URL}",
-            f"::error title=Download outage::*::test_swallowed: {URL}",
-        ]
-    )
+    # one line at a time: with xdist the order of the tests is not fixed
+    for name in ("test_task", "test_swallowed"):
+        res.stdout.fnmatch_lines(
+            [f"::error title=Download outage::*::{name}: {URL}"])
     rows = [
         line
         for line in summary.read_text().splitlines()
         if line.startswith("| ")
     ]
     assert len(rows) == 3  # header plus one row per failure
-    assert rows[1].endswith("| no |")
-    assert rows[2].endswith("| yes |")
+    probable = {"test_task": "| no |", "test_swallowed": "| yes |"}
+    for name, end in probable.items():
+        (row,) = [r for r in rows if f"::{name}`" in r]
+        assert row.endswith(end)
 
 
 def test_green_run_untouched(run, monkeypatch, tmp_path):

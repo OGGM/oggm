@@ -9,6 +9,53 @@ v1.x (unreleased)
 Enhancements
 ~~~~~~~~~~~~
 
+- Optional local factors in the TI models (``MonthlyTIModel`` and
+  ``DailyTIModel``, also within ``ConstantMassBalance`` and
+  ``RandomMassBalance``): ``local_prcp_factors`` for the solid precipitation
+  (e.g. avalanches) and ``local_melt_f_factors`` for the melt factor (e.g.
+  debris cover), one value per grid point of a flowline and constant in
+  time. They are new attributes of the flowlines (``None`` without data),
+  read from the columns of the same name of the elevation band flowline by
+  ``fixed_dx_elevation_band_flowline`` (or, for an existing flowline, by
+  the new task ``local_factors_to_flowlines``) and handed over to the model
+  flowlines by ``init_present_time_glacier`` (1 on the downstream line).
+  The binned factors are the mean of the pixels of a band, with 1 where
+  the gridded data has no value (``preserve_totals`` is ignored for them).
+  They are used if switched on (``use_local_prcp_factors``,
+  ``use_local_melt_f_factors``, off by default) and if the mass balance is
+  called with flowlines which have them (``fls`` and ``fl_id``): calls with
+  heights only never use them. The ``SfcTypeTIModel`` takes them from its
+  flowline when it is created (its buckets belong to the grid points),
+  uses ``local_melt_f_factors`` for the melt of ice only and stores them
+  with its state. Within a ``ConstantMassBalance`` (new ``fl`` argument)
+  its factors are mapped to the height bins. The two switches are in
+  ``MB_GLOBAL_PARAMS`` and checked at run time against the calibration;
+  the calibration on the gridded heights (``use_2d_mb=True``) raises an
+  error when they are on.
+- Optional precipitation gradient with elevation in the TI models
+  (``MonthlyTIModel``, ``DailyTIModel`` and ``SfcTypeTIModel``), following
+  GloGEM (Huss and Hock, 2015): relative to the precipitation at the
+  reference height of the climate data, with a lower bound
+  (``prcp_gradient_min_fac``, default 0.8) and a reduction over the top 25%
+  of the elevation range of large glaciers. Switched off by default
+  (``prcp_default_gradient = 0``). The new parameters are in
+  ``MB_GLOBAL_PARAMS`` and checked at run time against the calibration. The
+  TI models also accept ``temp_default_gradient`` as argument.
+- Optional monthly temperature lapse rates in the TI models
+  (``temp_use_lapserates_clim``, switched off by default): 12 values, the
+  same for all years, stored in the glacier settings
+  (``temp_lapserates_clim``) by the new task ``process_lapserates_clim``
+  from a climatology of the ERA5 lapse rates (1979-2018). They can be used
+  with any climate data. The TI models also accept
+  ``temp_use_lapserates_clim`` as argument.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
+- ``oggm_prepro --dem-source`` (``run_prepro_levels(dem_source=...)``) also
+  takes the path or url of a table (.csv) giving the DEM of each glacier
+  (columns: glacier id, ``dem_source``), as written by the RGITOPO decision
+  step. Without ``--dem-source``, the default table of the RGI version is
+  used as before (``prepro_levels.DEFAULT_DEM_TABLES``), and a glacier
+  missing from the table is now a clear error.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - New shop module ``oggm.shop.iceboost``: ``iceboost_to_gdir`` adds the
   IceBoost v2.0 ice thickness (and optionally its uncertainty) of a glacier
   to its gridded data, for RGI6, RGI7 glaciers and RGI7 glacier complexes.
@@ -21,6 +68,30 @@ Enhancements
   ``mb_calibration_from_scalar_mb`` and ``mb_calibration_to_rmsd`` then
   dont read the flowlines and call ``get_specific_mb`` without
   geometry.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
+- Smaller output files: the flowline diagnostics (``fl_diagnostics``, also
+  the quantiles) and the ``gridded_simulation`` files of
+  ``distribute_thickness_from_simulation`` are now written as float32
+  (compressed), like the compiled run outputs and the gridded data. The
+  monthly hydro variables in ``model_diagnostics`` are now compressed. This
+  halves the size of ``fl_diagnostics`` and saves a third of
+  ``model_diagnostics`` for long runs with monthly hydro output. The model
+  geometry files, used to restart runs, stay as they are (float64). The
+  temporary files of the ``compile_*`` tasks are now deleted after merging.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
+- Smaller add-ons: ``utils.write_addon`` has a new
+  ``least_significant_digit`` kwarg, which rounds the variables of the
+  add-on before compressing them. It uses the option of the same name of
+  netCDF4-python: the values are rounded to a binary step at least as fine
+  as the number of decimals asked for (for 1 decimal, multiples of 1/16,
+  an error of at most 0.031), which leaves the last bits of the float32
+  values at zero and makes noisy data compress much better. The files stay
+  normal float32 netCDF files. ``oggm_prepro_addons`` now keeps one
+  decimal for the velocities and thicknesses, and two for the Hugonnet
+  dh/dt. The noisy products are much smaller (ITS_LIVE about 4x, Hugonnet
+  dh/dt about 3.5x, Millan velocity about 2x), and the binned values change
+  by less than 0.03 m (or m yr-1). The shop tasks are not affected
+  (:pull:`2073`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - Various performance improvements to the flowline model runs
   (:pull:`2024`, :pull:`2025`, :pull:`2026`).
@@ -276,7 +347,7 @@ Enhancements
   :pull:`1830`, :pull:`1831`, :pull:`1899`, :pull:`1916`, :pull:`1928`,
   :pull:`1939`, :pull:`1944`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
-- New ``mb_diagnostics.nc`` files to store the ``SfcTypeTIModel`` state at the
+- New ``mb_model_state.nc`` files to store the ``SfcTypeTIModel`` state at the
   end of a dynamic run. In particular, these files can be used to initialize the
   buckets again to continue a dynamic run (e.g. to run multiple projections, all
   starting from the same model state). It is also possible to store a
@@ -286,10 +357,10 @@ Enhancements
   ``load_from_file`` starts at the date of the saved buckets.
   ``run_from_climate_data`` selects the file automatically when a
   ``SfcTypeTIModel`` run is restarted with ``init_model_filesuffix``:
-  ``mb_diagnostics{init_model_filesuffix}.nc`` is used if it exists and if
+  ``mb_model_state{init_model_filesuffix}.nc`` is used if it exists and if
   its bucket state is valid for the start year of the run, otherwise the
   buckets are rebuilt with a fresh spinup and a warning is logged (set
-  ``mb_diagnostics_filesuffix=False`` to switch this off). The file provides
+  ``mb_model_state_filesuffix=False`` to switch this off). The file provides
   the state of the buckets and the model options, while the mass balance
   parameters (``melt_f``, ``temp_bias``, ``prcp_fac``, ``temp_melt``) are the
   ones of the settings of the run (``settings_filesuffix``), which allows
@@ -297,7 +368,7 @@ Enhancements
   ``settings_filesuffix`` kwarg of ``load_from_file``). To avoid restarts
   from an outdated state, a run which replaces
   ``model_geometry{output_filesuffix}.nc`` also deletes an existing
-  ``mb_diagnostics{output_filesuffix}.nc``
+  ``mb_model_state{output_filesuffix}.nc``
   (:pull:`1899`, :pull:`2051`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - New model output variable ``mass_kg``, the total glacier mass. When using
@@ -424,10 +495,27 @@ Enhancements
   when a download fails due to a network outage, rather than a logic error
   (:pull:`2012`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_
+- The test suite can now run in parallel on several cores with
+  `pytest-xdist <https://pytest-xdist.readthedocs.io>`_, e.g.
+  ``pytest -n 4 --dist worksteal oggm`` (``pytest-xdist`` is now part of the
+  ``tests`` extra). On 8 cores, the tests without ``--run-slow`` run in
+  4.5 minutes instead of 11. This is worth it for the entire suite or a
+  whole test module, not for a few tests, since each worker sets up its own
+  test data first. The tests then run in no fixed order. CI now runs every
+  test environment with one worker per core (:issue:`1917`, :pull:`2064`).
+  By `Fabien Maussion <https://github.com/fmaussion>`_
+- Test runs with ``--run-test-env`` (as on CI) now stop with an error if a
+  test has no ``test_env`` marker. These tests were silently skipped in every
+  CI job before (:issue:`2058`, :pull:`2064`).
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 
 Bug fixes
 ~~~~~~~~~
 
+- With multiprocessing, the worker processes did not share the lock that
+  protects the downloads and the extraction of the climate files (CRU,
+  HISTALP) - this is now fixed (:pull:`2064`).
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - With ``mb_elev_feedback='monthly'`` (or ``'always'``) and annual storage
   (``store_monthly_step=False``, the default), the flowline diagnostic
   ``climatic_mb`` was the January mass balance rate multiplied by the seconds

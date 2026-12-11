@@ -478,8 +478,12 @@ def distribute_thickness_from_simulation(gdir,
                                        f'{concat_ds.time[-1]} vs {ds.time[0]}.')
         ds = xr.concat([concat_ds, ds.isel(time=(1, None))], dim='time')
 
+    # float32 and compressed, like the gridded data
+    encoding = {v: {'zlib': True, 'complevel': 5, 'dtype': 'float32'}
+                for v in ['bedrock', 'simulated_thickness']}
     ds.to_netcdf(gdir.get_filepath('gridded_simulation',
-                                   filesuffix=output_filesuffix))
+                                   filesuffix=output_filesuffix),
+                 encoding=encoding)
 
     if debug_area_timeseries:
         return ds, out_df

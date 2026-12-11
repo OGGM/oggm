@@ -73,7 +73,7 @@ logger = logging.getLogger('.'.join(__name__.split('.')[:-1]))
 # The given commit will be downloaded from github and used as source for
 # all sample data
 SAMPLE_DATA_GH_REPO = 'OGGM/oggm-sample-data'
-SAMPLE_DATA_COMMIT = 'e8458625f0dc04e3b76af566e76ac520bad26e19'
+SAMPLE_DATA_COMMIT = '8fdc5136fe1af6cdaa6d13043fdbc7fac94e2bbc'
 
 # Recommended url for runs
 DEFAULT_BASE_URL = ('https://cluster.klima.uni-bremen.de/~oggm/gdirs/oggm_v1.6/'
@@ -185,6 +185,16 @@ def get_lock():
         else:
             lock = multiprocessing.Lock()
     return lock
+
+
+def set_lock(new_lock):
+    """Set the lock returned by get_lock(), e.g. one shared by processes.
+
+    Use this rather than assigning ``utils.lock``: that only rebinds the
+    name re-exported in ``oggm.utils``, and get_lock() would not see it.
+    """
+    global lock
+    lock = new_lock
 
 
 def _call_dl_func(dl_func, cache_path):
@@ -906,6 +916,26 @@ def locked_func(func):
     return wrapper
 
 
+def _write_atomic(path, write):
+    """Write a file through a temporary file in the same folder.
+
+    ``write(f)`` writes to the temporary file, which is then renamed to
+    ``path``. Other processes never see a partial file at ``path``, and a
+    killed process only leaves a ``.tmp<pid>`` file, which
+    ``_delete_stale_cache`` deletes later.
+    """
+    _delete_stale_cache(path)
+    tmp_path = f"{path}.tmp{os.getpid()}"
+    try:
+        with open(tmp_path, 'wb') as f:
+            write(f)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
+
+
 def file_extractor(file_path):
     """For archives with only one file inside extract the file to tmpdir."""
 
@@ -941,8 +971,7 @@ def file_extractor(file_path):
             of_ext = _check_ext(o_path)
             if not os.path.exists(o_path):
                 logger.info('Extracting {} to {}...'.format(bname, o_path))
-                with open(o_path, 'wb') as f:
-                    f.write(zf.read(members[0]))
+                _write_atomic(o_path, lambda f: f.write(zf.read(members[0])))
     elif file_extension == '.gz':
         # Gzip files cannot be inspected. It's always only one file
         # Decide on its name
@@ -952,9 +981,7 @@ def file_extractor(file_path):
         if not os.path.exists(o_path):
             logger.info('Extracting {} to {}...'.format(bname, o_path))
             with gzip.GzipFile(file_path) as zf:
-                with open(o_path, 'wb') as outfile:
-                    for line in zf:
-                        outfile.write(line)
+                _write_atomic(o_path, lambda f: shutil.copyfileobj(zf, f))
     elif file_extension == '.bz2':
         # bzip2 files cannot be inspected. It's always only one file
         # Decide on its name
@@ -964,9 +991,7 @@ def file_extractor(file_path):
         if not os.path.exists(o_path):
             logger.info('Extracting {} to {}...'.format(bname, o_path))
             with bz2.open(file_path) as zf:
-                with open(o_path, 'wb') as outfile:
-                    for line in zf:
-                        outfile.write(line)
+                _write_atomic(o_path, lambda f: shutil.copyfileobj(zf, f))
     elif file_extension in ['.tar.gz', '.tar']:
         with tarfile.open(file_path) as zf:
             members = zf.getmembers()
@@ -977,8 +1002,8 @@ def file_extractor(file_path):
             of_ext = _check_ext(o_path)
             if not os.path.exists(o_path):
                 logger.info('Extracting {} to {}...'.format(bname, o_path))
-                with open(o_path, 'wb') as f:
-                    f.write(zf.extractfile(members[0]).read())
+                _write_atomic(o_path, lambda f: f.write(
+                    zf.extractfile(members[0]).read()))
     else:
         raise InvalidParamsError('Extension not recognized: '
                                  '{}'.format(file_extension))
