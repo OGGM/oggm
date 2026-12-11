@@ -553,8 +553,8 @@ class TestLocalMBFactors:
             v = nc.createVariable(self.names[1], 'f4', ('y', 'x'))
             v[:] = np.where(x < 0.5, 0.4 + x, np.nan)
 
-        tasks.elevation_band_flowline(gdir, bin_variables=list(self.names),
-                                      preserve_totals=False)
+        # The total of a factor is never preserved (the default here)
+        tasks.elevation_band_flowline(gdir, bin_variables=list(self.names))
         # No bin_variables here: the standard names are found in the table
         tasks.fixed_dx_elevation_band_flowline(gdir)
         tasks.init_present_time_glacier(gdir)
@@ -581,13 +581,22 @@ class TestLocalMBFactors:
             fac = getattr(fl, name)
             assert fac.shape == (fl.nx,)
             assert np.all(np.isfinite(fac))
-            # Same area weighted mean as on the bands (no data is 1)
-            band = df[name].fillna(1)
-            assert_allclose(np.average(fac, weights=fl.widths),
-                            np.average(band, weights=df['area']))
+            # Same area weighted mean as on the bands, which is the mean of
+            # the pixels of the glacier with 1 where there is no data
+            # (their total is not preserved, whatever is asked for)
+            assert df[name].notnull().all()
+            with utils.ncDataset(gdir.get_filepath('gridded_data')) as nc:
+                mask = nc.variables['glacier_mask'][:] == 1
+                pix = np.ma.filled(nc.variables[name][:].astype(float),
+                                   np.nan)[mask]
+            pix = np.where(np.isfinite(pix), pix, 1)
+            assert_allclose(np.average(df[name], weights=df['area']),
+                            pix.mean())
+            assert_allclose(np.average(fac, weights=fl.widths), pix.mean())
         assert_allclose(fl.local_prcp_factors[[0, -1]], [1.6, 0.8], atol=0.05)
         assert fl.local_prcp_factors[0] > fl.local_prcp_factors[-1]
-        assert df[self.names[1]].isnull().any()
+        # (the melt factor has no data on the upper half of the glacier)
+        assert (pix == 1).sum() > 100
         assert_allclose(fl.local_melt_f_factors[0], 1, atol=0.01)
         assert_allclose(fl.local_melt_f_factors[-1], 0.4, atol=0.05)
 
@@ -628,13 +637,17 @@ class TestLocalMBFactors:
         for name in self.names:
             setattr(fls_none[0], name, None)
         gdir.write_store(fls_none, 'inversion_flowlines')
-        tasks.bin_gridded_variables(gdir, bin_variables=list(self.names),
-                                    preserve_totals=False)
+        tasks.bin_gridded_variables(gdir, bin_variables=list(self.names))
         assert gdir.read_store('inversion_flowlines')[0].local_prcp_factors is None
         tasks.local_factors_to_flowlines(gdir)
         fl_new = gdir.read_store('inversion_flowlines')[0]
+        odf = pd.read_csv(gdir.get_filepath('elevation_band_flowline',
+                                            filesuffix='_fixed_dx'),
+                          index_col=0)
         for name in self.names:
             assert_allclose(getattr(fl_new, name), getattr(fl, name))
+            # the table of the fixed dx flowline has the same values
+            assert_allclose(odf[name], getattr(fl, name))
         assert_allclose(fl_new.widths, fl.widths)
         if ref_mb is None:
             assert fl_new.apparent_mb is None
@@ -804,6 +817,16 @@ class TestLocalMBFactors:
         assert_allclose(mb.get_ela(year=self.yr, **kw),
                         ref.get_ela(year=self.yr))
 
+        # The 2D calibration has no flowlines: not with the factors
+        assert 'heights' in massbalance._calibration_geometry(gdir, cl, True)
+        gdir.settings_filesuffix = self.sfx
+        try:
+            with pytest.raises(InvalidWorkflowError, match='use_2d_mb'):
+                massbalance._calibration_geometry(gdir, cl, True)
+            assert 'fls' in massbalance._calibration_geometry(gdir, cl, False)
+        finally:
+            gdir.settings_filesuffix = ''
+
         # Random climate: the model of the year
         rmb = massbalance.RandomMassBalance(
             gdir, y0=self.yr, halfsize=5, seed=1,
@@ -822,6 +845,9 @@ class TestLocalMBFactors:
             gdir, y0=self.yr, halfsize=halfsize, check_calib_params=False)
         np.testing.assert_array_equal(cmb.get_annual_mb(h),
                                       cmb_ref.get_annual_mb(h))
+        # the ELA of the wrappers ignores the flowlines as well
+        assert_allclose(cmb.get_ela(**kw), cmb_ref.get_ela())
+        assert_allclose(rmb.get_ela(year=0, **kw), mb.get_ela(year=ryr))
         expected = np.mean([mb.get_annual_mb(h, year=y, **kw)
                             for y in years], axis=0)
         out = cmb.get_annual_mb(h, **kw)
@@ -938,6 +964,54 @@ class TestLocalMBFactors:
         assert ref_l.local_prcp_factors is None
         assert ref_l.local_melt_f_factors is None
 
+        # On the height bins of a constant climate there are no grid
+        # points: the factors of the flowline are mapped to the heights
+        ckw = dict(mb_model_class=massbalance.SfcTypeTIModel, y0=self.yr,
+                   halfsize=2, settings_filesuffix=self.sfx,
+                   check_calib_params=False)
+        years = np.arange(self.yr - 2, self.yr + 3)
+        cmb = massbalance.ConstantMassBalance(gdir, fl=fl, **ckw)
+        assert np.all(np.diff(h) <= 0)
+        for name in self.names:
+            fac = getattr(cmb.mbmod, name)
+            assert fac.shape == cmb.hbins.shape
+            # (but for the step to 1 at the end of the glacier, which the
+            # bins smooth for the two points around it)
+            diff = np.abs(np.interp(h[::-1], cmb.hbins, fac) -
+                          getattr(fl, name)[::-1])
+            assert (diff > 0.02).sum() <= 2
+            assert diff.max() < 0.15
+            # outside of the flowline: the factor of its end points
+            assert fac[0] == getattr(fl, name)[-1]
+            assert fac[-1] == getattr(fl, name)[0]
+        # For this geometry it is the model on the flowline
+        sfc = sfc_model()
+        expected = np.mean([sfc.get_annual_mb(h, year=y) for y in years],
+                           axis=0)
+        scale = np.abs(expected).max()
+        # (again but for the two points around the end of the glacier)
+        diff = np.abs(cmb.get_annual_mb(h, **kw) - expected)
+        assert (diff > scale * 0.02).sum() <= 2
+        assert diff.max() < scale * 0.15
+        # Without the flowline: no factors (with a warning)
+        cmb_no = massbalance.ConstantMassBalance(gdir, **ckw)
+        assert cmb_no.mbmod.local_prcp_factors is None
+        assert cmb_no.mbmod.local_melt_f_factors is None
+        assert np.abs(cmb_no.get_annual_mb(h) -
+                      expected).max() > scale * 0.1
+        # One model per flowline (e.g. the dynamic spinup): each gets its
+        # flowline
+        mmb = massbalance.MultipleFlowlineMassBalance(
+            gdir, fls=fls, mb_model_class=partial(
+                massbalance.ConstantMassBalance,
+                mb_model_class=massbalance.SfcTypeTIModel),
+            y0=self.yr, halfsize=2, settings_filesuffix=self.sfx,
+            check_calib_params=False)
+        assert_allclose(mmb.flowline_mb_models[0].mbmod.local_prcp_factors,
+                        cmb.mbmod.local_prcp_factors)
+        assert_allclose(mmb.get_annual_mb(h, year=0, **kw),
+                        cmb.get_annual_mb(h, **kw))
+
         # One model per flowline: each gets its flowline
         mmb = massbalance.MultipleFlowlineMassBalance(
             gdir, fls=fls, mb_model_class=massbalance.SfcTypeTIModel,
@@ -1001,6 +1075,24 @@ class TestLocalMBFactors:
         assert_allclose(odf['volume_m3'].iloc[1:], reconstructed_vol.iloc[:-1])
         assert_allclose(odf['residual_mb'] / odf['melt_on_glacier'], 0,
                         atol=0.025)
+        # The climatic mb of the flowline diagnostics is the one of the run,
+        # whatever the elevation feedback (which changes little in a year)
+        cmbs = {}
+        for feedback in ['annual', 'monthly']:
+            tasks.run_from_climate_data(
+                gdir, settings_filesuffix=sfx, ys=1980, ye=1982,
+                mb_elev_feedback=feedback, store_fl_diagnostics=True,
+                output_filesuffix=sfx + '_' + feedback)
+            fp = gdir.get_filepath('fl_diagnostics',
+                                   filesuffix=sfx + '_' + feedback)
+            with xr.open_dataset(fp, group='fl_0') as ds:
+                cmbs[feedback] = ds.climatic_mb.isel(time=1).values
+        # (it is only stored where there is ice)
+        ice = (cmbs['annual'] != 0) & (cmbs['monthly'] != 0)
+        assert ice.sum() > 30
+        assert np.abs(cmbs['annual'][ice]).max() > 1
+        assert_allclose(cmbs['annual'][ice], cmbs['monthly'][ice], atol=0.3)
+
         # The geometry file has the factors, for the runs starting from it
         fmod = FileModel(gdir.get_filepath('model_geometry', filesuffix=sfx))
         mfl = gdir.read_store('model_flowlines', filesuffix=sfx)[0]

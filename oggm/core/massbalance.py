@@ -534,12 +534,17 @@ class MassBalanceModel(object, metaclass=SuperclassMeta):
             Year, or a range of years in "floating year" convention.
         **kwargs
             Any other keyword argument accepted by ``self.get_annual_mb``.
+            The flowlines (``fls``) are not passed on: the mass balance is
+            computed at arbitrary heights, which are not their grid points
+            (the ELA is the one of the climatic mass balance, without the
+            local factors of the flowlines).
 
         Returns
         -------
         float or np.ndarray:
             The equilibrium line altitude (ELA) in m.
         """
+        kwargs.pop('fls', None)
         stack = []
         year = np.atleast_1d(year)
         for mb_year in year:
@@ -1132,30 +1137,6 @@ class MonthlyTIModel(MassBalanceModel):
             prcp = prcp + (f_prcp - 1) * prcpsol
             prcpsol = prcpsol * f_prcp
         return melt, prcp, prcpsol
-
-    def get_ela(self, year=None, **kwargs):
-        """Get the equilibrium line altitude for a given year.
-
-        This is the ELA of the climatic mass balance: the mass balance is
-        computed at arbitrary heights, the local factors of the flowlines
-        (if any) are not used.
-
-        Parameters
-        ----------
-        year : array_like[float] or float, default None
-            Year, or a range of years in "floating year" convention.
-        **kwargs
-            Any other keyword argument accepted by ``self.get_annual_mb``
-            (``fl_id`` and ``fls`` are ignored).
-
-        Returns
-        -------
-        float or np.ndarray:
-            The equilibrium line altitude (ELA) in m.
-        """
-        kwargs.pop('fl_id', None)
-        kwargs.pop('fls', None)
-        return super().get_ela(year=year, **kwargs)
 
     @property
     def prcp_top_reduction_zrange(self):
@@ -1988,7 +1969,9 @@ class SfcTypeTIModel(MassBalanceModel):
             climate steps of the model: ``local_prcp_factors`` for the solid
             precipitation added to the buckets, ``local_melt_f_factors`` for
             the melt of ice only (it is meant for the ice surface, e.g. a
-            debris cover: snow and firn melt without it).
+            debris cover: snow and firn melt without it). With ``hbins``,
+            the flowline is only used for these factors, which are mapped
+            to the height bins with the surface heights of the flowline.
         use_main_fl_from: str, default 'inversion_flowlines'
             If the main flowline of 'inversion_flowlines' or 'model_flowlines'
             should be used. If fl is provided this is ignored.
@@ -2110,12 +2093,14 @@ class SfcTypeTIModel(MassBalanceModel):
 
         # resolve the flowline into grid labels and spinup heights; the fl
         # object itself is not stored — only the derived arrays are needed
-        if fl is not None:
+        if self.hbins is not None:
+            # the grid points are the height bins. A flowline given with
+            # them is only used for its local factors (see below)
+            _fl = None
+        elif fl is not None:
             _fl = fl
         else:
-            if self.hbins is not None:
-                _fl = None
-            elif use_main_fl_from == 'inversion_flowlines':
+            if use_main_fl_from == 'inversion_flowlines':
                 _fl = self.gdir.read_store("inversion_flowlines")[-1]
             elif use_main_fl_from == 'model_flowlines':
                 _fl = self.gdir.read_store("model_flowlines")[-1]
@@ -2128,17 +2113,29 @@ class SfcTypeTIModel(MassBalanceModel):
         # points of the flowline, and so do the factors: they are taken from
         # the flowline here and used for all climate steps (also the spinup),
         # whatever the mass balance is called with afterwards. None without
-        # a flowline (hbins), without factors or when switched off.
+        # a flowline, without factors or when switched off.
+        # On height bins (hbins, e.g. in a ConstantMassBalance) there are no
+        # grid points: the factors of the flowline given with the bins are
+        # mapped to the heights of its surface, as an approximation (exact
+        # for this geometry if the heights do not repeat along the
+        # flowline; afterwards the factors follow the heights and not the
+        # grid points). Outside of the heights of the flowline, the factor
+        # of its lowest or highest point is used.
+        factors_fl = _fl if _fl is not None else fl
         for k, name in LOCAL_FACTOR_SWITCHES.items():
             fac = None
-            if _fl is not None and getattr(self.mbmod, k, False):
-                fac = getattr(_fl, name, None)
+            if factors_fl is not None and getattr(self.mbmod, k, False):
+                fac = getattr(factors_fl, name, None)
             if fac is not None:
                 fac = np.array(fac, dtype=np.float64)
-                if fac.shape != (_fl.nx,):
+                if fac.shape != (factors_fl.nx,):
                     raise InvalidParamsError(
-                        f'The flowline has {_fl.nx} grid points but '
+                        f'The flowline has {factors_fl.nx} grid points but '
                         f'{fac.size} `{name}`.')
+                if _fl is None:
+                    order = np.argsort(factors_fl.surface_h, kind='stable')
+                    fac = np.interp(self.hbins,
+                                    factors_fl.surface_h[order], fac[order])
             setattr(self, name, fac)
 
         # create labels for the grid_points and define heights used during spinup
@@ -3682,7 +3679,7 @@ class ConstantMassBalance(MassBalanceModel):
     """
 
     def __init__(self, gdir, mb_model_class=MonthlyTIModel,
-                 y0=None, halfsize=15,
+                 y0=None, halfsize=15, fl=None,
                  **kwargs):
         """Initialize
 
@@ -3696,6 +3693,15 @@ class ConstantMassBalance(MassBalanceModel):
             the year at the center of the period of interest.
         halfsize : int, optional
             the half-size of the time window (window size = 2 * halfsize + 1)
+        fl : Flowline, optional
+            the flowline of this model (given by
+            ``MultipleFlowlineMassBalance``). Only used with a
+            ``SfcTypeTIModel`` and local factors switched on: its buckets
+            are computed on height bins here, and the local factors of the
+            flowline are mapped to these heights with the surface heights
+            of the flowline. This is an approximation: during the run the
+            factors follow the heights and not the grid points. The other
+            models get the factors from the flowlines of each call.
         **kwargs:
             keyword arguments to pass to the mb_model_class
         """
@@ -3709,10 +3715,10 @@ class ConstantMassBalance(MassBalanceModel):
         try:
             fls = gdir.read_store('model_flowlines')
             h = []
-            for fl in fls:
+            for _fl in fls:
                 # We use bed because of overdeepenings
-                h = np.append(h, fl.bed_h)
-                h = np.append(h, fl.surface_h)
+                h = np.append(h, _fl.bed_h)
+                h = np.append(h, _fl.surface_h)
             zminmax = np.round([np.min(h)-50, np.max(h)+2000])
         except FileNotFoundError:
             # in case we don't have them
@@ -3735,7 +3741,17 @@ class ConstantMassBalance(MassBalanceModel):
             mb_model_name = mb_model_class.__name__
 
         if mb_model_name in ['SfcTypeTIModel']:
-            self.mbmod = mb_model_class(gdir=gdir, hbins=self.hbins, **kwargs)
+            # on height bins the buckets have no grid points of a flowline:
+            # the local factors of the flowline are mapped to the heights
+            self.mbmod = mb_model_class(gdir=gdir, hbins=self.hbins, fl=fl,
+                                        **kwargs)
+            on = [k for k in LOCAL_FACTOR_SWITCHES
+                  if getattr(self.mbmod.mbmod, k, False)]
+            if on and fl is None:
+                log.warning(f'({gdir.rgi_id}) {on} switched on, but a '
+                            'ConstantMassBalance with a SfcTypeTIModel needs '
+                            'the flowline (`fl`) to use its local factors: '
+                            'they are not used.')
         else:
             self.mbmod = mb_model_class(gdir=gdir, **kwargs)
 
@@ -4844,7 +4860,17 @@ def _calibration_geometry(gdir, mb_model_class, use_2d_mb):
                                      'makes no sense.')
         return {}
     if use_2d_mb:
-        # 2D data, the flowlines are not needed
+        # 2D data, the flowlines are not needed. The local factors belong
+        # to the flowlines: the calibration would be done without them and
+        # the runs with them
+        on = [k for k in LOCAL_FACTOR_SWITCHES if gdir.settings[k]]
+        if on:
+            raise InvalidWorkflowError(
+                f'({gdir.rgi_id}) use_2d_mb=True calibrates the mass balance '
+                'on the gridded heights, without the local factors of the '
+                f'flowlines, but {on} is switched on. Calibrate with the '
+                'flowlines (use_2d_mb=False) or switch the local factors '
+                'off.')
         fp = gdir.get_filepath('gridded_data')
         with xr.open_dataset(fp) as ds:
             # 'topo' instead of 'topo_smoothed'?

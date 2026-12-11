@@ -19,14 +19,19 @@ Enhancements
   ``fixed_dx_elevation_band_flowline`` (or, for an existing flowline, by
   the new task ``local_factors_to_flowlines``) and handed over to the model
   flowlines by ``init_present_time_glacier`` (1 on the downstream line).
+  The binned factors are the mean of the pixels of a band, with 1 where
+  the gridded data has no value (``preserve_totals`` is ignored for them).
   They are used if switched on (``use_local_prcp_factors``,
   ``use_local_melt_f_factors``, off by default) and if the mass balance is
   called with flowlines which have them (``fls`` and ``fl_id``): calls with
   heights only never use them. The ``SfcTypeTIModel`` takes them from its
   flowline when it is created (its buckets belong to the grid points),
   uses ``local_melt_f_factors`` for the melt of ice only and stores them
-  with its state. The two switches are in ``MB_GLOBAL_PARAMS``
-  and checked at run time against the calibration.
+  with its state. Within a ``ConstantMassBalance`` (new ``fl`` argument)
+  its factors are mapped to the height bins. The two switches are in
+  ``MB_GLOBAL_PARAMS`` and checked at run time against the calibration;
+  the calibration on the gridded heights (``use_2d_mb=True``) raises an
+  error when they are on.
 - Optional precipitation gradient with elevation in the TI models
   (``MonthlyTIModel``, ``DailyTIModel`` and ``SfcTypeTIModel``), following
   GloGEM (Huss and Hock, 2015): relative to the precipitation at the

@@ -117,15 +117,23 @@ bands has the columns ``local_prcp_factors`` and / or
 ``local_melt_f_factors`` (gridded variables of this name, binned with
 ``bin_variables`` in :py:func:`tasks.elevation_band_flowline`),
 :py:func:`tasks.fixed_dx_elevation_band_flowline` stores them in the
-inversion flowline. Bands without data get a factor of 1. For data added
-to an existing glacier directory (binned with
+inversion flowline. The factor of a band is the mean of its pixels, with a
+factor of 1 where the gridded data has no value ("nothing known"). As all
+pixels of a band have the same climate, the band gets the same snow (or
+melt) as its pixels would. The totals of the two factors are never
+preserved, whatever ``preserve_totals``: a factor is not an amount. On the
+inversion flowline, the area weighted mean of the factors is the one of
+the bands. For data added to an existing glacier directory (binned with
 :py:func:`tasks.bin_gridded_variables`, which does not touch the
 flowlines), :py:func:`tasks.local_factors_to_flowlines` does the same.
 :py:func:`tasks.init_present_time_glacier` hands them over to the model
 flowlines, with a factor of 1 on the downstream line. Both factors work
 together with the temperature and precipitation gradients. The two
 switches are checked against the calibration like the other global
-parameters of the mass balance.
+parameters of the mass balance. The calibration has to be done with the
+flowlines: the one on the gridded heights (``use_2d_mb=True``) raises an
+error when the factors are switched on. Flowlines from centerlines have
+the two attributes, but there is no task to fill them yet.
 
 .. note::
 
@@ -136,7 +144,11 @@ parameters of the mass balance.
     :math:`f_P` for the snow added to the buckets, :math:`f_M` for the melt
     of ice only (it stands for the ice surface, e.g. a debris cover: snow
     and firn melt without it). The other models do not know the surface
-    type and use :math:`f_M` for all melt. In ``run_with_hydro``, the snow
+    type and use :math:`f_M` for all melt. Within a
+    ``ConstantMassBalance`` the buckets are computed on height bins: the
+    factors of the flowline are then mapped to the heights of its surface,
+    as an approximation (they follow the heights and not the grid points
+    when the geometry changes). In ``run_with_hydro``, the snow
     added by a factor larger than 1 is added to the precipitation on the
     glacier: it is not taken from somewhere else.
 

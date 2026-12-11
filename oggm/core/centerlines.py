@@ -2264,6 +2264,10 @@ def _read_binning_data(gdir, bin_variables):
                             ''.format(gdir.rgi_id, var))
         for var in keep:
             data = nc.variables[var][:].astype(np.float64)
+            if var in LOCAL_FACTOR_NAMES:
+                # No data means "nothing known": the factor is 1
+                data = np.ma.filled(data, np.nan)
+                data = np.where(np.isfinite(data), data, 1.)
             if var == 'consensus_ice_thickness':
                 # individual handling for consensus thickness as they use a
                 # different glacier mask than oggm (which was already applied)
@@ -2275,6 +2279,17 @@ def _read_binning_data(gdir, bin_variables):
             out_vars.append(data[glacier_mask])
 
     return glacier_mask, topo, keep, out_vars, out_totals
+
+
+def _preserve_total(var, preserve_total):
+    """If the total of a binned variable has to be preserved.
+
+    Not for the local factors of the mass balance (LOCAL_FACTOR_NAMES),
+    whatever is asked for: a factor is not an amount. Their band value is
+    the area weighted mean of the pixels (missing pixels have a factor of
+    1), which gives the band the same snow (or melt) as the pixels would.
+    """
+    return bool(preserve_total) and var not in LOCAL_FACTOR_NAMES
 
 
 def _elevation_band_bins(topo, rgi_id):
@@ -2327,7 +2342,9 @@ def _bin_to_bands(topo_digi, bin_ids, area, data, in_total, preserve_total):
     in_total : float
         the total of the variable (e.g. the volume)
     preserve_total : bool
-        scale the band values so that their total is ``in_total``
+        scale the band values so that their total is ``in_total``. Never
+        done for the local factors of the mass balance (see
+        ``_preserve_total``).
 
     Returns
     -------
@@ -2395,6 +2412,10 @@ def _bands_to_fixed_dx(df, var, dis_along_flowline, widths_m, dx_meter,
     -------
     ndarray: the variable on the fixed dx flowline
     """
+    if var in LOCAL_FACTOR_NAMES:
+        # the same values as the ones stored in the flowline
+        return _local_factors_on_fixed_dx(df, dis_along_flowline,
+                                          widths_m)[var]
     interp = np.interp(dis_along_flowline, df.index, df[var])
     if preserve_total:
         in_total = np.nansum(df[var] * df['area'])
@@ -2557,7 +2578,7 @@ def elevation_band_flowline(gdir, bin_variables=None, preserve_totals=True):
     for var, data, in_total, do_p in zip(bin_variables, out_vars, out_totals,
                                          preserve_totals):
         df[var] = _bin_to_bands(topo_digi, df.index, df['area'].values,
-                                data, in_total, do_p)
+                                data, in_total, _preserve_total(var, do_p))
 
     # In OGGM we go from top to bottom
     df = df[::-1]
@@ -2586,9 +2607,11 @@ def fixed_dx_elevation_band_flowline(gdir, bin_variables=None,
     (the columns ``local_prcp_factors`` and / or ``local_melt_f_factors``,
     e.g. binned by `tasks.elevation_band_flowline`), they are interpolated
     as well and stored in the flowline (attributes of the same name), also
-    when they are not listed in ``bin_variables``. Bands without valid data
-    get a factor of 1, and the area weighted mean of the factors is the
-    same on the flowline as on the bands (whatever ``preserve_totals``).
+    when they are not listed in ``bin_variables``. The area weighted mean of
+    the factors is the same on the flowline as on the bands, and their
+    total is never preserved (whatever ``preserve_totals``): on the bands
+    they are the mean of the pixels, with a factor of 1 where the gridded
+    data has no value.
     See ``use_local_prcp_factors`` and ``use_local_melt_f_factors`` in
     ``params.cfg``.
 
@@ -2810,7 +2833,7 @@ def bin_gridded_variables(gdir, bin_variables, preserve_totals=True):
     for var, data, in_total, do_p in zip(bin_variables, out_vars, out_totals,
                                          preserve_totals):
         df[var] = _bin_to_bands(topo_digi, bin_ids, df['area'].values,
-                                data, in_total, do_p)
+                                data, in_total, _preserve_total(var, do_p))
     df.to_csv(fp)
 
     # The fixed dx table, on the points of the inversion flowline. Its

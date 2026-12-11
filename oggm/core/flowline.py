@@ -1822,6 +1822,7 @@ class FlowlineModel(object):
                             val = self._get_mb_of_period(
                                 surface_h_previous[fl_id],
                                 monthly_time[i-1], fl_id=fl_id,
+                                fls=self.fls,
                                 monthly_period=store_monthly_step,
                                 past_period=True)
                             # only save climatic mb where dhdt is non zero,
