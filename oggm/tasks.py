@@ -26,6 +26,7 @@ from oggm.core.centerlines import terminus_width_correction
 from oggm.core.centerlines import elevation_band_flowline
 from oggm.core.centerlines import fixed_dx_elevation_band_flowline
 from oggm.core.centerlines import bin_gridded_variables
+from oggm.core.centerlines import local_factors_to_flowlines
 from oggm.core.climate import process_climate_data
 from oggm.core.climate import process_custom_climate_data
 from oggm.core.climate import historical_delta_method

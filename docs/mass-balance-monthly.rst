@@ -84,6 +84,74 @@ details.
 
 .. _Huss and Hock, 2015: https://doi.org/10.3389/feart.2015.00054
 
+Local factors
+~~~~~~~~~~~~~
+
+Optionally, two factors per grid point :math:`x` of a flowline can be used
+(switched off by default). They are constant in time:
+
+.. math::
+
+    B_i(x) = f_P(x) \, P_i^{Solid}(z) - f_M(x) \, d_f \, max \left( T_i(z) - T_{Melt}, 0 \right)
+
+- :math:`f_P` = ``local_prcp_factors`` multiplies the solid precipitation,
+  e.g. for the snow added or removed by avalanches,
+- :math:`f_M` = ``local_melt_f_factors`` multiplies the melt factor, e.g.
+  for a debris cover.
+
+Unlike the gradients above, the factors belong to a *location* and not to
+an *elevation*: they are attributes of the flowlines (``None`` when there
+is no data) and stay at their grid points when the surface changes. They
+are used if they are switched on (``use_local_prcp_factors`` and
+``use_local_melt_f_factors`` in ``params.cfg``) **and** if the flowlines
+given to the mass balance model have them:
+
+- calls with flowlines (``fls`` and ``fl_id``, as done by the dynamical
+  models, the calibration, the inversion or ``get_specific_mb(fls=fls)``)
+  use the factors,
+- calls with heights only never use them. The same holds for the ELA
+  (``get_ela``), which is the one of the climatic mass balance.
+
+The factors are read from the elevation band flowline: if the table of the
+bands has the columns ``local_prcp_factors`` and / or
+``local_melt_f_factors`` (gridded variables of this name, binned with
+``bin_variables`` in :py:func:`tasks.elevation_band_flowline`),
+:py:func:`tasks.fixed_dx_elevation_band_flowline` stores them in the
+inversion flowline. The factor of a band is the mean of its pixels, with a
+factor of 1 where the gridded data has no value ("nothing known"). As all
+pixels of a band have the same climate, the band gets the same snow (or
+melt) as its pixels would. The totals of the two factors are never
+preserved, whatever ``preserve_totals``: a factor is not an amount. On the
+inversion flowline, the area weighted mean of the factors is the one of
+the bands. For data added to an existing glacier directory (binned with
+:py:func:`tasks.bin_gridded_variables`, which does not touch the
+flowlines), :py:func:`tasks.local_factors_to_flowlines` does the same.
+:py:func:`tasks.init_present_time_glacier` hands them over to the model
+flowlines, with a factor of 1 on the downstream line. Both factors work
+together with the temperature and precipitation gradients. The two
+switches are checked against the calibration like the other global
+parameters of the mass balance. The calibration has to be done with the
+flowlines: the one on the gridded heights (``use_2d_mb=True``) raises an
+error when the factors are switched on. Flowlines from centerlines have
+the two attributes, but there is no task to fill them yet.
+
+.. note::
+
+    The ``SfcTypeTIModel`` keeps snow and firn buckets per grid point of
+    its flowline. It therefore takes the factors from this flowline when
+    it is created and uses them for all its calls (also for the spinup of
+    the buckets, and whatever the mass balance is called with afterwards):
+    :math:`f_P` for the snow added to the buckets, :math:`f_M` for the melt
+    of ice only (it stands for the ice surface, e.g. a debris cover: snow
+    and firn melt without it). The other models do not know the surface
+    type and use :math:`f_M` for all melt. Within a
+    ``ConstantMassBalance`` the buckets are computed on height bins: the
+    factors of the flowline are then mapped to the heights of its surface,
+    as an approximation (they follow the heights and not the grid points
+    when the geometry changes). In ``run_with_hydro``, the snow
+    added by a factor larger than 1 is added to the precipitation on the
+    glacier: it is not taken from somewhere else.
+
 .. _mb-calib:
 
 Calibration

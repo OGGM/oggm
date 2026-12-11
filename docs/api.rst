@@ -185,6 +185,7 @@ the majority of OGGM's tasks). They are parallelizable.
     tasks.elevation_band_flowline
     tasks.fixed_dx_elevation_band_flowline
     tasks.bin_gridded_variables
+    tasks.local_factors_to_flowlines
     tasks.process_climate_data
     tasks.process_custom_climate_data
     tasks.historical_delta_method

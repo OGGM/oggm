@@ -535,6 +535,8 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
     PARAMS['use_rgi_area'] = cp.as_bool('use_rgi_area')
     PARAMS['compress_climate_netcdf'] = cp.as_bool('compress_climate_netcdf')
     PARAMS['temp_use_lapserates_clim'] = cp.as_bool('temp_use_lapserates_clim')
+    PARAMS['use_local_prcp_factors'] = cp.as_bool('use_local_prcp_factors')
+    PARAMS['use_local_melt_f_factors'] = cp.as_bool('use_local_melt_f_factors')
     PARAMS['use_tar_shapefiles'] = cp.as_bool('use_tar_shapefiles')
     PARAMS['keep_multipolygon_outlines'] = cp.as_bool('keep_multipolygon_outlines')
     PARAMS['clip_tidewater_border'] = cp.as_bool('clip_tidewater_border')
@@ -609,7 +611,8 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
            'store_diagnostic_variables', 'store_fl_diagnostic_variables',
            'geodetic_mb_period', 'store_fl_diagnostics',
            'prcp_fac', 'downstream_line_shape', 'keep_multipolygon_outlines',
-           'temp_use_lapserates_clim']
+           'temp_use_lapserates_clim', 'use_local_prcp_factors',
+           'use_local_melt_f_factors']
     for k in ltr:
         cp.pop(k, None)
 
