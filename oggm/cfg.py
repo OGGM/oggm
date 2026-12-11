@@ -268,6 +268,12 @@ BASENAMES['inversion_flowlines'] = ('inversion_flowlines.pkl', _doc)
 _doc = 'The historical monthly climate timeseries stored in a netCDF file.'
 BASENAMES['climate_historical'] = ('climate_historical.nc', _doc)
 
+_doc = ('The monthly and annual mass balance profiles of a daily climate '
+        'file, computed by ``process_mb_profiles`` and used by the '
+        '``DailyTIModel``. One file per daily climate file, named after it '
+        '(e.g. ``mb_profiles_climate_historical_daily.nc``).')
+BASENAMES['mb_profiles'] = ('mb_profiles.nc', _doc)
+
 _doc = "A dict containing the glacier's mass balance calibration parameters."
 BASENAMES['mb_calib'] = ('mb_calib.json', _doc)
 
@@ -549,6 +555,8 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
     PARAMS['store_model_geometry'] = cp.as_bool('store_model_geometry')
     PARAMS['store_output_on_error'] = cp.as_bool('store_output_on_error')
     PARAMS['store_fl_diagnostics'] = cp.as_bool('store_fl_diagnostics')
+    PARAMS['use_mb_profiles'] = cp.as_bool('use_mb_profiles')
+    PARAMS['mb_series_cache_size'] = cp.as_int('mb_series_cache_size')
 
     # Climate
     PARAMS['baseline_climate'] = cp['baseline_climate'].strip().upper()
@@ -609,7 +617,8 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
            'use_inversion_params_for_run',
            'tidewater_type', 'store_model_geometry', 'store_output_on_error',
            'store_diagnostic_variables', 'store_fl_diagnostic_variables',
-           'geodetic_mb_period', 'store_fl_diagnostics',
+           'geodetic_mb_period', 'store_fl_diagnostics', 'use_mb_profiles',
+           'mb_series_cache_size',
            'prcp_fac', 'downstream_line_shape', 'keep_multipolygon_outlines',
            'temp_use_lapserates_clim', 'use_local_prcp_factors',
            'use_local_melt_f_factors']

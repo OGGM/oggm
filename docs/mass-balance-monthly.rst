@@ -84,6 +84,8 @@ details.
 
 .. _Huss and Hock, 2015: https://doi.org/10.3389/feart.2015.00054
 
+.. _mb-local-factors:
+
 Local factors
 ~~~~~~~~~~~~~
 
