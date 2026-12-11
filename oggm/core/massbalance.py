@@ -1471,16 +1471,7 @@ class MonthlyTIModel(MassBalanceModel):
 
             if self.temp_use_lapserates_clim:
                 # Monthly climatology, the same for all years
-                try:
-                    clim = gdir.settings['temp_lapserates_clim']
-                except KeyError:
-                    clim = None
-                if clim is None or len(clim) != 12:
-                    raise InvalidWorkflowError(
-                        'temp_use_lapserates_clim is set but there are no '
-                        'monthly lapse rates in the settings: run '
-                        '`process_lapserates_clim` first.')
-                grad = np.asarray(clim, dtype=np.float64)[self.months - 1]
+                grad = self._read_temp_lapserates_clim()[self.months - 1]
             else:
                 grad = self.prcp * 0 + self.temp_default_gradient
             self.grad = grad
@@ -1492,6 +1483,19 @@ class MonthlyTIModel(MassBalanceModel):
                                               self.days[0])
             self.ye_float = date_to_floatyear(self.years[-1], self.months[-1],
                                               self.days[-1])
+
+    def _read_temp_lapserates_clim(self):
+        """The 12 monthly lapse rates of the settings (K m-1)."""
+        try:
+            clim = self.gdir.settings['temp_lapserates_clim']
+        except KeyError:
+            clim = None
+        if clim is None or len(clim) != 12:
+            raise InvalidWorkflowError(
+                'temp_use_lapserates_clim is set but there are no '
+                'monthly lapse rates in the settings: run '
+                '`process_lapserates_clim` first.')
+        return np.asarray(clim, dtype=np.float64)
 
     def __repr__(self):
         """String Representation of the mass balance model"""
@@ -2098,8 +2102,11 @@ class DailyTIModel(MonthlyTIModel):
 
     The profiles need a temperature bias and a precipitation factor which
     are single values: with 12 monthly values, the mass balance is computed
-    from all the days. They also assume the constant temperature gradient
-    of the settings (``temp_default_gradient``).
+    from all the days. The temperature gradient, the monthly lapse rates
+    (``temp_use_lapserates_clim``: the monthly profiles are then used with
+    the lapse rate of each month, also for the annual values), the
+    precipitation gradient and the local factors of the flowlines are
+    applied when the profiles are used: the profiles do not depend on them.
 
     Attributes
     ----------
@@ -2290,6 +2297,11 @@ class DailyTIModel(MonthlyTIModel):
         self.profiles = self._read_mb_profiles()
         self.ref_hgt = self.profiles.attrs['ref_hgt']
         self.climate_source = self.profiles.attrs['climate_source']
+        # With the monthly lapse rates, the monthly profiles are used with
+        # the lapse rate of each month (the annual ones need one gradient)
+        self._profiles_lapserates = None
+        if self.temp_use_lapserates_clim:
+            self._profiles_lapserates = self._read_temp_lapserates_clim()
 
         # The period of the model, from the years of the profiles
         years = self.profiles.annual.key
@@ -2376,12 +2388,59 @@ class DailyTIModel(MonthlyTIModel):
                 np.ndim(self._temp_bias) == 0 and
                 np.ndim(self._prcp_fac) == 0)
 
-    def _temp_offset(self, heights):
+    def _temp_offset(self, heights, month=None):
         # The coordinate of the profiles: temperature offset to the
-        # temperature of the climate file
+        # temperature of the climate file. With the monthly lapse rates it
+        # is the one of a month.
         heights = np.asarray(heights, dtype=np.float64)
-        return (self._temp_bias +
-                self.temp_default_gradient * (heights - self.ref_hgt))
+        if self._profiles_lapserates is None:
+            grad = self.temp_default_gradient
+        else:
+            grad = self._profiles_lapserates[month - 1]
+        return self._temp_bias + grad * (heights - self.ref_hgt)
+
+    def _profiles_prcp_fac(self, heights):
+        # What the precipitation of the profiles is multiplied with: the
+        # precipitation factor and the precipitation gradient with height
+        fac_z = self._get_prcp_height_factor(
+            np.asarray(heights, dtype=np.float64))
+        if fac_z is None:
+            return self._prcp_fac
+        return self._prcp_fac * fac_z
+
+    def _profiles_climate(self, heights, year, month=None):
+        """Climate of one month or one calendar year from the profiles.
+
+        With the temperature bias, the precipitation factor and the
+        temperature and precipitation gradients of the model.
+        """
+        if month is not None:
+            out = self.profiles.get_monthly_climate(
+                self._temp_offset(heights, month), year, month)
+        elif self._profiles_lapserates is None:
+            out = self.profiles.get_annual_climate(
+                self._temp_offset(heights), year)
+        else:
+            # the months of the year, each one with its lapse rate
+            periods = self.profiles.monthly
+            first = MBProfiles.month_key(year, 1)
+            sel = np.nonzero((periods.key >= first) &
+                             (periods.key < first + 12))[0]
+            if len(sel) == 0:
+                raise ValueError(f'Year {year} is not available in the '
+                                 'profiles.')
+            out = [0., 0., 0., 0.]
+            for i in sel:
+                m = int(periods.key[i] - first) + 1
+                clim = self.profiles.get_monthly_climate(
+                    self._temp_offset(heights, m), year, m)
+                out[0] += clim[0] * periods.n_days[i]
+                for j in (1, 2, 3):
+                    out[j] += clim[j]
+            out[0] /= periods.n_days[sel].sum()
+        t, tmelt, prcp, prcpsol = out
+        fac = self._profiles_prcp_fac(heights)
+        return t, tmelt, prcp * fac, prcpsol * fac
 
     # As long as the time series are not read, a new (single) temperature
     # bias or precipitation factor is only stored: it is applied when the
@@ -2420,9 +2479,7 @@ class DailyTIModel(MonthlyTIModel):
     def get_annual_climate(self, heights, year=None):
         if self._use_profiles:
             year = self.validate_year(year=np.floor(year))
-            t, tmelt, prcp, prcpsol = self.profiles.get_annual_climate(
-                self._temp_offset(heights), int(year))
-            return t, tmelt, prcp * self._prcp_fac, prcpsol * self._prcp_fac
+            return self._profiles_climate(heights, int(year))
 
         t, tmelt, prcp, prcpsol = self._get_2d_annual_climate(heights, year)
 
@@ -2465,9 +2522,7 @@ class DailyTIModel(MonthlyTIModel):
         if self._use_profiles:
             y, m = floatyear_to_date(year)
             y = self.validate_year(year=y)
-            t, tmelt, prcp, prcpsol = self.profiles.get_monthly_climate(
-                self._temp_offset(heights), y, m)
-            return t, tmelt, prcp * self._prcp_fac, prcpsol * self._prcp_fac
+            return self._profiles_climate(heights, y, m)
 
         t, tmelt, prcp, prcpsol = self._get_2d_monthly_climate(heights, year)
 
@@ -2693,9 +2748,9 @@ class DailyTIModel(MonthlyTIModel):
         -------
         (tempformelt, prcpsol) : two arrays of shape (len(years),
         len(heights)). They include the temperature bias, but the solid
-        precipitation is for a precipitation factor of one: they do not
-        depend on ``melt_f`` and ``prcp_fac``. The arrays may come from the
-        cache and are read-only.
+        precipitation is for a precipitation factor of one and without the
+        precipitation gradient: they do not depend on ``melt_f`` and
+        ``prcp_fac``. The arrays may come from the cache and are read-only.
         """
         heights = np.asarray(heights, dtype=np.float64)
         years = np.asarray(years, dtype=np.int64)
@@ -2712,6 +2767,7 @@ class DailyTIModel(MonthlyTIModel):
                      nbytes <= self._mb_series_cache_max_bytes)
         if use_cache:
             key = (time_resolution, float(self._temp_bias),
+                   float(self.temp_default_gradient),
                    heights.tobytes(), years.tobytes(),
                    None if months is None else months.tobytes())
             try:
@@ -2719,11 +2775,33 @@ class DailyTIModel(MonthlyTIModel):
             except KeyError:
                 pass
 
-        tau = self._temp_offset(heights)
-        if time_resolution == 'annual':
-            out = self.profiles.get_annual_series(tau, years)
+        if self._profiles_lapserates is None:
+            tau = self._temp_offset(heights)
+            if time_resolution == 'annual':
+                out = self.profiles.get_annual_series(tau, years)
+            else:
+                out = self.profiles.get_monthly_series(tau, years, months)
         else:
-            out = self.profiles.get_monthly_series(tau, years, months)
+            # Monthly lapse rates: the monthly profiles, for all the periods
+            # of one calendar month at once
+            out = (np.zeros((years.size, heights.size)),
+                   np.zeros((years.size, heights.size)))
+            for m in range(1, 13):
+                tau = self._temp_offset(heights, m)
+                if time_resolution == 'annual':
+                    # the sum of the months of each year
+                    clim = self.profiles.get_monthly_series(
+                        tau, years, np.full(years.size, m))
+                    for o, c in zip(out, clim):
+                        o += c
+                    continue
+                sel = np.nonzero(months == m)[0]
+                if len(sel) == 0:
+                    continue
+                clim = self.profiles.get_monthly_series(tau, years[sel],
+                                                        months[sel])
+                for o, c in zip(out, clim):
+                    o[sel] = c
 
         if use_cache:
             for a in out:
@@ -2759,12 +2837,17 @@ class DailyTIModel(MonthlyTIModel):
         # Same computations as get_monthly_mb, in chunks of time to limit
         # the memory used by the temporaries
         out = np.empty((len(heights), len(years)))
+        prcp_fac = np.reshape(self._profiles_prcp_fac(heights), (-1, 1))
         step = max(1, _MB_SERIES_CHUNK_SIZE // len(heights))
         for i0 in range(0, len(years), step):
             sl = slice(i0, i0 + step)
             tmelt, prcpsol = self._profiles_series_climate(
                 'monthly', heights, y[sl], m[sl])
-            mb = prcpsol.T * self._prcp_fac - self.melt_f * tmelt.T
+            prcpsol = prcpsol.T * prcp_fac
+            melt, _, prcpsol = self._get_mb_terms(tmelt.T, prcpsol, prcpsol,
+                                                  heights, fl_id=fl_id,
+                                                  fls=fls)
+            mb = prcpsol - melt
             mb -= self.bias * sec_in_month[sl] / sec_in_year[sl]
             out[:, sl] = mb / sec_in_month[sl] / self.ice_density
         return out
@@ -2780,12 +2863,17 @@ class DailyTIModel(MonthlyTIModel):
 
         # Same computations as get_annual_mb, in chunks of years
         out = np.empty((len(heights), len(years)))
+        prcp_fac = np.reshape(self._profiles_prcp_fac(heights), (-1, 1))
         step = max(1, _MB_SERIES_CHUNK_SIZE // len(heights))
         for i0 in range(0, len(years), step):
             sl = slice(i0, i0 + step)
             tmelt, prcpsol = self._profiles_series_climate(
                 'annual', heights, y[sl])
-            mb = prcpsol.T * self._prcp_fac - self.melt_f * tmelt.T
+            prcpsol = prcpsol.T * prcp_fac
+            melt, _, prcpsol = self._get_mb_terms(tmelt.T, prcpsol, prcpsol,
+                                                  heights, fl_id=fl_id,
+                                                  fls=fls)
+            mb = prcpsol - melt
             out[:, sl] = (mb - self.bias) / sec_in_year[sl] / self.ice_density
         return out
 
