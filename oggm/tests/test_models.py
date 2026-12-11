@@ -871,7 +871,7 @@ class TestLocalMBFactors:
         assert_allclose(cmb.get_annual_mb(h, **kw), expected,
                         atol=scale * 2e-3)
 
-    def test_sfc_type(self, gdir):
+    def test_sfc_type(self, gdir, caplog):
         """The buckets belong to the grid points, and so do the factors:
         they are the ones of the flowline of the model, for all calls."""
         mb, fls = self._model(massbalance.MonthlyTIModel, gdir, sfx=self.sfx)
@@ -994,7 +994,9 @@ class TestLocalMBFactors:
         assert (diff > scale * 0.02).sum() <= 2
         assert diff.max() < scale * 0.15
         # Without the flowline: no factors (with a warning)
+        assert 'needs the flowline' not in caplog.text
         cmb_no = massbalance.ConstantMassBalance(gdir, **ckw)
+        assert 'needs the flowline' in caplog.text
         assert cmb_no.mbmod.local_prcp_factors is None
         assert cmb_no.mbmod.local_melt_f_factors is None
         assert np.abs(cmb_no.get_annual_mb(h) -
@@ -1020,6 +1022,56 @@ class TestLocalMBFactors:
                         fl.local_prcp_factors)
         assert_allclose(mmb.get_annual_mb(h, year=self.yr, **kw),
                         sfc_model().get_annual_mb(h, year=self.yr))
+
+    def test_sfc_type_dynamic_spinup(self, gdir, caplog):
+        """A dynamic spinup with the surface type model and the factors: the
+        constant climate of its spinup phase gets them as well."""
+        import logging
+        sfx = '_local_spinup'
+        sfc_class = massbalance.SfcTypeTIModel
+        gdir.create_new_settings(sfx, parent_filesuffix=self.sfx)
+        tasks.mb_calibration_from_scalar_mb(
+            gdir, settings_filesuffix=sfx, observations_filesuffix=sfx,
+            ref_mb=-400., ref_mb_period='1990-01-01_2000-01-01',
+            overwrite_gdir=True, mb_model_class=sfc_class)
+        tasks.init_present_time_glacier(gdir, settings_filesuffix=sfx,
+                                        input_filesuffix='')
+        mfl = gdir.read_store('model_flowlines', filesuffix=sfx)[0]
+        assert mfl.local_prcp_factors is not None
+
+        # The spinup phase: one constant climate model per flowline, with
+        # the factors of the flowline on its height bins
+        mb_spinup = massbalance.MultipleFlowlineMassBalance(
+            gdir, settings_filesuffix=sfx, flowlines_filesuffix=sfx,
+            mb_model_class=partial(massbalance.ConstantMassBalance,
+                                   mb_model_class=sfc_class),
+            y0=1990, halfsize=2)
+        for name in self.names:
+            fac = getattr(mb_spinup.flowline_mb_models[0].mbmod, name)
+            assert fac.min() < 0.9 or fac.max() > 1.1
+
+        precision_percent = 10
+        # the climate data of the tests ends in 2002
+        target_yr = 2002
+        with caplog.at_level(logging.WARNING):
+            model = run_dynamic_spinup(
+                gdir, settings_filesuffix=sfx, observations_filesuffix=sfx,
+                target_yr=target_yr, target_value=mfl.area_km2,
+                model_flowlines_filesuffix=sfx, mb_model_class=sfc_class,
+                minimise_for='area', precision_percent=precision_percent,
+                precision_absolute=1, output_filesuffix=sfx)
+        # no model of the task was left without its flowline
+        assert 'needs the flowline' not in caplog.text
+        assert model.yr == target_yr
+        assert_allclose(model.area_km2, mfl.area_km2,
+                        rtol=precision_percent / 100)
+        # The run starts before the target year and its flowlines have the
+        # factors
+        fmod = FileModel(gdir.get_filepath('model_geometry', filesuffix=sfx))
+        assert fmod.y0 < target_yr - 5
+        for name in self.names:
+            assert_allclose(getattr(fmod.fls[0], name), getattr(mfl, name))
+            assert_allclose(getattr(model.fls[0], name), getattr(mfl, name))
 
     def test_workflow(self, gdir):
         """Calibration, inversion and a run with the factors."""
