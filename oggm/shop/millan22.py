@@ -287,7 +287,7 @@ def millan_velocity_to_gdir(gdir, add_error=False):
             v = nc.variables[vn]
         else:
             v = nc.createVariable(vn, 'f4', ('y', 'x', ), zlib=True, fill_value=np.nan)
-        v.units = 'm'
+        v.units = 'm yr-1'
         ln = 'Ice velocity from Millan et al. 2022'
         v.long_name = ln
         v.data_source = files[0]
@@ -298,7 +298,7 @@ def millan_velocity_to_gdir(gdir, add_error=False):
             v = nc.variables[vn]
         else:
             v = nc.createVariable(vn, 'f4', ('y', 'x', ), zlib=True, fill_value=np.nan)
-        v.units = 'm'
+        v.units = 'm yr-1'
         ln = 'Ice velocity in map x direction from Millan et al. 2022'
         v.long_name = ln
         v.data_source = files[0]
@@ -309,7 +309,7 @@ def millan_velocity_to_gdir(gdir, add_error=False):
             v = nc.variables[vn]
         else:
             v = nc.createVariable(vn, 'f4', ('y', 'x', ), zlib=True, fill_value=np.nan)
-        v.units = 'm'
+        v.units = 'm yr-1'
         ln = 'Ice velocity in map y direction from Millan et al. 2022'
         v.long_name = ln
         v.data_source = files[0]
@@ -321,7 +321,7 @@ def millan_velocity_to_gdir(gdir, add_error=False):
                 v = nc.variables[vn]
             else:
                 v = nc.createVariable(vn, 'f4', ('y', 'x',), zlib=True, fill_value=np.nan)
-            v.units = 'm'
+            v.units = 'm yr-1'
             ln = 'Ice velocity error in map x direction from Millan et al. 2022'
             v.long_name = ln
             v.data_source = files[0]
@@ -332,7 +332,7 @@ def millan_velocity_to_gdir(gdir, add_error=False):
                 v = nc.variables[vn]
             else:
                 v = nc.createVariable(vn, 'f4', ('y', 'x',), zlib=True, fill_value=np.nan)
-            v.units = 'm'
+            v.units = 'm yr-1'
             ln = 'Ice velocity error in map y direction from Millan et al. 2022'
             v.long_name = ln
             v.data_source = files[0]

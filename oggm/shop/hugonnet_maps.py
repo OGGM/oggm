@@ -191,7 +191,7 @@ def hugonnet_to_gdir(gdir, add_error=False):
             v = nc.variables[vn]
         else:
             v = nc.createVariable(vn, 'f4', ('y', 'x', ), zlib=True, fill_value=np.nan)
-        v.units = 'm'
+        v.units = 'm yr-1'
         ln = 'dhdt (2000-2020) from Hugonnet et al. 2021'
         v.long_name = ln
         data_str = ' '.join(flist) if len(flist) > 1 else flist[0]
