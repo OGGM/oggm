@@ -1427,6 +1427,11 @@ class MonthlyTIModel(MassBalanceModel):
         self._prcp_fac = prcp_fac
         # same for temp bias
         self._temp_bias = temp_bias
+        # The monthly lapse rates of the settings of this model: read now,
+        # the settings file of the gdir can be another one later
+        self._temp_lapserates_clim = None
+        if self.temp_use_lapserates_clim:
+            self._temp_lapserates_clim = self._read_temp_lapserates_clim()
 
         # Read climate file
         self._init_climate(ys, ye, check_climate_data)
@@ -1471,7 +1476,7 @@ class MonthlyTIModel(MassBalanceModel):
 
             if self.temp_use_lapserates_clim:
                 # Monthly climatology, the same for all years
-                grad = self._read_temp_lapserates_clim()[self.months - 1]
+                grad = self._temp_lapserates_clim[self.months - 1]
             else:
                 grad = self.prcp * 0 + self.temp_default_gradient
             self.grad = grad
@@ -2297,11 +2302,6 @@ class DailyTIModel(MonthlyTIModel):
         self.profiles = self._read_mb_profiles()
         self.ref_hgt = self.profiles.attrs['ref_hgt']
         self.climate_source = self.profiles.attrs['climate_source']
-        # With the monthly lapse rates, the monthly profiles are used with
-        # the lapse rate of each month (the annual ones need one gradient)
-        self._profiles_lapserates = None
-        if self.temp_use_lapserates_clim:
-            self._profiles_lapserates = self._read_temp_lapserates_clim()
 
         # The period of the model, from the years of the profiles
         years = self.profiles.annual.key
@@ -2374,7 +2374,13 @@ class DailyTIModel(MonthlyTIModel):
                 f'({self.gdir.rgi_id}) The daily climate file {fp} does not '
                 'exist: without it only the monthly and annual values from '
                 'the mass balance profiles are available.')
+        # The period of the model stays what it is (it may have been
+        # changed since the model was created)
+        period = {k: self.__dict__[k]
+                  for k in ['ys', 'ye', 'ys_float', 'ye_float']
+                  if self.__dict__.get(k) is not None}
         self._read_climate_file(*self._climate_file_args)
+        self.__dict__.update(period)
 
     @property
     def _climate_series_loaded(self):
@@ -2393,10 +2399,10 @@ class DailyTIModel(MonthlyTIModel):
         # temperature of the climate file. With the monthly lapse rates it
         # is the one of a month.
         heights = np.asarray(heights, dtype=np.float64)
-        if self._profiles_lapserates is None:
+        if self._temp_lapserates_clim is None:
             grad = self.temp_default_gradient
         else:
-            grad = self._profiles_lapserates[month - 1]
+            grad = self._temp_lapserates_clim[month - 1]
         return self._temp_bias + grad * (heights - self.ref_hgt)
 
     def _profiles_prcp_fac(self, heights):
@@ -2417,7 +2423,7 @@ class DailyTIModel(MonthlyTIModel):
         if month is not None:
             out = self.profiles.get_monthly_climate(
                 self._temp_offset(heights, month), year, month)
-        elif self._profiles_lapserates is None:
+        elif self._temp_lapserates_clim is None:
             out = self.profiles.get_annual_climate(
                 self._temp_offset(heights), year)
         else:
@@ -2775,7 +2781,7 @@ class DailyTIModel(MonthlyTIModel):
             except KeyError:
                 pass
 
-        if self._profiles_lapserates is None:
+        if self._temp_lapserates_clim is None:
             tau = self._temp_offset(heights)
             if time_resolution == 'annual':
                 out = self.profiles.get_annual_series(tau, years)
@@ -2786,14 +2792,22 @@ class DailyTIModel(MonthlyTIModel):
             # of one calendar month at once
             out = (np.zeros((years.size, heights.size)),
                    np.zeros((years.size, heights.size)))
+            found = np.zeros(years.size, dtype=bool)
             for m in range(1, 13):
                 tau = self._temp_offset(heights, m)
                 if time_resolution == 'annual':
-                    # the sum of the months of each year
+                    # the sum of the months of each year (those which are
+                    # there, see _profiles_climate)
+                    sel = np.nonzero(np.isin(
+                        MBProfiles.month_key(years, m),
+                        self.profiles.monthly.key))[0]
+                    found[sel] = True
+                    if len(sel) == 0:
+                        continue
                     clim = self.profiles.get_monthly_series(
-                        tau, years, np.full(years.size, m))
+                        tau, years[sel], np.full(len(sel), m))
                     for o, c in zip(out, clim):
-                        o += c
+                        o[sel] += c
                     continue
                 sel = np.nonzero(months == m)[0]
                 if len(sel) == 0:
@@ -2802,6 +2816,9 @@ class DailyTIModel(MonthlyTIModel):
                                                         months[sel])
                 for o, c in zip(out, clim):
                     o[sel] = c
+            if time_resolution == 'annual' and not np.all(found):
+                raise ValueError('Some of the requested periods are not '
+                                 'available in the profiles.')
 
         if use_cache:
             for a in out:

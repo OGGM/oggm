@@ -1434,6 +1434,39 @@ class TestDailyTIModelWithProfiles:
         assert len(mod._mb_series_cache) > 0
         assert not mod._climate_series_loaded
 
+        # The daily series are read later, when another settings file can
+        # be the one of the gdir: same lapse rates, same period
+        mod.ys = ref.ys = 1950
+        gdir.settings_filesuffix = ''
+        myr = date_to_floatyear(2000, 7, 15)
+        assert_allclose(mod.get_daily_mb(heights, year=myr),
+                        ref.get_daily_mb(heights, year=myr), **self.kw_mb)
+        assert mod._climate_series_loaded
+        np.testing.assert_array_equal(mod.grad, ref.grad)
+        assert mod.ys == 1950
+
+        if case == 'both':
+            # a climate file without the last 45 days: the last year has
+            # no December
+            with xr.open_dataset(gdir.get_filepath(
+                    'climate_historical', filesuffix='_daily')) as ds:
+                ds = ds.sel(time=slice('2015', None))
+                ds = ds.isel(time=slice(0, -45)).load()
+            gdir.write_climate_file(ds.time.values, ds.prcp.values,
+                                    ds.temp.values, ds.ref_hgt,
+                                    ds.ref_pix_lon, ds.ref_pix_lat,
+                                    source='cut', filesuffix='_daily_cut',
+                                    daily=True)
+            tasks.process_mb_profiles(gdir, input_filesuffix='_daily_cut',
+                                      check_climate_data=False)
+            mod, ref = self._models(gdir, input_filesuffix='_daily_cut',
+                                    check_climate_data=False, **kwargs)
+            yrs = [2018, 2019]
+            assert_allclose(mod.get_annual_mb_series(h, yrs),
+                            ref.get_annual_mb_series(h, yrs), **self.kw_mb)
+            assert_allclose(mod.get_annual_mb(h, year=2019),
+                            ref.get_annual_mb(h, year=2019), **self.kw_mb)
+
         if case == 'lapserates':
             # they have to be there
             gdir.settings_filesuffix = '_daily'
