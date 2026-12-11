@@ -516,6 +516,13 @@ Enhancements
 Bug fixes
 ~~~~~~~~~
 
+- With 12 monthly values for ``temp_bias`` or ``prcp_fac``, the
+  ``DailyTIModel`` repeated the 12 values along the days instead of using
+  the value of the month of each day (and raised an error if the number of
+  days was not a multiple of 12). Each day now gets the value of its month.
+  Results of the ``DailyTIModel`` with 12 monthly values change, the
+  ``MonthlyTIModel`` and single values are not affected (:pull:`2080`).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - With multiprocessing, the worker processes did not share the lock that
   protects the downloads and the extraction of the climate files (CRU,
   HISTALP) - this is now fixed (:pull:`2064`).

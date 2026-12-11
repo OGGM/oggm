@@ -1542,8 +1542,9 @@ class MonthlyTIModel(MassBalanceModel):
             raise InvalidParamsError('prcp_fac has to be above zero!')
 
         if len(np.atleast_1d(new_prcp_fac)) == 12:
-            # OK so that's monthly stuff
-            new_prcp_fac = np.tile(new_prcp_fac, len(self.prcp) // 12)
+            # OK so that's monthly stuff: the value of the month of each
+            # time step (also for the days of the DailyTIModel)
+            new_prcp_fac = np.asarray(new_prcp_fac)[self.months - 1]
 
         self.prcp *= new_prcp_fac / self._prcp_fac
         self._prcp_fac = new_prcp_fac
@@ -1557,8 +1558,9 @@ class MonthlyTIModel(MassBalanceModel):
     def temp_bias(self, new_temp_bias):
 
         if len(np.atleast_1d(new_temp_bias)) == 12:
-            # OK so that's monthly stuff
-            new_temp_bias = np.tile(new_temp_bias, len(self.temp) // 12)
+            # OK so that's monthly stuff: the value of the month of each
+            # time step (also for the days of the DailyTIModel)
+            new_temp_bias = np.asarray(new_temp_bias)[self.months - 1]
 
         self.temp += new_temp_bias - self._temp_bias
         self._temp_bias = new_temp_bias
