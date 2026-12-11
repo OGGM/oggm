@@ -472,6 +472,10 @@ Enhancements
   ``temp_all_solid``, ``temp_all_liq``). With the profiles, the daily
   climate file is only read when daily values are requested, and
   ``get_annual_mb_series`` and ``get_monthly_mb_series`` are vectorised.
+  The profiles work with the temperature gradient, the monthly lapse rates
+  (``temp_use_lapserates_clim``), the precipitation gradient
+  (``prcp_default_gradient``) and the local factors of the flowlines, and
+  do not have to be computed again when these change.
   See :ref:`mb-profiles` for more information (:pull:`2062`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - With the mass balance profiles, the ``DailyTIModel`` remembers the

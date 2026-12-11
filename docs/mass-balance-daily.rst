@@ -99,6 +99,24 @@ Good to know:
 - The profiles need single values for the temperature bias and the
   precipitation factor. With 12 monthly values, the mass balance is
   computed from all the days.
+- The other options of the temperature index models work with the profiles
+  and give the same result as the computation with all the days. They are
+  applied when the profiles are used, so the profiles do not have to be
+  computed again when they change:
+
+  - the temperature gradient (``temp_default_gradient``) is part of
+    :math:`\tau`. With the monthly lapse rates
+    (``temp_use_lapserates_clim``) the gradient is not the same for all days
+    of a year: the monthly profiles are used with the lapse rate of each
+    month, and an annual value is the sum of its 12 months (a bit slower
+    than with a single gradient).
+  - the precipitation gradient (``prcp_default_gradient``, with its
+    reduction at the top of the glacier) is a factor which depends on the
+    height only: the precipitation of the profiles is multiplied with it.
+  - the :ref:`local factors <mb-local-factors>` of the flowlines multiply
+    the solid precipitation and the melt at each grid point, as without
+    profiles: for the calls which say which flowline the heights are for
+    (``fls`` and ``fl_id``).
 - Dynamical runs with and without profiles agree up to the round-off noise
   which the dynamical model amplifies, not bit for bit.
 
@@ -110,7 +128,8 @@ same geometry and period many times, changing only the parameters. With the
 profiles, the ``DailyTIModel`` remembers the interpolated climate of its last calls of ``get_annual_mb_series`` and
 ``get_monthly_mb_series`` (which ``get_specific_mb`` uses for several time
 steps). A call with the same heights, time steps and temperature bias only
-applies ``melt_f`` and ``prcp_fac`` again. Nothing has to be done to use
+applies ``melt_f`` and ``prcp_fac`` (and the precipitation gradient and
+local factors, if used) again. Nothing has to be done to use
 it, and the results do not depend on it. For your own routines, the rule
 is to change the temperature bias in the outermost loop: each new value
 needs a new interpolation. Two parameters control the cache:
