@@ -134,7 +134,7 @@ def process_ecmwf_data(gdir, settings_filesuffix='', dataset=None, ensemble_memb
         is set in the @entity-task decorater.
     dataset : str
         'ERA5', 'ERA5L', 'CERA', 'ERA5L-HMA', 'ERA5dr'.
-        Defaults to cfg.PARAMS['baseline_climate']
+        Defaults to gdir.settings['baseline_climate']
     ensemble_member : int
         for CERA, pick an ensemble member number (0-9). We might make this
         more of a clever pick later.

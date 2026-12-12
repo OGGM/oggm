@@ -69,7 +69,7 @@ def process_custom_climate_data(gdir, settings_filesuffix='',
             os.path.exists(cfg.PATHS['climate_file'])):
         raise InvalidParamsError('Custom climate file not found')
 
-    if cfg.PARAMS['baseline_climate'] not in ['', 'CUSTOM']:
+    if gdir.settings['baseline_climate'] not in ['', 'CUSTOM']:
         raise InvalidParamsError("When using custom climate data please set "
                                  "PARAMS['baseline_climate'] to an empty "
                                  "string or `CUSTOM`. Note also that you can "

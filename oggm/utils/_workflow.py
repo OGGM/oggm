@@ -1525,7 +1525,7 @@ def compile_climate_input(gdirs, path=True, filename='climate_historical',
     with xr.open_dataset(ppath, **_get_xr_cftime_kwargs()) as ds_clim:
         cyrs = ds_clim['time.year']
         cmonths = ds_clim['time.month']
-        sm = cfg.PARAMS['hydro_month_' + pgdir.hemisphere]
+        sm = pgdir.settings['hydro_month_' + pgdir.hemisphere]
         hyrs, hmonths = calendardate_to_hydrodate(cyrs, cmonths, start_month=sm)
         time = date_to_floatyear(cyrs, cmonths)
 
@@ -1785,7 +1785,7 @@ def glacier_statistics(gdir, settings_filesuffix='',
 
         try:
             # Glen A used by the inversion, and its ratio to the default A
-            # (easier to read than A itself)
+            # in cfg.PARAMS (easier to read than A itself)
             if gdir.has_file('inversion_output'):
                 glen_a = gdir.settings['inversion_glen_a']
                 d['inversion_glen_a'] = glen_a
@@ -2364,7 +2364,7 @@ def climate_statistics(gdir, add_climate_period=1995, halfsize=15,
                                                     use_inversion_flowlines=True,
                                                     input_filesuffix=input_filesuffix)
                 h, w, mbh = mbmod.get_annual_mb_on_flowlines()
-                mbh = mbh * cfg.SEC_IN_YEAR * cfg.PARAMS['ice_density']
+                mbh = mbh * cfg.SEC_IN_YEAR * gdir.settings['ice_density']
                 pacc = np.where(mbh >= 0)
                 pab = np.where(mbh < 0)
                 d[fs + '_aar'] = np.sum(w[pacc]) / np.sum(w)
@@ -3878,7 +3878,7 @@ class GlacierDirectory(object):
             self.rgi_subregion_name = self.rgi_subregion + ': NoName'
 
         # Decide what is a tidewater glacier
-        user = cfg.PARAMS['tidewater_type']
+        user = self.settings['tidewater_type']
         if user == 1:
             sel = ['Marine-terminating']
         elif user == 2:
@@ -3963,19 +3963,21 @@ class GlacierDirectory(object):
         return '\n'.join(summary) + '\n'
 
     def _reproject_and_write_shapefile(self, entity, intersects=None):
+        settings = self.settings
+
         # Make a local glacier map
-        if cfg.PARAMS['map_proj'] == 'utm':
+        if settings['map_proj'] == 'utm':
             # RGI7 ships a UTM zone; otherwise we look it up from the center
             proj4_str = utm_proj4_from_lonlat(
                 self.cenlon, self.cenlat,
                 utm_zone=entity.get('utm_zone', False))
-        elif cfg.PARAMS['map_proj'] == 'tmerc':
+        elif settings['map_proj'] == 'tmerc':
             params = dict(name='tmerc', lat_0=0., lon_0=self.cenlon,
                           k=0.9996, x_0=0, y_0=0, datum='WGS84')
             proj4_str = ("+proj={name} +lat_0={lat_0} +lon_0={lon_0} +k={k} "
                          "+x_0={x_0} +y_0={y_0} +datum={datum}".format(**params))
         else:
-            raise InvalidParamsError("cfg.PARAMS['map_proj'] must be one of "
+            raise InvalidParamsError("'map_proj' must be one of "
                                      "'tmerc', 'utm'.")
         # Reproject
         proj_in = pyproj.Proj("epsg:4326", preserve_units=True)
@@ -4002,7 +4004,7 @@ class GlacierDirectory(object):
                 geometry = max(geoms, key=lambda g: g.area)
             if not isinstance(geometry, shpg.Polygon):
                 raise ValueError(f'{self.rgi_id}: geometry not valid')
-        elif not cfg.PARAMS['keep_multipolygon_outlines']:
+        elif not settings['keep_multipolygon_outlines']:
             geometry = multipolygon_to_polygon(geometry, gdir=self)
 
         # Save transformed geometry to disk
@@ -4010,7 +4012,7 @@ class GlacierDirectory(object):
         entity['geometry'] = geometry
 
         # Do we want to use the RGI area or ours?
-        if not cfg.PARAMS['use_rgi_area']:
+        if not settings['use_rgi_area']:
             # Update Area
             try:
                 area = geometry.area * 1e-6
@@ -4033,7 +4035,7 @@ class GlacierDirectory(object):
 
     def _write_intersects(self, intersects, proj_out):
         """Writes the intersects of this glacier in the local projection."""
-        if not cfg.PARAMS['use_intersects']:
+        if not self.settings['use_intersects']:
             return
         if intersects is None:
             # Not given: fall back to the deprecated global
@@ -4924,7 +4926,7 @@ class GlacierDirectory(object):
             self.set_ref_mb_data()
 
         # logic for period
-        t0, t1 = cfg.PARAMS['ref_mb_valid_window']
+        t0, t1 = self.settings['ref_mb_valid_window']
         if t0 > 0 and y0 is None:
             y0 = t0
         if t1 > 0 and y1 is None:
