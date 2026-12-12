@@ -100,6 +100,54 @@ class SfcTypeStepByStep(massbalance.SfcTypeTIModel):
                 heights=heights, year=yr, save_mbs=save_mbs)
 
 
+class SfcTypeChecked(massbalance.SfcTypeTIModel):
+    """A ``SfcTypeTIModel`` which checks each of its mass balance calls
+    against a twin model with one climate step after the other
+    (``SfcTypeStepByStep``), which gets the same calls.
+
+    To check the model within runs with changing surface heights.
+    """
+
+    # number of checked calls, and the largest mass balance seen
+    nr_checked = 0
+    max_mb = 0
+
+    def __init__(self, gdir, fl=None, **kwargs):
+        # (`fl` in the signature: MultipleFlowlineMassBalance looks for it)
+        super().__init__(gdir, fl=fl, **kwargs)
+        self._steps = SfcTypeStepByStep(gdir, fl=fl, **kwargs)
+
+    def _checked(self, name, heights, *args, **kwargs):
+        out = getattr(super(), name)(heights, *args, **kwargs)
+        # (a run can change this attribute, e.g. run_with_hydro)
+        self._steps.use_previous_mbs = self.use_previous_mbs
+        ref = getattr(self._steps, name)(heights, *args, **kwargs)
+        assert self._steps.mb_buckets_year == self.mb_buckets_year
+        if not isinstance(ref, tuple):
+            out_all, ref_all = (out,), (ref,)
+        else:
+            out_all, ref_all = out, ref
+        assert len(out_all) == len(ref_all)
+        for o, r in zip(out_all, ref_all):
+            # the mass balance in m of ice per second: 1e-18 is less than
+            # 1e-9 kg m-2 in a day
+            assert_allclose(o, r, rtol=1e-9, atol=1e-18,
+                            err_msg=f'{name}, {kwargs.get("year", args)}')
+        cls = type(self)
+        cls.nr_checked += 1
+        cls.max_mb = max(cls.max_mb, np.max(np.abs(ref_all[0])))
+        return out
+
+    def get_annual_mb(self, heights, *args, **kwargs):
+        return self._checked('get_annual_mb', heights, *args, **kwargs)
+
+    def get_monthly_mb(self, heights, *args, **kwargs):
+        return self._checked('get_monthly_mb', heights, *args, **kwargs)
+
+    def get_daily_mb(self, heights, *args, **kwargs):
+        return self._checked('get_daily_mb', heights, *args, **kwargs)
+
+
 @pytest.fixture(scope='class')
 def hef_daily_data(hef_gdir):
     """Adds what the DailyTIModel needs to the ``hef_gdir`` of the class:
@@ -4204,7 +4252,17 @@ class TestMassBalanceModels:
                 # or a more positive (less negative) smb value;
                 # -1e-20 floating point precision
                 assert np.all(smb_monthly_4_mb_elev - smb_monthly_4[setting] >= -1e-20)
-                assert np.any(smb_monthly_4_mb_elev - smb_monthly_4[setting] > 0)
+                if ti_model == 'daily_timodel':
+                    # The monthly climate has no melt in this month (the
+                    # monthly mean temperature is below temp_melt at all
+                    # heights) and all precipitation is solid: the extra
+                    # height then changes nothing. With daily data some days
+                    # have melt
+                    assert np.any(
+                        smb_monthly_4_mb_elev - smb_monthly_4[setting] > 0)
+                else:
+                    assert_allclose(smb_monthly_4_mb_elev,
+                                    smb_monthly_4[setting], rtol=0, atol=1e-20)
 
             if clim_res in ['daily']:
                 target_year_day = target_year_month
@@ -4583,8 +4641,8 @@ class TestMassBalanceModels:
 
         StepByStep = SfcTypeStepByStep
 
-        def run(cls, local_factors=False, **kwargs):
-            mb = cls(gdir, ys=1999, check_calib_params=False, **kwargs)
+        def run(cls, local_factors=False, ys=1999, **kwargs):
+            mb = cls(gdir, ys=ys, check_calib_params=False, **kwargs)
             if local_factors:
                 # the factors of the grid points (taken from the flowline
                 # otherwise)
@@ -4593,16 +4651,17 @@ class TestMassBalanceModels:
                 mb.local_melt_f_factors = 1.1 - 0.6 * x
                 mb.reset_state()
             # several years at once, then one year with other heights
-            out = [mb.get_annual_mb(h, 2000), mb.get_annual_mb(h + 20, 2001)]
+            out = [mb.get_annual_mb(h, ys + 1),
+                   mb.get_annual_mb(h + 20, ys + 2)]
             if mb.climate_resolution != 'annual':
-                out += [mb.get_monthly_mb(h, date_to_floatyear(2002, m))
+                out += [mb.get_monthly_mb(h, date_to_floatyear(ys + 3, m))
                         for m in [1, 2]]
             if mb.climate_resolution == 'daily':
-                out += [mb.get_daily_mb(h, date_to_floatyear(2002, 3, d))
+                out += [mb.get_daily_mb(h, date_to_floatyear(ys + 3, 3, d))
                         for d in [1, 2]]
             if mb.climate_resolution != 'annual':
                 # from the middle of a month over several months
-                out += [mb.get_monthly_mb(h, date_to_floatyear(2002, 6))]
+                out += [mb.get_monthly_mb(h, date_to_floatyear(ys + 3, 6))]
             return mb, out
 
         def compare(mb, mb_ref, out, out_ref):
@@ -4689,6 +4748,11 @@ class TestMassBalanceModels:
             # annual climate: one step after the other as before
             dict(climate_resolution='annual', aging_frequency='annual',
                  store_buckets='annual'),
+            # a repeated climate: the spinup before the first year of the
+            # climate file uses its last years
+            dict(aging_frequency='annual', repeat=True, ys=1802,
+                 store_snowline=True),
+            dict(aging_frequency='monthly', repeat=True, ys=1904, **daily),
         ]
         for kwargs in cases:
             mb, out = run(massbalance.SfcTypeTIModel, **kwargs)
@@ -4697,7 +4761,7 @@ class TestMassBalanceModels:
 
             # the same again after a reset
             mb.reset_state()
-            mb.get_annual_mb(h, 2000)
+            mb.get_annual_mb(h, kwargs.get('ys', 1999) + 1)
             n = mb._current_index
             assert_allclose(mb._climatic_mb[:n], mb_ref._climatic_mb[:n],
                             rtol=0, atol=1e-9)
@@ -4721,6 +4785,30 @@ class TestMassBalanceModels:
         # the heights have to be the ones of the grid points
         with pytest.raises(InvalidParamsError, match='Number of heights'):
             mb.get_annual_mb(h[:-1], 2003)
+
+        # the melt factor of snow can not be zero
+        with pytest.raises(InvalidParamsError, match='melt_f_ratio'):
+            massbalance.SfcTypeTIModel(gdir, melt_f_ratio=0,
+                                       check_calib_params=False)
+
+        for cls in [massbalance.SfcTypeTIModel, StepByStep]:
+            # The same errors as with single steps. Years after the climate
+            # period
+            mb = cls(gdir, ys=2000, check_calib_params=False,
+                     aging_frequency='annual')
+            mb.get_annual_mb(h, 2001)
+            with pytest.raises(ValueError, match='out of the valid time'):
+                mb.get_annual_mb(h, 2003)
+            if cls is massbalance.SfcTypeTIModel:
+                # with the blocks, a call which fails changes nothing
+                assert mb.mb_buckets_year == 2002
+            # A repeated daily climate, where the days of the mapped years
+            # are not the ones of the years asked for (the leap day): the
+            # climate of all steps can not be read at once, and the single
+            # steps do not find the day
+            with pytest.raises(IndexError):
+                cls(gdir, ys=1901, check_calib_params=False, repeat=True,
+                    aging_frequency='monthly', **daily)
 
     @pytest.mark.parametrize('ys', [1995, None])
     def test_sfc_type_reset_state_snowline(self, hef_gdir, ys):
@@ -4771,61 +4859,54 @@ class TestMassBalanceModels:
         gdir.settings['store_model_geometry'] = True
         assert len(gdir.read_store('model_flowlines')) > 1
 
-        def read_diag(filesuffix):
-            fp = gdir.get_filepath('model_diagnostics', filesuffix=filesuffix)
-            with xr.open_dataset(fp) as ds:
-                return ds.load()
-
+        # Each mass balance call of the runs is checked against the single
+        # steps (see SfcTypeChecked), with the same heights. The outputs of
+        # two runs are not compared: round-off in the mass balance can
+        # decide if a grid point at the terminus has ice or not, and the
+        # area and what depends on it then differ by one grid point
         daily = dict(mb_model_class=massbalance.DailyTIModel,
                      climate_resolution='daily')
         hydro = dict(run_task=run_from_climate_data,
                      store_monthly_hydro=True)
         cases = [
-            # (task, keywords of the mass balance model, of the task)
+            # (task, keywords of the mass balance model, of the task, number
+            # of mass balance calls per flowline and year at least)
             (tasks.run_from_climate_data, daily,
-             dict(mb_elev_feedback='annual')),
+             dict(mb_elev_feedback='annual'), 1),
             (tasks.run_from_climate_data, daily,
-             dict(mb_elev_feedback='monthly')),
+             dict(mb_elev_feedback='monthly'), 12),
             (tasks.run_from_climate_data,
              dict(aging_frequency='annual', **daily),
              dict(mb_elev_feedback='annual',
-                  include_mb_model_heights=False)),
-            (tasks.run_with_hydro, daily, hydro),
+                  include_mb_model_heights=False), 1),
+            (tasks.run_with_hydro, daily, hydro, 12),
             # monthly climate
             (tasks.run_from_climate_data, dict(aging_frequency='annual'),
-             dict(mb_elev_feedback='monthly')),
-            (tasks.run_with_hydro, {}, hydro),
+             dict(mb_elev_feedback='monthly'), 12),
+            (tasks.run_with_hydro, {}, hydro, 12),
         ]
-        for i, (task, mb_kwargs, task_kwargs) in enumerate(cases):
+        ys, ye = 1990, 1994
+        n_fls = len(gdir.read_store('model_flowlines'))
+        for i, (task, mb_kwargs, task_kwargs, n_calls) in enumerate(cases):
             sfx = '_daily' if 'mb_model_class' in mb_kwargs else ''
-            ds = {}
-            for name, cls in [('blocks', massbalance.SfcTypeTIModel),
-                              ('steps', SfcTypeStepByStep)]:
-                task(gdir, settings_filesuffix=sfx,
-                     mb_model_class=partial(cls, check_calib_params=False,
-                                            **mb_kwargs),
-                     ys=1990, ye=1994, output_filesuffix=f'_{name}_{i}',
-                     **task_kwargs)
-                ds[name] = read_diag(f'_{name}_{i}')
+            SfcTypeChecked.nr_checked = 0
+            SfcTypeChecked.max_mb = 0
+            task(gdir, settings_filesuffix=sfx,
+                 mb_model_class=partial(SfcTypeChecked,
+                                        check_calib_params=False,
+                                        **mb_kwargs),
+                 ys=ys, ye=ye, output_filesuffix=f'_checked_{i}',
+                 **task_kwargs)
+            assert SfcTypeChecked.nr_checked >= n_calls * n_fls * (ye - ys)
+            # there is a mass balance to compare (m of ice per second)
+            assert SfcTypeChecked.max_mb > 1e-8
 
-            assert len(ds['steps'].data_vars) >= 8
             # the glacier changes
-            volume = ds['steps'].volume_m3.values
+            fp = gdir.get_filepath('model_diagnostics',
+                                   filesuffix=f'_checked_{i}')
+            with xr.open_dataset(fp) as ds:
+                volume = ds.volume_m3.values
             assert np.abs(volume[-1] - volume[0]) > 1e-3 * volume[0]
-            for vn in ds['steps'].data_vars:
-                ref = ds['steps'][vn].values
-                if not np.issubdtype(ref.dtype, np.floating):
-                    continue
-                # The mass balance is the same up to round-off (see
-                # test_sfc_type_climate_steps_in_blocks), but in a dynamic
-                # run this can decide if a grid point at the terminus has
-                # ice or not: the area and what depends on it can differ by
-                # one grid point. Relative to the largest value: many
-                # values are (close to) zero
-                rtol = 1e-5 if ('volume' in vn or 'mass' in vn) else 1e-3
-                assert_allclose(ds['blocks'][vn].values, ref, rtol=rtol,
-                                atol=rtol * np.nanmax(np.abs(ref)),
-                                err_msg=f'case {i}: {vn}')
 
     def test_sfc_type_apparent_mb_from_any_mb_multiple_fl(self, hef_gdir):
         """apparent_mb_from_any_mb with SfcTypeTIModel and centerlines, i.e.

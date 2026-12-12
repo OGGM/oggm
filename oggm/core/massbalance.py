@@ -3242,6 +3242,10 @@ class SfcTypeTIModel(MassBalanceModel):
                                               len(self.buckets)))
 
         # stuff related to varying melt_f for each bucket
+        if melt_f_ratio <= 0:
+            # the melt of the buckets divides by their melt factors
+            raise InvalidParamsError('`melt_f_ratio` must be above zero, '
+                                     f'you provided {melt_f_ratio}.')
         self.tau_e = tau_e
         self.melt_f_ratio = melt_f_ratio
         self.melt_f_change = melt_f_change
@@ -3986,14 +3990,26 @@ class SfcTypeTIModel(MassBalanceModel):
                                      'not match number of grid points provided '
                                      'on initialization '
                                      f'({len(self.buckets_grid_point_label)}).')
+
+        # A call far ahead of the buckets (many years at once) is done in
+        # parts, to limit the memory of the arrays (grid points, steps)
+        max_steps = 1000
+        if nr_steps > max_steps:
+            for i in range(0, nr_steps, max_steps):
+                self._apply_climate_steps(heights, years[i:i + max_steps],
+                                          save_mbs=save_mbs)
+            return
+
+        heights = np.asarray(heights)
+        # (years outside of the climate period raise here, as with single
+        # steps)
+        tmelt, prcpsol = self._get_climate_of_steps(heights, years)
         if save_mbs and self._current_index + nr_steps > self.nr_timesteps:
+            # only possible with a repeated climate
             raise IndexError(
                 f'The climate steps {years[0]} to {years[-1]} are outside of '
                 'the period for which the mass balance can be stored (it '
                 f'ends with the year {self.ye}).')
-
-        heights = np.asarray(heights)
-        tmelt, prcpsol = self._get_climate_of_steps(heights, years)
         # the local factor of the snow at the grid points. The one of the
         # melt is for the ice only (see _apply_block_to_buckets)
         if self.local_prcp_factors is not None:
@@ -4028,24 +4044,35 @@ class SfcTypeTIModel(MassBalanceModel):
                    type(mbmod) is MonthlyTIModel)
 
         if daily or monthly:
-            # the position of the first and of the last step in the climate
-            # file
+            # the position of the first step in the climate file, or -1 if
+            # the steps do not follow each other there
             key = (years[0], nr_steps)
-            index = self._time_index_cache.get(key)
-            if index is None:
-                index = []
-                for yr in [years[0], years[-1]]:
-                    y, m, d = floatyear_to_date(float(yr), return_day=True)
-                    pok = (mbmod.years == mbmod.validate_year(year=y))
-                    pok &= mbmod.months == m
-                    if daily:
-                        pok &= mbmod.days == d
-                    index.append(int(np.nonzero(pok)[0][0]))
-                self._time_index_cache[key] = index
-            if index[1] - index[0] == nr_steps - 1:
+            first = self._time_index_cache.get(key)
+            if first is None:
+                y, m, d = floatyear_to_date(np.asarray(years, dtype=float),
+                                            return_day=True)
+                pok = mbmod.years == mbmod.validate_year(year=int(y[0]))
+                pok &= mbmod.months == m[0]
+                if daily:
+                    pok &= mbmod.days == d[0]
+                first = int(np.nonzero(pok)[0][0])
+                # The dates of all steps have to be the ones of the file
+                # (not only the first and the last one: with `repeat` a
+                # period can be mapped to years with the leap day at
+                # another place). The years only relative to the first one,
+                # which `repeat` may have mapped to another year
+                sel = slice(first, first + nr_steps)
+                if not (first + nr_steps <= len(mbmod.years) and
+                        np.array_equal(mbmod.years[sel] - mbmod.years[first],
+                                       y - y[0]) and
+                        np.array_equal(mbmod.months[sel], m) and
+                        (not daily or np.array_equal(mbmod.days[sel], d))):
+                    first = -1
+                self._time_index_cache[key] = first
+            if first >= 0:
                 # the steps follow each other
                 _, tmelt, _, prcpsol = mbmod._get_climate_for_index(
-                    heights=heights, pok=np.arange(index[0], index[1] + 1))
+                    heights=heights, pok=np.arange(first, first + nr_steps))
                 if monthly:
                     # tmelt for the entire months
                     days = self._days_in_month_cache.get(key)
@@ -4152,7 +4179,7 @@ class SfcTypeTIModel(MassBalanceModel):
                 snowline = (buckets_years[first:last],
                             snowline_buckets[first:last])
             plan.append((first, last + 1,
-                         (float(buckets_years[last]), bool(aging[last]),
+                         (buckets_years[last], bool(aging[last]),
                           bool(store[last]), int(buckets_month[last]),
                           snowline)))
             first = last + 1
