@@ -448,6 +448,36 @@ def hef_base_dir(tmp_path_factory):
     return str(tmp_path_factory.mktemp("hef_base"))
 
 
+# The cfg set by init_hef, per HEF directory (see _init_hef)
+_HEF_CFG = {}
+
+
+def _module_border(request):
+    """The DOM_BORDER of the test module, 40 if it has none."""
+    border = getattr(request.module, 'DOM_BORDER', None)
+    return 40 if border is None else border
+
+
+def _init_hef(**kwargs):
+    """Runs init_hef and keeps the cfg it sets, for the class copies.
+
+    init_hef sets the cfg of the HEF directories, but the base fixtures run
+    it only once per module, and the cfg is restored after each class
+    (restore_oggm_class_cfg). The class copies (_copy_hef_gdir) therefore
+    apply this cfg themselves, whatever ran before them.
+    """
+    gdir = init_hef(**kwargs)
+    _HEF_CFG[gdir.dir] = cfg.pack_config()
+    return gdir
+
+
+def _copy_hef_gdir(gdir_base, class_case_dir):
+    """Copies a HEF base directory for a test class, with its cfg."""
+    cfg.unpack_config(_HEF_CFG[gdir_base.dir])
+    return tasks.copy_to_basedir(gdir_base, base_dir=class_case_dir,
+                                 setup='all')
+
+
 @pytest.fixture(scope='module')
 def hef_gdir_base(request, hef_base_dir):
     """ Provides an initialized Hintereisferner glacier directory.
@@ -456,27 +486,17 @@ def hef_gdir_base(request, hef_base_dir):
         IMPORTANT: To preserve a constant starting condition, hef_gdir_base
         should almost never be directly injected into a test case. Test cases
         should use the below hef_gdir fixture to provide a directory that has
-        been copied into an ephemeral case directory.
+        been copied into an ephemeral case directory, with the cfg of
+        init_hef.
     """
-    try:
-        module = request.module
-        border = module.DOM_BORDER if module.DOM_BORDER is not None else 40
-        return init_hef(border=border, base_dir=hef_base_dir)
-    except AttributeError:
-        return init_hef(base_dir=hef_base_dir)
+    return _init_hef(border=_module_border(request), base_dir=hef_base_dir)
 
 
 @pytest.fixture(scope="module")
 def hef_copy_gdir_base(request, hef_base_dir):
     """same as hef_gdir but with another RGI ID (for workflow testing)"""
-    try:
-        module = request.module
-        border = module.DOM_BORDER if module.DOM_BORDER is not None else 40
-        return init_hef(
-            border=border, rgi_id="RGI50-11.99999", base_dir=hef_base_dir
-        )
-    except AttributeError:
-        return init_hef(rgi_id="RGI50-11.99999", base_dir=hef_base_dir)
+    return _init_hef(border=_module_border(request),
+                     rgi_id="RGI50-11.99999", base_dir=hef_base_dir)
 
 
 @pytest.fixture(scope="module")
@@ -486,21 +506,9 @@ def hef_elev_gdir_base(request, hef_base_dir):
         (as the RGI ID defines the final folder name) and to have no
         collisions with hef_gdir
     """
-    try:
-        module = request.module
-        border = module.DOM_BORDER if module.DOM_BORDER is not None else 40
-        return init_hef(
-            border=border,
-            flowline_type="elevation_bands",
-            rgi_id="RGI50-11.99998",
-            base_dir=hef_base_dir,
-        )
-    except AttributeError:
-        return init_hef(
-            flowline_type="elevation_bands",
-            rgi_id="RGI50-11.99998",
-            base_dir=hef_base_dir,
-        )
+    return _init_hef(border=_module_border(request),
+                     flowline_type="elevation_bands",
+                     rgi_id="RGI50-11.99998", base_dir=hef_base_dir)
 
 
 @pytest.fixture(scope="module")
@@ -508,7 +516,7 @@ def hef_unrounded_gdir_base(hef_base_dir):
     """Same as hef_gdir_base, but with an unrounded topo_smoothed, which
     the image comparison tests were set up with.
     """
-    return init_hef(round_smoothed_dem=False, base_dir=hef_base_dir)
+    return _init_hef(round_smoothed_dem=False, base_dir=hef_base_dir)
 
 
 @pytest.fixture(scope='class')
@@ -516,33 +524,30 @@ def hef_gdir(hef_gdir_base, class_case_dir):
     """ Provides a copy of the base Hintereisenferner glacier directory in
         a case directory specific to the current test class. All cases in
         the test class will use the same copy of this glacier directory.
+        Also sets the cfg of init_hef for the class: a class using two of
+        these copies gets the cfg of the last one set up.
     """
-    return tasks.copy_to_basedir(hef_gdir_base, base_dir=class_case_dir,
-                                 setup='all')
+    return _copy_hef_gdir(hef_gdir_base, class_case_dir)
 
 
 @pytest.fixture(scope='class')
 def hef_copy_gdir(hef_copy_gdir_base, class_case_dir):
     """Same as hef_gdir but with another RGI ID (for testing)
     """
-    return tasks.copy_to_basedir(hef_copy_gdir_base, base_dir=class_case_dir,
-                                 setup='all')
+    return _copy_hef_gdir(hef_copy_gdir_base, class_case_dir)
 
 
 @pytest.fixture(scope='class')
 def hef_elev_gdir(hef_elev_gdir_base, class_case_dir):
     """ Same as hef_gdir but with elevation bands instead of centerlines.
     """
-    return tasks.copy_to_basedir(hef_elev_gdir_base, base_dir=class_case_dir,
-                                 setup='all')
+    return _copy_hef_gdir(hef_elev_gdir_base, class_case_dir)
 
 
 @pytest.fixture(scope="class")
 def hef_unrounded_gdir(hef_unrounded_gdir_base, class_case_dir):
     """Same as hef_gdir but with an unrounded topo_smoothed."""
-    return tasks.copy_to_basedir(
-        hef_unrounded_gdir_base, base_dir=class_case_dir, setup="all"
-    )
+    return _copy_hef_gdir(hef_unrounded_gdir_base, class_case_dir)
 
 
 @pytest.fixture(scope="session")
