@@ -18,6 +18,9 @@ import xarray as xr
 from oggm import cfg
 from oggm.exceptions import InvalidParamsError
 from oggm.utils._workflow import (
+    _PATCHED_NC,
+    _apply_nc_patch,
+    _nc_patch_name,
     base_dir_to_bundles,
     gdir_to_archive,
     robust_archive_extract,
@@ -305,6 +308,16 @@ def convert_prepro_to_v2_artefacts(
                     fp = os.path.join(gdir_dir, rel)
                     if os.path.isfile(fp):
                         os.remove(fp)
+                # Same for the netCDF patches of schema 1.1 levels, as in
+                # `_finalize_merged_dir`; the v2 manifest makes its own
+                for name in _PATCHED_NC:
+                    sec = v1m["files"].get("variables", {}).get(name)
+                    if sec is None:
+                        continue
+                    patch = os.path.join(gdir_dir, _nc_patch_name(name, label))
+                    _apply_nc_patch(os.path.join(gdir_dir, name), patch,
+                                    removed=sec["removed"])
+                    os.remove(patch)
                 os.remove(os.path.join(gdir_dir, f"{label}.manifest.json"))
 
                 gdir = GlacierDirectory(rid, base_dir=base)

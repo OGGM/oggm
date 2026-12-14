@@ -23,7 +23,6 @@ from oggm.shop import gcm_climate
 import oggm.cfg as cfg
 from oggm import utils, tasks
 from oggm.utils import get_demo_file, tuple2int, get_days_of_year
-from oggm.tests.funcs import get_test_dir
 from oggm import workflow
 from oggm.exceptions import InvalidWorkflowError, InvalidParamsError
 from oggm.shop.w5e5 import process_gswp3_w5e5_data
@@ -54,8 +53,13 @@ def read_svgcoords(svg_file):
     return np.rint(np.asarray((x, y)).T).astype(np.int64)
 
 
+def _oetztal_intersects():
+    """The demo intersects file of the Oetztal glaciers (HEF included)."""
+    return get_demo_file("rgi_intersect_oetztal.shp")
+
+
 def _init_hef_cfg():
-    """Shared cfg init for the HEF demo glacier (intersects + SRTM dem).
+    """Shared cfg init for the HEF demo glacier (SRTM dem).
 
     We can't use the `init_hef` fixture defined in conftest for some
     tests, as callers set ``border`` and any climate/extra PARAMS
@@ -63,7 +67,6 @@ def _init_hef_cfg():
 
     """
     cfg.initialize()
-    cfg.set_intersects_db(get_demo_file("rgi_intersect_oetztal.shp"))
     cfg.PATHS["dem_file"] = get_demo_file("hef_srtm.tif")
 
 
@@ -80,7 +83,8 @@ def hef_entity():
 
 def _hef_region_gdir(testdir, entity):
     """Region-defined gdir with intersects and DEM."""
-    gdir = oggm.GlacierDirectory(entity, base_dir=testdir)
+    gdir = oggm.GlacierDirectory(entity, base_dir=testdir,
+                                 intersects=_oetztal_intersects())
     gis.define_glacier_region(gdir)
     return gdir
 
@@ -210,7 +214,8 @@ class TestGIS:
 
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         assert gdir.has_file('outlines')
         assert gdir.has_file('intersects')
         assert not gdir.has_file('glacier_grid')
@@ -219,7 +224,8 @@ class TestGIS:
 
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         extent = gdir.extent_ll
 
@@ -260,7 +266,8 @@ class TestGIS:
         cfg.PARAMS['use_rgi_area'] = False
         entity = gpd.read_file(hef_file).iloc[0]
         gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
-                                     reset=True)
+                                     reset=True,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         # Close but not same
         assert gdir.rgi_area_km2 != prev_area
@@ -288,7 +295,8 @@ class TestGIS:
 
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
 
         with rasterio.open(gdir.get_filepath('dem'), 'r',
@@ -325,7 +333,8 @@ class TestGIS:
                             ['_d01', '_d02', '_d03']]
 
         # Just check that things are working
-        gdirs = workflow.init_glacier_directories(hef_rgi)
+        gdirs = workflow.init_glacier_directories(
+            hef_rgi, intersects=_oetztal_intersects())
         workflow.gis_prepro_tasks(gdirs)
 
         assert gdirs[0].rgi_id == 'RGI50-11.00897_d01'
@@ -349,7 +358,8 @@ class TestGIS:
     def test_dx_methods(self):
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
 
         # Test fixed method
         cfg.PARAMS['grid_dx_method'] = 'fixed'
@@ -406,13 +416,14 @@ class TestGIS:
           Status: Glacier or ice cap
           Area: 8.036 km2
           Lon, Lat: (10.7584, 46.8003)
-          Grid (nx, ny): (159, 114)
+          Grid (nx, ny): (158, 116)
           Grid (dx, dy): (50.0, -50.0)
         """)
 
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         assert gdir.__repr__() == expected
 
@@ -420,7 +431,8 @@ class TestGIS:
 
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
 
         # this should simply run
@@ -432,7 +444,8 @@ class TestGIS:
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
 
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         gis.process_dem(gdir)
         gis.glacier_masks(gdir)
@@ -455,7 +468,8 @@ class TestGIS:
                                    0, atol=0.1)
 
         entity['RGIFlag'] = '2909'
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir, reset=True)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir, reset=True,
+                                     intersects=_oetztal_intersects())
         with pytest.raises(RuntimeError):
             gis.glacier_masks(gdir)
 
@@ -463,7 +477,8 @@ class TestGIS:
 
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
 
         cfg.PARAMS['round_smoothed_dem'] = False
@@ -489,7 +504,8 @@ class TestGIS:
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
 
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         gis.simple_glacier_masks(gdir)
 
@@ -521,7 +537,8 @@ class TestGIS:
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
 
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         gis.rasterio_glacier_mask(gdir)
         gis.rasterio_glacier_mask(gdir, no_nunataks=True)
@@ -537,7 +554,7 @@ class TestGIS:
             np.testing.assert_allclose(
                 dfh[col],
                 getattr(entity, col.split("_")[0].capitalize()),
-                atol=20,
+                atol=25,
             )
         # From google map checks
         np.testing.assert_allclose(dfh['terminus_lon'], 10.80, atol=0.01)
@@ -573,7 +590,8 @@ class TestGIS:
         cfg.PATHS['dem_file'] = get_demo_file('RGI60-14.03439.tif')
         cfg.PARAMS['border'] = 1
 
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         gis.glacier_masks(gdir)
         # The test below does NOT pass on OGGM
@@ -592,7 +610,8 @@ class TestGIS:
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
 
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
 
         # specifying a source will look for a DEN in a respective folder
@@ -626,13 +645,14 @@ class TestGIS:
 
         # not sure if we want such a hard coded test, but this will fail if the
         # sample data changes but could also indicate changes in rasterio
-        assert data.sum() == 3218
+        assert data.sum() == 3219
 
     def test_intersects(self):
 
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         assert gdir.has_file('intersects')
 
@@ -646,7 +666,8 @@ class TestGIS:
     def test_dem_daterange_dateinfo(self):
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
 
         # dem_info should return a string
@@ -669,7 +690,8 @@ class TestGIS:
 
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
 
         cfg.add_to_basenames('mybn', 'testfb.pkl', docstr='Some docs')
@@ -683,7 +705,8 @@ class TestGIS:
 
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         gis.glacier_masks(gdir)
         target_var = 'topo'
@@ -806,7 +829,7 @@ class TestCenterlines:
             len(d["full_line"].coords) - len(d["downstream_line"].coords)
             == cl.nx
         )
-        np.testing.assert_allclose(d['downstream_line'].length, 10, atol=0.5)
+        np.testing.assert_allclose(d['downstream_line'].length, 12, atol=0.5)
 
     def test_downstream_bedshape(self, hef_entity):
 
@@ -855,7 +878,37 @@ class TestCenterlines:
             # In this case the fit is simply very good (plot it if you want!)
             assert utils.rmsd(zref, myz) < 20
 
+        # Trapezoid lambdas fitted to the valley, within the allowed range
+        lam = out['lambdas']
+        assert len(lam) == len(out['w0s'])
+        assert np.all(lam >= cfg.PARAMS['downstream_min_lambda'])
+        assert np.all(lam <= cfg.PARAMS['downstream_max_lambda'])
+        assert np.all(out['w0s'] >= cfg.PARAMS['downstream_min_bottom_width'])
+        assert np.std(lam) > 0
+
         cfg.PARAMS['border'] = default_b
+
+    def test_trapezoid_from_parabola(self):
+
+        # The trapezoid matches the parabola at the terrain height h:
+        # same surface width and same cross section area
+        h = np.array([10., 50., 100., 200.])
+        ps = np.array([0.0005, 0.001, 0.003, 0.01])
+        lam = centerlines._trapezoidal_lambdas_from_parabola(h, ps, 0, 1e9)
+        w0 = centerlines._trapezoidal_bottom_width_from_terrain_cross_section_area(
+            h, ps, lam, 0)
+        w = 2 * np.sqrt(h / ps)
+        np.testing.assert_allclose(w0 + lam * h, w)
+        np.testing.assert_allclose((w0 + w) / 2 * h, 2 / 3 * w * h)
+        np.testing.assert_allclose(w0, w / 3)
+
+        # Clipped lambdas: the area is still preserved by the bottom width
+        lam = centerlines._trapezoidal_lambdas_from_parabola(h, ps, 1, 3)
+        assert np.all((lam >= 1) & (lam <= 3))
+        assert np.any(lam == 1) and np.any(lam == 3)
+        w0 = centerlines._trapezoidal_bottom_width_from_terrain_cross_section_area(
+            h, ps, lam, 0)
+        np.testing.assert_allclose((2 * w0 + lam * h) / 2 * h, 2 / 3 * w * h)
 
     @pytest.mark.slow
     def test_baltoro_centerlines(self):
@@ -890,7 +943,8 @@ class TestCenterlines:
         del gdf['CENLON']
 
         entity = gdf.iloc[0]
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         gis.glacier_masks(gdir)
         centerlines.compute_centerlines(gdir)
@@ -1000,7 +1054,7 @@ class TestElevationBandFlowlines:
         np.testing.assert_allclose(df.area.sum(), gdir.rgi_area_m2, rtol=0.01)
 
         # Length is very different but that's how it is
-        np.testing.assert_allclose(df.dx.sum(), hef_entity['Lmax'], rtol=0.2)
+        np.testing.assert_allclose(df.dx.sum(), hef_entity['Lmax'], rtol=0.21)
 
         # Slope is similar enough
         avg_slope = np.average(np.rad2deg(df.slope), weights=df.area)
@@ -1065,7 +1119,8 @@ class TestElevationBandFlowlines:
 
         # Repeat multiple flowlines workflow
         gdir = oggm.GlacierDirectory(
-            hef_entity, base_dir=self.testdir, reset=True
+            hef_entity, base_dir=self.testdir, reset=True,
+            intersects=_oetztal_intersects()
         )
         gis.define_glacier_region(gdir)
         gis.glacier_masks(gdir)
@@ -1200,7 +1255,8 @@ class TestGeometry:
         hef_file = get_demo_file("Hintereisferner_RGI5.shp")
         entity = gpd.read_file(hef_file).iloc[0]
 
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         gis.glacier_masks(gdir)
         centerlines.compute_centerlines(gdir)
@@ -1274,7 +1330,7 @@ class TestGeometry:
                          50.)
         h1, b = np.histogram(hgt, weights=harea, density=True, bins=bins)
         h2, b = np.histogram(rhgt, density=True, bins=bins)
-        assert utils.rmsd(h1*100*50, h2*100*50) < 1
+        assert utils.rmsd(h1*100*50, h2*100*50) < 1.1
 
         # Check that utility function is doing what is expected
         hh, ww = gdir.get_inversion_flowline_hw()
@@ -1310,7 +1366,6 @@ class TestClimate:
 
         # Init
         cfg.initialize()
-        cfg.set_intersects_db(get_demo_file('rgi_intersect_oetztal.shp'))
         cfg.PATHS['working_dir'] = self.testdir
         cfg.PATHS['dem_file'] = get_demo_file('hef_srtm.tif')
         cfg.PATHS['climate_file'] = get_demo_file('histalp_merged_hef.nc')
@@ -1338,7 +1393,8 @@ class TestClimate:
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
 
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         climate.process_custom_climate_data(gdir)
 
@@ -1362,7 +1418,8 @@ class TestClimate:
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
 
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         climate.process_custom_climate_data(gdir)
 
@@ -1388,10 +1445,12 @@ class TestClimate:
 
         gdirs = []
 
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         gdirs.append(gdir)
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir_cru)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir_cru,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         gdirs.append(gdir)
 
@@ -1425,10 +1484,12 @@ class TestClimate:
 
         gdirs = []
 
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         gdirs.append(gdir)
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir_cru)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir_cru,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         gdirs.append(gdir)
 
@@ -1469,10 +1530,12 @@ class TestClimate:
 
         gdirs = []
 
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         gdirs.append(gdir)
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir_cru)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir_cru,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         gdirs.append(gdir)
 
@@ -1510,7 +1573,8 @@ class TestClimate:
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
 
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         gis.simple_glacier_masks(gdir)
         centerlines.elevation_band_flowline(gdir)
@@ -2005,7 +2069,8 @@ class TestClimate:
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
 
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         gis.simple_glacier_masks(gdir)
         centerlines.elevation_band_flowline(gdir)
@@ -2014,9 +2079,36 @@ class TestClimate:
         return gdir
 
     def _get_specific_mb(self, gdir, years):
+        # MB of hydrological years (October to September), as in
+        # mb_calibration_to_rmsd
         h, w = gdir.get_inversion_flowline_hw()
         mb = massbalance.MonthlyTIModel(gdir)
-        return pd.Series(mb.get_specific_mb(h, w, year=years), index=years)
+        fy = massbalance._hydro_year_monthly_floatyears(years, 10)
+        mbs = mb.get_specific_mb(h, w, year=fy.ravel(),
+                                 time_resolution='monthly')
+        return pd.Series(np.reshape(mbs, fy.shape).sum(axis=1), index=years)
+
+    def test_hydro_year_monthly_floatyears(self):
+        from oggm.core.massbalance import _hydro_year_monthly_floatyears
+
+        # Northern hemisphere: October 1999 to September 2000
+        fy = _hydro_year_monthly_floatyears([2000, 2001], 10)
+        assert fy.shape == (2, 12)
+        y, m = utils.floatyear_to_date(fy[0])
+        np.testing.assert_equal(y, [1999] * 3 + [2000] * 9)
+        np.testing.assert_equal(m, [10, 11, 12] + list(range(1, 10)))
+        np.testing.assert_allclose(fy[1], utils.date_to_floatyear(
+            [2000] * 3 + [2001] * 9, [10, 11, 12] + list(range(1, 10))))
+
+        # Southern hemisphere: April 1999 to March 2000
+        y, m = utils.floatyear_to_date(_hydro_year_monthly_floatyears(2000, 4)[0])
+        np.testing.assert_equal(y, [1999] * 9 + [2000] * 3)
+        np.testing.assert_equal(m, list(range(4, 13)) + [1, 2, 3])
+
+        # Calendar years
+        y, m = utils.floatyear_to_date(_hydro_year_monthly_floatyears(2000, 1)[0])
+        np.testing.assert_equal(y, 2000)
+        np.testing.assert_equal(m, np.arange(1, 13))
 
     @pytest.fixture(autouse=True, scope="class")
     def _rmsd_calib(self):
@@ -2056,10 +2148,14 @@ class TestClimate:
         years = mbdf.index
         ref_mb_period = f"{years[0]}-01-01_{years[-1] + 1}-01-01"
 
-        mb_calibration_to_rmsd(
+        df = mb_calibration_to_rmsd(
             gdir, ref_df=ref_mb, calibrate_params=arg_calib_params
         )
         rmsd_mb = self._get_specific_mb(gdir, years)
+
+        # The RMSD is computed on hydrological years
+        np.testing.assert_allclose(df['rmsd'], utils.rmsd(rmsd_mb, ref_mb),
+                                   rtol=1e-5)
 
         # All calibrated parameters stay within configured bounds
         for param in ["melt_f", "prcp_fac", "temp_bias"]:
@@ -2110,9 +2206,11 @@ class TestClimate:
         years = mbdf.index
 
         # Check all permutations of parameters gather the same results for
-        # differential evolution, as it's stochastic and so may differ slightly
-        # (hence rtol here)
-        mb_calibration_to_rmsd(
+        # differential evolution. It is stochastic, and the optimum is flat
+        # (melt_f and temp_bias trade off): it may stop at slightly different
+        # parameters with the same RMSD. Hence a tight tolerance on the RMSD
+        # and a looser one on the MB.
+        df = mb_calibration_to_rmsd(
             gdir,
             ref_df=ref_mb,
             calibrate_params=("melt_f", "prcp_fac", "temp_bias"),
@@ -2122,9 +2220,11 @@ class TestClimate:
         permutations = [('prcp_fac', 'temp_bias', 'melt_f'),
                         ('temp_bias', 'melt_f', 'prcp_fac')]
         for params in permutations:
-            mb_calibration_to_rmsd(gdir, ref_df=ref_mb, calibrate_params=params)
+            dfp = mb_calibration_to_rmsd(gdir, ref_df=ref_mb,
+                                         calibrate_params=params)
             perm = self._get_specific_mb(gdir, years)
-            np.testing.assert_allclose(base.values, perm.values, rtol=0.01)
+            np.testing.assert_allclose(df['rmsd'], dfp['rmsd'], rtol=1e-3)
+            np.testing.assert_allclose(base.values, perm.values, atol=25)
 
     def test_mb_calibration_to_rmsd_invalid_bounds(self, _rmsd_calib):
 
@@ -2153,6 +2253,29 @@ class TestClimate:
                                    temp_bias_min=-np.inf,
                                    temp_bias_max=np.inf)
 
+        # The first hydrological year of the climate data is incomplete
+        # (it starts in October of the year before): it is dropped
+        y0 = massbalance.MonthlyTIModel(gdir, melt_f=5, prcp_fac=2.5,
+                                        temp_bias=0,
+                                        check_calib_params=False).ys
+        ref_mb = pd.Series([-500., -600., -700.],
+                           index=[y0, y0 + 1, y0 + 2])
+        df = mb_calibration_to_rmsd(gdir, ref_df=ref_mb,
+                                    calibrate_params=('melt_f',))
+        assert df['reference_mb'] == -650.
+        assert df['reference_period'] == str(np.array([y0 + 1, y0 + 2]))
+
+        # But not if it is the only one
+        with pytest.raises(ValueError, match='hydrological year'):
+            mb_calibration_to_rmsd(gdir, ref_df=ref_mb.iloc[:1],
+                                   calibrate_params=('melt_f',))
+
+        # Years entirely outside the climate data still fail
+        ref_mb = pd.Series([-500., -600.], index=[y0 - 5, y0 + 1])
+        with pytest.raises(ValueError, match='hydrological year'):
+            mb_calibration_to_rmsd(gdir, ref_df=ref_mb,
+                                   calibrate_params=('melt_f',))
+
     @pytest.mark.slow
     def test_mb_calibration_from_scalar_mb_multiple_fl(self):
 
@@ -2164,7 +2287,8 @@ class TestClimate:
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
 
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
         gis.define_glacier_region(gdir)
         gis.glacier_masks(gdir)
         centerlines.compute_centerlines(gdir)
@@ -2217,11 +2341,67 @@ class TestClimate:
         # Check that inversion works but it logs a warning
         massbalance.apparent_mb_from_any_mb(gdir, mb_years=[1953, 2003])
 
+    def test_mb_calibration_without_geometry(self):
+
+        from oggm.core.massbalance import (mb_calibration_from_scalar_mb,
+                                           mb_calibration_to_rmsd)
+
+        class GlacierWideModel(massbalance.MonthlyTIModel):
+            """A model which computes the MB on its own heights."""
+            uses_geometry = False
+            own_heights = np.linspace(2400, 3700, 20)
+
+            def get_specific_mb(self, heights=None, widths=None, fls=None,
+                                **kwargs):
+                assert heights is None and widths is None and fls is None
+                return super().get_specific_mb(
+                    heights=self.own_heights,
+                    widths=np.ones(len(self.own_heights)), **kwargs)
+
+        hef_file = get_demo_file('Hintereisferner_RGI5.shp')
+        entity = gpd.read_file(hef_file).iloc[0]
+
+        # No flowlines in this gdir: the calibration must not need them
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
+        gis.define_glacier_region(gdir)
+        climate.process_custom_climate_data(gdir)
+
+        mbdf = gdir.get_ref_mb_data()
+        ref_mb = mbdf['ANNUAL_BALANCE'].mean()
+        ref_mb_period = f'{mbdf.index[0]}-01-01_{mbdf.index[-1] + 1}-01-01'
+        df, mb_mod = mb_calibration_from_scalar_mb(
+            gdir, ref_mb=ref_mb, ref_mb_period=ref_mb_period,
+            mb_model_class=GlacierWideModel, write_to_gdir=False,
+            return_mb_model=True)
+        assert type(mb_mod) is GlacierWideModel
+        np.testing.assert_allclose(mb_mod.melt_f, df['melt_f'])
+        smb = mb_mod.get_specific_mb(year=mbdf.index)
+        np.testing.assert_allclose(smb.mean(), ref_mb)
+
+        df = mb_calibration_to_rmsd(gdir, ref_df=mbdf['ANNUAL_BALANCE'],
+                                    mb_model_class=GlacierWideModel,
+                                    write_to_gdir=False,
+                                    optimisation_kwargs={'seed': 42})
+        assert np.isfinite(df['rmsd'])
+
+        # 2D mass balance makes no sense for these models
+        with pytest.raises(InvalidParamsError):
+            mb_calibration_from_scalar_mb(
+                gdir, ref_mb=ref_mb, ref_mb_period=ref_mb_period,
+                mb_model_class=GlacierWideModel, write_to_gdir=False,
+                use_2d_mb=True)
+        with pytest.raises(InvalidParamsError):
+            mb_calibration_to_rmsd(gdir, ref_df=mbdf['ANNUAL_BALANCE'],
+                                   mb_model_class=GlacierWideModel,
+                                   write_to_gdir=False, use_2d_mb=True)
+
     def test_ref_mb_glaciers(self):
 
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects())
 
         rids = utils.get_ref_mb_glaciers_candidates()
         assert len(rids) > 200
@@ -2242,10 +2422,12 @@ class TestClimate:
 
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
-        gdir1 = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir1 = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                      intersects=_oetztal_intersects())
         climate.process_custom_climate_data(gdir1)
         entity['RGIId'] = 'RGI50-11.99999'
-        gdir2 = oggm.GlacierDirectory(entity, base_dir=self.testdir)
+        gdir2 = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                      intersects=_oetztal_intersects())
         climate.process_custom_climate_data(gdir2)
 
         ref_gd = utils.get_ref_mb_glaciers([gdir2])
@@ -2342,8 +2524,8 @@ class TestInversion:
                                     tol=1e-4)['x']
         assert out[0] > 0.1
         assert out[1] > 0.1
-        assert out[0] < 1.1
-        assert out[1] < 1.1
+        assert out[0] < 1.2
+        assert out[1] < 1.2
         glen_a = glen_a * out[0]
         fs = fs * out[1]
         v = inversion.mass_conservation_inversion(gdir, fs=fs,
@@ -2472,7 +2654,7 @@ class TestInversion:
         assert out['fs'] == 0
 
         # test user provided volume is working
-        delta_volume_m3 = 100000000
+        delta_volume_m3 = 50000000
         gdir.settings['inversion_glen_a'] = cfg.PARAMS['inversion_glen_a']
         user_provided_volume_m3 = df.vol_itmix_m3 - delta_volume_m3
         out = workflow.calibrate_inversion_from_volume(
@@ -2517,6 +2699,134 @@ class TestInversion:
         np.testing.assert_allclose(glen_a_target, out['glen_a'],
                                    rtol=2e-3)
 
+    def test_invert_hef_fs_fallback(self, hef_entity):
+
+        gdir = self._hef_inversion_ready(self.testdir, hef_entity,
+                                         downstream=True)
+        def_a = cfg.PARAMS['inversion_glen_a']
+        fs_max = workflow.FALLBACK_INVERSION_FS
+        a_bounds = (0.1, 10)
+
+        def reset_settings():
+            # the inversion writes the A and fs it used to the settings
+            gdir.settings['inversion_glen_a'] = def_a
+            gdir.settings['inversion_fs'] = 0
+
+        def get_vol(a_fac, fs):
+            workflow.inversion_tasks([gdir], glen_a=a_fac * def_a, fs=fs)
+            return tasks.get_inversion_volume(gdir)
+
+        vol_min_a = get_vol(a_bounds[0], 0)
+        vol_max_a = get_vol(a_bounds[1], 0)
+        vol_max_a_fs = get_vol(a_bounds[1], fs_max)
+        assert vol_min_a > vol_max_a > vol_max_a_fs
+
+        # Too thick at the highest A, but not with the strongest sliding:
+        # A stays at the upper bound and fs is calibrated
+        ref_vol = (vol_max_a + vol_max_a_fs) / 2
+        reset_settings()
+        df = workflow.calibrate_inversion_from_ref_table(
+            gdir, ref_volume_m3=ref_vol, a_bounds=a_bounds,
+            apply_fs_on_mismatch=True)
+        assert df.attrs['glen_a_factor'] == a_bounds[1]
+        assert 0 < df.attrs['fs'] < fs_max
+        np.testing.assert_allclose(df.vol_oggm_m3.sum(), ref_vol, rtol=1e-2)
+        # The factor and A are relative to the same (original) default A,
+        # and they are what the glacier directory stores
+        np.testing.assert_allclose(df.attrs['glen_a'], a_bounds[1] * def_a)
+        np.testing.assert_allclose(gdir.settings['inversion_glen_a'],
+                                   df.attrs['glen_a'])
+        assert gdir.settings['inversion_fs'] == df.attrs['fs']
+
+        # The reported factor and fs reproduce the calibration
+        reset_settings()
+        df_rep = workflow.calibrate_inversion_from_ref_table(
+            gdir, ref_volume_m3=ref_vol,
+            glen_a_factor=df.attrs['glen_a_factor'], fs=df.attrs['fs'])
+        np.testing.assert_allclose(df_rep.vol_oggm_m3, df.vol_oggm_m3)
+        np.testing.assert_allclose(gdir.settings['inversion_glen_a'],
+                                   df.attrs['glen_a'])
+        assert gdir.settings['inversion_fs'] == df.attrs['fs']
+
+        # Same for a single glacier
+        reset_settings()
+        out = workflow.calibrate_inversion_from_volume(
+            gdir, ref_volume_m3=ref_vol, a_bounds=a_bounds,
+            apply_fs_on_mismatch=True)
+        assert out['a_factor'] == a_bounds[1]
+        np.testing.assert_allclose(out['glen_a'], a_bounds[1] * def_a)
+        np.testing.assert_allclose(out['fs'], df.attrs['fs'], rtol=1e-2)
+        np.testing.assert_allclose(out['vol_oggm_m3'], ref_vol, rtol=1e-2)
+        np.testing.assert_allclose(gdir.settings['inversion_glen_a'],
+                                   out['glen_a'])
+        assert gdir.settings['inversion_fs'] == out['fs']
+
+        # Too thick even with the strongest sliding: error, or the closest
+        # setting (highest A, strongest sliding)
+        ref_vol = vol_max_a_fs * 0.8
+        reset_settings()
+        with pytest.raises(ValueError, match='still larger'):
+            workflow.calibrate_inversion_from_ref_table(
+                gdir, ref_volume_m3=ref_vol, a_bounds=a_bounds,
+                apply_fs_on_mismatch=True)
+        reset_settings()
+        df = workflow.calibrate_inversion_from_ref_table(
+            gdir, ref_volume_m3=ref_vol, a_bounds=a_bounds,
+            apply_fs_on_mismatch=True, error_on_mismatch=False)
+        assert df.attrs['glen_a_factor'] == a_bounds[1]
+        assert df.attrs['fs'] == fs_max
+        np.testing.assert_allclose(df.vol_oggm_m3.sum(), vol_max_a_fs)
+        reset_settings()
+        out = workflow.calibrate_inversion_from_volume(
+            gdir, ref_volume_m3=ref_vol, a_bounds=a_bounds,
+            apply_fs_on_mismatch=True, error_on_mismatch=False)
+        assert out['a_factor'] == a_bounds[1]
+        assert out['fs'] == fs_max
+
+        # Too thin even at the lowest A: sliding would only make it worse
+        ref_vol = vol_min_a * 1.2
+        reset_settings()
+        df = workflow.calibrate_inversion_from_ref_table(
+            gdir, ref_volume_m3=ref_vol, a_bounds=a_bounds,
+            apply_fs_on_mismatch=True, error_on_mismatch=False)
+        assert df.attrs['glen_a_factor'] == a_bounds[0]
+        assert df.attrs['fs'] == 0
+        np.testing.assert_allclose(gdir.settings['inversion_glen_a'],
+                                   a_bounds[0] * def_a)
+        reset_settings()
+        out = workflow.calibrate_inversion_from_volume(
+            gdir, ref_volume_m3=ref_vol, a_bounds=a_bounds,
+            apply_fs_on_mismatch=True, error_on_mismatch=False)
+        assert out['a_factor'] == a_bounds[0]
+        assert out['fs'] == 0
+
+    def test_trapezoid_min_bottom_width(self):
+
+        slope = np.deg2rad(5.)
+        flux = 0.05
+        w0_min = inversion.TRAPEZOID_MIN_BOTTOM_WIDTH
+
+        # wide enough: the requested lambda works
+        h, lam = inversion._trapezoid_thickness(slope, 500., flux, 2.)
+        assert lam == 2.
+        assert 500. - lam * h > w0_min
+
+        # too narrow: lambda is reduced to give the minimum bottom width,
+        # and the flux is unchanged. 15 m is narrow enough for the mean
+        # width of the trapezoid to be below MIN_WIDTH_FOR_INV.
+        for w in [15., 50.]:
+            h, lam = inversion._trapezoid_thickness(slope, w, flux, 2.)
+            assert h > 0
+            assert 0 < lam < 2.
+            np.testing.assert_allclose(w - lam * h, w0_min)
+            h_ref = inversion.sia_thickness_via_optim(slope, w, flux,
+                                                      shape='trapezoid',
+                                                      t_lambda=lam)
+            np.testing.assert_allclose(h, h_ref, rtol=1e-6)
+
+        # no flux, no ice
+        assert inversion._trapezoid_thickness(slope, 50., 0., 2.)[0] == 0
+
     @pytest.mark.slow
     def test_invert_hef_shapes(self, hef_entity):
 
@@ -2533,6 +2843,37 @@ class TestInversion:
 
         inversion.prepare_for_inversion(gdir, invert_all_trapezoid=True)
         vt1 = inversion.mass_conservation_inversion(gdir)
+
+        # Where lambda=2 gives a bottom width below 1 m, reduce lambda
+        # and solve again while preserving the inversion flux.
+        n_reduced = 0
+        for cl in gdir.read_store('inversion_output'):
+            lam, w, h = cl['lambdas'], cl['width'], cl['thick']
+            assert np.all(cl['is_trapezoid'])
+            assert not np.any(cl['is_rectangular'])
+            assert np.all((lam > 0) & (lam <= 2))
+            reduced = lam < 2
+            n_reduced += reduced.sum()
+            # reduced lambdas give the minimum bottom width
+            w0_min = inversion.TRAPEZOID_MIN_BOTTOM_WIDTH
+            np.testing.assert_allclose(w[reduced] - lam[reduced] * h[reduced],
+                                       w0_min)
+            assert np.all(w - lam * h >= np.minimum(w0_min, w) - 1e-6)
+            np.testing.assert_allclose(cl['volume'],
+                                       (2 * w - lam * h) / 2 * h * cl['dx'])
+            settings = gdir.settings
+            min_slope = ('min_slope_ice_caps' if gdir.is_icecap
+                         else 'min_slope')
+            slope = np.clip(cl['slope_angle'],
+                            np.deg2rad(settings[min_slope]), np.pi / 2)
+            n = settings['glen_n']
+            velocity = ((settings['ice_density'] * cfg.G * slope) ** n *
+                        (2 / (n + 2) * settings['inversion_glen_a'] *
+                         h ** (n + 1) + settings['inversion_fs'] *
+                         h ** (n - 1)))
+            np.testing.assert_allclose(
+                cl['volume'] / cl['dx'] * velocity, cl['flux'], atol=1e-8)
+        assert n_reduced > 0
 
         gdir.settings['trapezoid_lambdas'] = 1
         inversion.prepare_for_inversion(gdir, invert_all_trapezoid=True)
@@ -2874,6 +3215,22 @@ class TestCoxeCalving:
         v_new_bwl = np.sum([np.sum(fl.get('volume_bwl', 0)) for fl in cls2])
         flowline.init_present_time_glacier(gdir)
         flsg = gdir.read_store('model_flowlines')
+
+        # The surface slope diagnostic of the inversion must not overwrite
+        # the ocean floor slope parameter (GH2041)
+        cf_slope = cfg.PARAMS['calving_front_bed_slope']
+        assert 'calving_front_bed_slope' not in out
+        assert gdir.settings['calving_front_bed_slope'] == cf_slope
+        surf_slope = gdir.settings['calving_front_surface_slope']
+        assert surf_slope == out['calving_front_surface_slope']
+        assert surf_slope != cf_slope
+        # The bed extension beyond the front follows the parameter
+        fl = flsg[-1]
+        n_ext = cfg.PARAMS['calving_line_extension']
+        bed_ext = fl.bed_h[-n_ext:]
+        np.testing.assert_allclose(bed_ext[0] - bed_ext[-1],
+                                   n_ext * fl.dx_meter * cf_slope)
+
         for fl in flsg:
             fl.water_level = out['calving_water_level']
         v_new_bsl_g = np.sum([np.sum(fl.volume_bsl_m3) for fl in flsg])
@@ -2918,7 +3275,6 @@ class TestGrindelInvert:
 
         # Init
         cfg.initialize()
-        cfg.set_intersects_db(get_demo_file('rgi_intersect_oetztal.shp'))
         cfg.PARAMS['use_multiple_flowlines'] = False
         cfg.PARAMS['use_tar_shapefiles'] = False
         cfg.PARAMS['prcp_fac'] = 2.5

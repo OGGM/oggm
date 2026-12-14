@@ -21,6 +21,7 @@ except ImportError:
 
 
 from oggm import utils, cfg
+from oggm.shop import _raise_if_no_data
 from oggm.core.gis import GriddedNcdfFile
 
 # Module logger
@@ -180,6 +181,8 @@ def hugonnet_to_gdir(gdir, add_error=False):
 
     for dem_ds in dem_dss:
         dem_ds.close()
+
+    _raise_if_no_data(gdir, dst_array, 'Hugonnet dhdt')
 
     # Write
     with GriddedNcdfFile(gdir) as nc:

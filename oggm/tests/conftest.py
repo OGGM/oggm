@@ -12,10 +12,12 @@ import shapely.geometry as shpg
 import matplotlib.pyplot as plt
 
 from oggm import cfg, tasks
+from oggm.exceptions import DownloadOutageError
 from oggm.core import flowline
-from oggm.tests.funcs import init_hef, get_test_dir
+from oggm.tests.funcs import init_hef
 from oggm import utils
 from oggm.utils import mkdir
+from oggm.utils import _downloads
 from oggm.tests import HAS_MPL_FOR_TESTS, HAS_INTERNET
 from oggm.workflow import reset_multiprocessing
 
@@ -103,6 +105,130 @@ def pytest_collection_modifyitems(config, items):
                 item.add_marker(graphic_marker)
 
 
+"""
+Label failures caused by a download outage and name them in the
+terminal summary and the GitHub Actions report. If every failure was an
+outage, the exit code changes to 75. This is piped to GitHub Actions to
+distinguish infrastructure outages from test failures.
+"""
+_FAILED = pytest.StashKey[set]()  # nodeids of every failed test
+_OUTAGES = pytest.StashKey[list]()  # (nodeid, url, detail, probable)
+
+
+def _find_outage(exc: BaseException | None) -> DownloadOutageError | None:
+    """Return the first DownloadOutageError in an exception's chain.
+
+    Follows ``__cause__``, then ``__context__``. Exceptions already seen
+    are tracked by ``id`` so a cyclic chain cannot loop forever.
+    """
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, DownloadOutageError):
+            return exc
+        seen.add(id(exc))
+        exc = exc.__cause__ or exc.__context__
+    return None
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item):
+    """Record the size of ``_downloads.OUTAGES`` before the test starts.
+
+    ``pytest_runtest_makereport`` reads ``item._outages_before`` to tell
+    whether the test appended an outage.
+    """
+    item._outages_before = len(_downloads.OUTAGES)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item, call):
+    """Label a failed test as a download outage.
+
+    Every failure is recorded under ``_FAILED``, but only failures in
+    setup or call are labelled, so a teardown failure keeps the run's
+    exit code at 1. A failure is a direct outage if a
+    ``DownloadOutageError`` is in its exception chain, and a probable
+    outage if ``_downloads.OUTAGES`` grew during the test, e.g. when
+    ``continue_on_error`` swallowed the error and the test failed later.
+    """
+    rep = yield
+    if not rep.failed:
+        return rep
+    item.config.stash.setdefault(_FAILED, set()).add(item.nodeid)
+    if call.when not in ("setup", "call"):
+        return rep
+    err = _find_outage(call.excinfo.value)
+    if err is not None:
+        entry = (
+            item.nodeid,
+            err.url,
+            f"{err.attempts} attempts: {err.last_error}",
+            False,
+        )
+    elif len(_downloads.OUTAGES) > getattr(item, "_outages_before", 0):
+        # continue_on_error logged the outage and the test failed later
+        entry = (item.nodeid, *_downloads.OUTAGES[-1], True)
+    else:
+        return rep
+    item.config.stash.setdefault(_OUTAGES, []).append(entry)
+    rep.sections.append(("INFRA OUTAGE", _outage_line(entry)))
+    return rep
+
+
+def _outage_line(entry: tuple[str, str, str, bool]) -> str:
+    """Format an ``_OUTAGES`` entry as ``[probable: ]url: detail``."""
+    nodeid, url, detail, probable = entry
+    return f"{'probable: ' if probable else ''}{url}: {detail}"
+
+
+def pytest_terminal_summary(terminalreporter):
+    """Report labelled outages at the end of the run.
+
+    Under ``GITHUB_ACTIONS``, each outage is written as an ``::error``
+    annotation, otherwise as an ``INFRA OUTAGE`` section. If
+    ``GITHUB_STEP_SUMMARY`` is set, a table of outages is appended to
+    that file as well.
+    """
+    outages = terminalreporter.config.stash.get(_OUTAGES, [])
+    if not outages:
+        return
+    if os.environ.get("GITHUB_ACTIONS"):
+        for nodeid, url, _, _ in outages:
+            terminalreporter.write_line(
+                f"::error title=Download outage::{nodeid}: {url}"
+            )
+    else:
+        terminalreporter.section("INFRA OUTAGE")
+        for entry in outages:
+            terminalreporter.write_line(f"{entry[0]}: {_outage_line(entry)}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a") as f:
+            f.write(
+                "\n### Download outages\n\n"
+                "| Test | URL | Detail | Probable |\n|---|---|---|---|\n"
+            )
+            for nodeid, url, detail, probable in outages:
+                detail = detail.replace("|", "\\|")
+                f.write(
+                    f"| `{nodeid}` | {url} | {detail} | "
+                    f"{'yes' if probable else 'no'} |\n"
+                )
+
+
+def pytest_sessionfinish(session, exitstatus):
+    """Exit with ``os.EX_TEMPFAIL`` (75) if every failure was an outage.
+
+    The run still fails, but CI can tell an infrastructure outage from a
+    test failure. Any other exit status is left alone.
+    """
+    failed = session.config.stash.get(_FAILED, set())
+    labelled = {e[0] for e in session.config.stash.get(_OUTAGES, [])}
+    if exitstatus == 1 and failed <= labelled:
+        # 75, if this is changed, also change the check in ci/run_tests.sh
+        session.exitstatus = os.EX_TEMPFAIL
+
+
 @pytest.fixture(scope='function', autouse=True)
 def restore_oggm_cfg():
     """Ensures a test cannot pollute cfg for other tests running after it"""
@@ -176,6 +302,7 @@ def patch_download_url_allowlist():
         'klima.uni-bremen.de/~oggm/climate/cru/cru_cl2.nc.zip',
         'klima.uni-bremen.de/~oggm/geodetic_ref_mb',
         'klima.uni-bremen.de/~oggm/g2ti',
+        'klima.uni-bremen.de/~oggm/ice_thickness/iceboost_v2/',
         'RGI2000-v7.0-regions.zip',
     ]
     cfg.PARAMS.do_log = old_do_log
@@ -200,21 +327,9 @@ def dummy_constant_bed():
                                             bed_h, widths)]
 
 
-@pytest.fixture(scope='session')
-def test_dir():
-    """ Provides a reference to the test directory for the entire test session.
-
-        Named after the current git revision.
-        As a session-scoped fixture, this will only be created once and
-        then injected to each test that depends on it.
-    """
-    return get_test_dir()
-
-
-def _setup_case_dir(call, test_dir):
-    casedir = os.path.join(test_dir, call.__name__)
-    mkdir(casedir, reset=True)
-    return casedir
+def _setup_case_dir(call, tmp_path_factory):
+    # mktemp because it numbers directories to avoid collisions
+    return str(tmp_path_factory.mktemp(call.__name__))
 
 
 def _teardown_case_dir(casedir):
@@ -223,35 +338,47 @@ def _teardown_case_dir(casedir):
 
 
 @pytest.fixture(scope='function')
-def case_dir(request, test_dir):
-    """ Provides a unique directory for the current test function, a child of
-        the session test directory (test_dir > case_dir). Named after the
-        current test function.
-        As a function-scoped fixture, a new directory is created for
-        each function that uses this and then cleaned up when the case
-        completes.
+def case_dir(request, tmp_path_factory):
+    """Provides a unique temporary directory named after the
+    current test function.
+
+    As a function-scoped fixture, a new directory is created for each
+    function that uses this and then cleaned up when the case completes.
     """
-    cd = _setup_case_dir(request.function, test_dir)
+    cd = _setup_case_dir(request.function, tmp_path_factory)
     yield cd
     _teardown_case_dir(cd)
 
 
 @pytest.fixture(scope='class')
-def class_case_dir(request, test_dir):
-    """ Provides a unique directory for the current test class, a child of
-        the session test directory (test_dir > class_case_dir). Named after
-        the current test class.
-        As a class-scoped fixture, a class directory is created once for
-        the current class and used by each test inside it. It is cleaned
-        up when the all the cases in the class complete.
+def class_case_dir(request, tmp_path_factory):
+    """Provides a unique temporary directory named after the current
+    test class.
+
+    As a class-scoped fixture, a class directory is
+    created once for the current class and used by each test inside it.
+    It is cleaned up when the all the cases in the class complete.
     """
-    cd = _setup_case_dir(request.cls, test_dir)
+    # pytest scopes module-level tests per function as they're not
+    # inside a class, so each test resets the directory
+    cd = _setup_case_dir(request.cls or request.module, tmp_path_factory)
     yield cd
     _teardown_case_dir(cd)
 
 
+@pytest.fixture(scope="session")
+def hef_base_dir(tmp_path_factory):
+    """Provides the directory the HEF base fixtures build into.
+
+    A fresh temporary directory per session, so every session starts from
+    a new build. Builds are keyed by the init_hef arguments, so each
+    variant is built once and reused by later modules.
+    """
+    return str(tmp_path_factory.mktemp("hef_base"))
+
+
 @pytest.fixture(scope='module')
-def hef_gdir_base(request, test_dir):
+def hef_gdir_base(request, hef_base_dir):
     """ Provides an initialized Hintereisferner glacier directory.
         As a module fixture, the initialization is run only once per test
         module that uses it.
@@ -263,25 +390,26 @@ def hef_gdir_base(request, test_dir):
     try:
         module = request.module
         border = module.DOM_BORDER if module.DOM_BORDER is not None else 40
-        return init_hef(border=border)
+        return init_hef(border=border, base_dir=hef_base_dir)
     except AttributeError:
-        return init_hef()
+        return init_hef(base_dir=hef_base_dir)
 
 
-@pytest.fixture(scope='module')
-def hef_copy_gdir_base(request, test_dir):
-    """same as hef_gdir but with another RGI ID (for workflow testing)
-    """
+@pytest.fixture(scope="module")
+def hef_copy_gdir_base(request, hef_base_dir):
+    """same as hef_gdir but with another RGI ID (for workflow testing)"""
     try:
         module = request.module
         border = module.DOM_BORDER if module.DOM_BORDER is not None else 40
-        return init_hef(border=border, rgi_id='RGI50-11.99999')
+        return init_hef(
+            border=border, rgi_id="RGI50-11.99999", base_dir=hef_base_dir
+        )
     except AttributeError:
-        return init_hef(rgi_id='RGI50-11.99999')
+        return init_hef(rgi_id="RGI50-11.99999", base_dir=hef_base_dir)
 
 
-@pytest.fixture(scope='module')
-def hef_elev_gdir_base(request, test_dir):
+@pytest.fixture(scope="module")
+def hef_elev_gdir_base(request, hef_base_dir):
     """ Same as hef_gdir, but with elevation bands instead of centerlines.
         Further, also a different RGI ID so that a unique directory is created
         (as the RGI ID defines the final folder name) and to have no
@@ -290,11 +418,26 @@ def hef_elev_gdir_base(request, test_dir):
     try:
         module = request.module
         border = module.DOM_BORDER if module.DOM_BORDER is not None else 40
-        return init_hef(border=border, flowline_type='elevation_bands',
-                        rgi_id='RGI50-11.99998')
+        return init_hef(
+            border=border,
+            flowline_type="elevation_bands",
+            rgi_id="RGI50-11.99998",
+            base_dir=hef_base_dir,
+        )
     except AttributeError:
-        return init_hef(flowline_type='elevation_bands',
-                        rgi_id='RGI50-11.99998')
+        return init_hef(
+            flowline_type="elevation_bands",
+            rgi_id="RGI50-11.99998",
+            base_dir=hef_base_dir,
+        )
+
+
+@pytest.fixture(scope="module")
+def hef_unrounded_gdir_base(hef_base_dir):
+    """Same as hef_gdir_base, but with an unrounded topo_smoothed, which
+    the image comparison tests were set up with.
+    """
+    return init_hef(round_smoothed_dem=False, base_dir=hef_base_dir)
 
 
 @pytest.fixture(scope='class')
@@ -321,6 +464,14 @@ def hef_elev_gdir(hef_elev_gdir_base, class_case_dir):
     """
     return tasks.copy_to_basedir(hef_elev_gdir_base, base_dir=class_case_dir,
                                  setup='all')
+
+
+@pytest.fixture(scope="class")
+def hef_unrounded_gdir(hef_unrounded_gdir_base, class_case_dir):
+    """Same as hef_gdir but with an unrounded topo_smoothed."""
+    return tasks.copy_to_basedir(
+        hef_unrounded_gdir_base, base_dir=class_case_dir, setup="all"
+    )
 
 
 @pytest.fixture(scope="session")

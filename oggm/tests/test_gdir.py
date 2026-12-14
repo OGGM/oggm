@@ -621,8 +621,9 @@ _DS = dict(border=40, rgi_version="62")
 def v1_tree(hef_gdir_base, tmp_path_factory):
     """A v1.6 parent-chain tree of HEF, as prepro_levels publishes it.
 
-    L1 is the standalone root, L2 to L4 are deltas (L4 removes a file
-    added by L2) and L5 is a standalone with L4 as its parent. The
+    L1 is the standalone root, L2 to L4 are deltas (L3 adds a gridded
+    variable, so it ships a netCDF patch, and L4 removes a file added by
+    L2) and L5 is a standalone with L4 as its parent. The
     directory is converted to v1.6 payload formats first, since the
     fixture glacier is written in v2 formats.
     """
@@ -646,13 +647,19 @@ def v1_tree(hef_gdir_base, tmp_path_factory):
         )
         utils.base_dir_to_tar(str(tree / label))
 
-    def delta(label, parent, write=None, rm=()):
+    def delta(label, parent, write=None, rm=(), nc_var=None):
         prev = utils.snapshot_gdir_state(workdir)
         for name, text in (write or {}).items():
             with open(os.path.join(workdir, name), "w") as f:
                 f.write(text)
         for name in rm:
             os.remove(os.path.join(workdir, name))
+        if nc_var is not None:
+            fp = os.path.join(workdir, "gridded_data.nc")
+            with utils.ncDataset(fp, "a") as nc:
+                v = nc.createVariable(nc_var, "f4", ("y", "x"), zlib=True,
+                                      fill_value=np.nan)
+                v[:] = 3.5
         _, changed = utils.write_level_manifest(
             workdir, label, prev, parent=parent, **_DS
         )
@@ -661,7 +668,7 @@ def v1_tree(hef_gdir_base, tmp_path_factory):
     utils.write_level_manifest(workdir, "L1", {}, kind="standalone", **_DS)
     publish("L1", workdir, src)
     delta("L2", "L1", write={"l2.txt": "l2"})
-    delta("L3", "L2", write={"l3.txt": "l3"})
+    delta("L3", "L2", write={"l3.txt": "l3"}, nc_var="l3_v")
     delta("L4", "L3", write={"l4.txt": "l4"}, rm=["l2.txt"])
 
     # the L5 mini directory holds no manifests of the levels below
@@ -778,6 +785,13 @@ class TestV2Converters:
         assert ms["L5"]["parent"]["id"] == ms["L4"]["id"]
         assert ms["L4"]["files"]["removed"] == ["l2.txt"]
 
+        # L3's v1 netCDF patch is applied, then shipped as a v2 patch: the
+        # v1 patch file is never a file of its own
+        sec = ms["L3"]["files"]["variables"]["gridded_data.nc"]
+        assert list(sec["added"]) == ["l3_v"]
+        assert not any(n.endswith(".patch.nc") for n in ms["L3"]["files"]["added"])
+        assert f"{rid}/gridded_data.L3.patch.nc" in _inner_names(v2_tree, "L3", rid)
+
         # the converted root holds v2 payload formats only
         names = _inner_names(v2_tree, "L1", rid)
         assert f"{rid}/gridded_data.nc" in names
@@ -803,6 +817,9 @@ class TestV2Converters:
         assert os.path.isfile(os.path.join(gdir.dir, "l3.txt"))
         assert not os.path.exists(os.path.join(gdir.dir, "l2.txt"))
         assert gdir.read_shapefile("outlines").crs is not None
+        assert not glob.glob(os.path.join(gdir.dir, "*.patch.nc"))
+        with gdir.open_group("gridded_data") as ds:
+            assert_allclose(ds["l3_v"].values, 3.5)
 
 
 @pytest.mark.download

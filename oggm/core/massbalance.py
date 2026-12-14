@@ -1,6 +1,7 @@
 """Mass balance models - next generation"""
 
 # Built ins
+import bisect
 import logging
 import os
 import inspect
@@ -21,6 +22,7 @@ from oggm.cfg import SEC_IN_YEAR, SEC_IN_DAY
 from oggm.utils import (SuperclassMeta, get_geodetic_mb_dataframe,
                         floatyear_to_date, date_to_floatyear, get_demo_file,
                         float_years_timeseries, ncDataset, get_temp_bias_dataframe,
+                        hydrodate_to_calendardate,
                         clip_min, clip_max, clip_array, clip_scalar,
                         weighted_average_1d, lazy_property, set_array_type, rmsd,
                         get_days_of_year, get_seconds_of_year, get_days_of_month,
@@ -31,6 +33,10 @@ from oggm import entity_task, __version__
 
 # Module logger
 log = logging.getLogger(__name__)
+
+# Maximum number of values (heights x time steps) of the temporary arrays in
+# the vectorised get_*_mb_series methods
+_MB_SERIES_CHUNK_SIZE = 2_000_000
 
 # Climate relevant global params - not optimised
 MB_GLOBAL_PARAMS = ['temp_default_gradient',
@@ -55,7 +61,17 @@ class MassBalanceModel(object, metaclass=SuperclassMeta):
         Density of ice
     use_leap_years : bool, default: False
         If the calendar should use leap years
+    uses_geometry : bool, default: True
+        Class attribute. Set it to False in models which compute the glacier
+        wide mass balance from their own geometry and ignore the heights,
+        widths or flowlines given to them. The calibration tasks then do not
+        read any glacier geometry and call
+        ``get_specific_mb(year=..., time_resolution=...)`` without it, so
+        these models must implement ``get_specific_mb`` accordingly.
     """
+
+    # Class attribute: the calibration tasks read it before instantiation
+    uses_geometry = True
 
     def __init__(self, gdir=None, use_leap_years=False):
         """ Initialize."""
@@ -240,6 +256,127 @@ class MassBalanceModel(object, metaclass=SuperclassMeta):
         """
         raise NotImplementedError()
 
+    def _mb_series(self, mb_function, heights, years, fl_id=None, fls=None):
+        # Generic implementation of the get_*_mb_series methods: one call
+        # per time step
+        kwargs = {}
+        if fl_id is not None:
+            kwargs['fl_id'] = fl_id
+        if fls is not None:
+            kwargs['fls'] = fls
+        years = np.atleast_1d(years)
+        out = [mb_function(heights, year=yr, **kwargs) for yr in years]
+        return np.stack([np.asarray(o, dtype=float) for o in out], axis=-1)
+
+    def get_monthly_mb_series(self, heights, years, fl_id=None, fls=None):
+        """Monthly mass balance at given altitude(s), for several months.
+
+        Same as calling ``get_monthly_mb`` for each month, but some models
+        (e.g. :py:class:`MonthlyTIModel`) compute all the months at once,
+        which is much faster. Useful for a fixed geometry (for example for
+        calibration, or to average the MB over a period).
+
+        Units: [m s-1], or meters of ice per second
+
+        Parameters
+        ----------
+        heights: ndarray
+            the altitudes at which the mass balance will be computed
+        years: array_like
+            the months (in the "floating year" convention)
+        fl_id: float, optional
+            the index of the flowline in the fls array (might be ignored
+            by some MB models)
+        fls: list of flowline instances, optional
+            the flowlines array (might be ignored by some MB models)
+
+        Returns
+        -------
+        the mass balance, of shape (len(heights), len(years)) (units: [m s-1])
+        """
+        return self._mb_series(self.get_monthly_mb, heights, years,
+                               fl_id=fl_id, fls=fls)
+
+    def get_annual_mb_series(self, heights, years, fl_id=None, fls=None):
+        """Annual mass balance at given altitude(s), for several years.
+
+        Same as calling ``get_annual_mb`` for each year, but some models
+        (e.g. :py:class:`MonthlyTIModel`) compute all the years at once,
+        which is much faster. Useful for a fixed geometry (for example for
+        calibration, or to average the MB over a period).
+
+        Units: [m s-1], or meters of ice per second
+
+        Parameters
+        ----------
+        heights: ndarray
+            the altitudes at which the mass balance will be computed
+        years: array_like
+            the years (in the "floating year" convention)
+        fl_id: float, optional
+            the index of the flowline in the fls array (might be ignored
+            by some MB models)
+        fls: list of flowline instances, optional
+            the flowlines array (might be ignored by some MB models)
+
+        Returns
+        -------
+        the mass balance, of shape (len(heights), len(years)) (units: [m s-1])
+        """
+        return self._mb_series(self.get_annual_mb, heights, years,
+                               fl_id=fl_id, fls=fls)
+
+    def has_fast_mb_series(self, time_resolution='annual'):
+        """Whether ``get_*_mb_series`` is faster than the loop over time.
+
+        If True, ``get_specific_mb`` uses it. Models with a state (which
+        depends on the order of the calls) must return False.
+
+        Parameters
+        ----------
+        time_resolution : str
+            'annual' or 'monthly'
+        """
+        return False
+
+    def _get_specific_mb_from_series(self, heights, widths, fls, year,
+                                     time_resolution):
+        # get_specific_mb with get_*_mb_series: all time steps at once
+        if time_resolution == 'annual':
+            series = self.get_annual_mb_series
+            unit_conversion = self.sec_in_year
+        else:
+            series = self.get_monthly_mb_series
+            unit_conversion = self.sec_in_month
+
+        if fls is not None:
+            mbs = []
+            widths = []
+            for i, fl in enumerate(fls):
+                _widths = fl.widths
+                try:
+                    # For rect and parabola don't compute spec mb
+                    _widths = np.where(fl.thick > 0, _widths, 0)
+                except AttributeError:
+                    pass
+                widths.append(_widths)
+                mbs.append(series(fl.surface_h, year, fls=fls, fl_id=i))
+            widths = np.concatenate(widths, axis=0)
+            mbs = np.concatenate(mbs, axis=0)
+        else:
+            mbs = series(heights, year)
+            widths = np.asarray(widths, dtype=float)
+
+        scl = np.sum(widths)
+        if scl == 0:
+            raise ZeroDivisionError("Weights sum to zero, can't be normalized")
+        # Weighted average over the heights, one contiguous row per time
+        # step: the same summation as weighted_average_1d in the loop, so
+        # that the result does not depend on the number of time steps
+        out = np.multiply(np.ascontiguousarray(mbs.T), widths).sum(axis=1)
+        out = out / scl * unit_conversion(year)
+        return set_array_type(out) * self.ice_density
+
     def get_specific_mb(self, heights=None, widths=None, fls=None, year=None,
                         time_resolution='annual'):
         """Specific mass balance for a given glacier geometry.
@@ -273,6 +410,12 @@ class MassBalanceModel(object, metaclass=SuperclassMeta):
         """
         stack = []
         year = np.atleast_1d(year)
+
+        # The series are slower than the loop for a single time step
+        if (len(year) > 1 and time_resolution in ['annual', 'monthly'] and
+                self.has_fast_mb_series(time_resolution)):
+            return self._get_specific_mb_from_series(heights, widths, fls,
+                                                     year, time_resolution)
 
         if time_resolution == 'annual':
             mb_function = self.get_annual_mb
@@ -1011,6 +1154,103 @@ class MonthlyTIModel(MassBalanceModel):
                     prcp.sum(axis=1), prcpsol.sum(axis=1))
         return mb_annual
 
+    # Vectorised versions of get_monthly_mb and get_annual_mb: all the time
+    # steps at once
+
+    def has_fast_mb_series(self, time_resolution='annual'):
+        # The fast series reproduce the methods of this class. A subclass
+        # overriding them (e.g. DailyTIModel) gets the generic loop instead,
+        # so that its own methods are used.
+        if time_resolution == 'annual':
+            names = ['get_annual_mb', '_get_2d_annual_climate']
+        elif time_resolution == 'monthly':
+            names = ['get_monthly_mb', 'get_monthly_climate']
+        else:
+            return False
+        cls = type(self)
+        return all(getattr(cls, n) is getattr(MonthlyTIModel, n) for n in names)
+
+    def _validated_years(self, years):
+        # validate_year for each year (checks the bounds, handles repeat)
+        years = np.asarray(years, dtype=np.int64)
+        uy, inv = np.unique(years, return_inverse=True)
+        vy = np.array([self.validate_year(y) for y in uy], dtype=np.int64)
+        return vy[inv].reshape(years.shape)
+
+    def _climate_index(self, years, months):
+        # Index of (year, month) pairs in the climate time series
+        key = self.years.astype(np.int64) * 12 + self.months - 1
+        target = (np.asarray(years, dtype=np.int64) * 12 +
+                  np.asarray(months, dtype=np.int64) - 1)
+        pok = np.clip(np.searchsorted(key, target), 0, len(key) - 1)
+        if np.any(key[pok] != target):
+            raise ValueError('Some months are not in the climate record.')
+        return pok
+
+    def _get_2d_climate_for_index(self, heights, pok):
+        # _get_climate_for_index, always 2D (heights x time)
+        out = self._get_climate_for_index(heights, pok)
+        if np.size(pok) == 1:
+            out = tuple(np.reshape(o, (-1, 1)) for o in out)
+        return out
+
+    def get_monthly_mb_series(self, heights, years, fl_id=None, fls=None):
+        if not self.has_fast_mb_series('monthly'):
+            return super().get_monthly_mb_series(heights, years,
+                                                 fl_id=fl_id, fls=fls)
+        years = np.atleast_1d(np.asarray(years, dtype=np.float64))
+        heights = np.atleast_1d(np.asarray(heights, dtype=np.float64))
+        y, m = floatyear_to_date(years)
+        pok = self._climate_index(self._validated_years(y), m)
+        days = np.asarray(self.days_in_month(years))
+        sec_in_month = np.asarray(self.sec_in_month(years))
+        sec_in_year = np.asarray(self.sec_in_year(years))
+
+        # Same computations as get_monthly_climate and get_monthly_mb, in
+        # chunks of time to limit the memory used by the temporaries
+        out = np.empty((len(heights), len(years)))
+        step = max(1, _MB_SERIES_CHUNK_SIZE // len(heights))
+        for i0 in range(0, len(years), step):
+            sl = slice(i0, i0 + step)
+            _, tmelt, _, prcpsol = self._get_2d_climate_for_index(heights,
+                                                                  pok[sl])
+            tmelt = tmelt * days[sl]
+            mb = prcpsol - self.melt_f * tmelt
+            mb -= self.bias * sec_in_month[sl] / sec_in_year[sl]
+            out[:, sl] = mb / sec_in_month[sl] / self.ice_density
+        return out
+
+    def get_annual_mb_series(self, heights, years, fl_id=None, fls=None):
+        if not self.has_fast_mb_series('annual'):
+            return super().get_annual_mb_series(heights, years,
+                                                fl_id=fl_id, fls=fls)
+        years = np.atleast_1d(np.asarray(years, dtype=np.float64))
+        heights = np.atleast_1d(np.asarray(heights, dtype=np.float64))
+        ny = len(years)
+        iyears = np.floor(years).astype(np.int64)
+        months = np.tile(np.arange(1, 13), ny)
+        pok = self._climate_index(np.repeat(self._validated_years(iyears), 12),
+                                  months).reshape(ny, 12)
+        # As in get_annual_mb: the length of the months and years of the
+        # requested years (not the repeated ones)
+        myr = date_to_floatyear(np.repeat(iyears, 12), months)
+        days = np.asarray(self.days_in_month(myr)).reshape(ny, 12)
+        sec_in_year = np.asarray(self.sec_in_year(years))
+
+        # Same computations as get_annual_mb, in chunks of years
+        out = np.empty((len(heights), ny))
+        step = max(1, _MB_SERIES_CHUNK_SIZE // (12 * len(heights)))
+        for i0 in range(0, ny, step):
+            sl = slice(i0, i0 + step)
+            n = len(years[sl])
+            _, tmelt, _, prcpsol = self._get_2d_climate_for_index(
+                heights, pok[sl].ravel())
+            tmelt = tmelt * days[sl].ravel()
+            mb = prcpsol - self.melt_f * tmelt
+            mb = mb.reshape(len(heights), n, 12).sum(axis=2)
+            out[:, sl] = (mb - self.bias) / sec_in_year[sl] / self.ice_density
+        return out
+
 
 class DailyTIModel(MonthlyTIModel):
     """Daily temperature index model."""
@@ -1517,6 +1757,9 @@ class SfcTypeTIModel(MassBalanceModel):
         self._ys_is_dynamic = ys is None
         self.ys = ys
 
+        # cache for the timeseries of float years, see _float_years
+        self._float_years_cache = {}
+
         # check compatibility of aging_frequency and climate_resolution: aging
         # can not happen at higher temporal resolution than the climate steps
         if aging_frequency not in ["annual", "monthly"]:
@@ -1550,6 +1793,9 @@ class SfcTypeTIModel(MassBalanceModel):
         self.spinup_buckets = spinup_buckets
         if isinstance(self.spinup_buckets, pd.core.frame.DataFrame):
             self.spinup_buckets = self.spinup_buckets.values
+        # for models loaded from a file (see load_from_file): the full state
+        # (buckets incl. ice, date) to which reset_state has to go back
+        self._restart_state = None
 
         if self.ys is not None:
             self._validate_spinup_climate_data()
@@ -1749,6 +1995,15 @@ class SfcTypeTIModel(MassBalanceModel):
             self.mb_buckets_np[:, :-1] = self.spinup_buckets.copy()
             self.mb_buckets_year = self.ys
 
+            if self._restart_state is not None:
+                # the model was loaded from a file: the state also has an
+                # ice bucket (ice formed by the last aging step, which is
+                # only accounted for in the next climate step) and a date
+                # which is not necessarily the start of a year
+                saved_mb_buckets, saved_mb_buckets_year = self._restart_state
+                self.mb_buckets_np[:] = saved_mb_buckets
+                self.mb_buckets_year = saved_mb_buckets_year
+
         else:
             # we need to make a spinup
             # define the spinup timesteps depending on the climate resolution
@@ -1801,6 +2056,12 @@ class SfcTypeTIModel(MassBalanceModel):
     @property
     def mb_heights(self):
         return self._stored_array_as_dataframe(self._mb_heights)
+
+    def _stored_heights(self, year):
+        # heights used at the stored timestep `year`. Same as
+        # self.mb_heights[year], without building the full DataFrame (which
+        # becomes slow for long runs)
+        return self._mb_heights[self._year_to_index[year]]
 
     @property
     def snow_melt(self):
@@ -2248,14 +2509,11 @@ class SfcTypeTIModel(MassBalanceModel):
         if np.any(mb_buckets_np[:, -1]):
             raise ValueError("Ice bucket not empty, need to check!")
 
-        mb_buckets_val_old = mb_buckets_np[:, :-1]
-        len_h = len(self.buckets_grid_point_label)
-        # add a new fresh snow bucket and move everything to the next older
-        # bucket, the last firn bucket is transferred to ice here
-        updated_bucket_np = np.concatenate(
-            [np.zeros(len_h).reshape(len_h, 1), mb_buckets_val_old], axis=1)
-
-        self.mb_buckets_np = updated_bucket_np
+        # move everything to the next older bucket (in place) and add a new
+        # empty fresh snow bucket, the last firn bucket is transferred to ice
+        # here
+        mb_buckets_np[:, 1:] = mb_buckets_np[:, :-1]
+        mb_buckets_np[:, 0] = 0.
 
     def _run_until(self, heights, year, mb_resolution):
 
@@ -2276,52 +2534,42 @@ class SfcTypeTIModel(MassBalanceModel):
             else:
                 # mb_resolution can not be shorter than climate_resolution
                 raise NotImplementedError(f"mb_resolution: {mb_resolution}")
-        elif self.climate_resolution == 'monthly':
+        else:
+            # the timesteps are sorted: we select the ones we need with
+            # bisect, from the current bucket date up to the requested date
+            daily = self.climate_resolution == 'daily'
+            if self.climate_resolution not in ['monthly', 'daily']:
+                raise NotImplementedError(
+                    f"'climate_resolution': {self.climate_resolution}")
             if mb_resolution == 'annual':
-                missing_float_years = float_years_timeseries(
-                    y0=np.floor(self.mb_buckets_year), y1=year,
-                    include_last_year=True, )
+                steps = self._float_years(np.floor(self.mb_buckets_year), year,
+                                          include_last_year=True, daily=daily)
+                end = len(steps)
             elif mb_resolution == 'monthly':
-                missing_float_years = float_years_timeseries(
-                    y0=np.floor(self.mb_buckets_year), y1=np.ceil(year) + 1)
-                # only keep those actually needed
-                missing_float_years = [yr for yr in missing_float_years
-                                       if yr <= year]
+                steps = self._float_years(np.floor(self.mb_buckets_year),
+                                          np.ceil(year) + 1, daily=daily)
+                if daily:
+                    # all days before the start of the next month
+                    y, m = floatyear_to_date(year)
+                    y_end = y if m != 12 else y + 1
+                    m_end = m + 1 if m != 12 else 1
+                    end = bisect.bisect_left(steps,
+                                             date_to_floatyear(y_end, m_end))
+                else:
+                    # all months up to the requested one
+                    end = bisect.bisect_right(steps, year)
+            elif mb_resolution == 'daily' and daily:
+                steps = self._float_years(np.floor(self.mb_buckets_year),
+                                          np.ceil(year) + 1, daily=True)
+                # all days up to the requested one, date_to_floatyear can
+                # handle overflows e.g. 32.12.2000 == 01.01.2001
+                y, m, d = floatyear_to_date(year, return_day=True)
+                end = bisect.bisect_left(steps, date_to_floatyear(y, m, d + 1))
             else:
                 # mb_resolution can not be shorter than climate_resolution
                 raise NotImplementedError(f"mb_resolution: {mb_resolution}")
-        elif self.climate_resolution == 'daily':
-            if mb_resolution == 'annual':
-                missing_float_years = float_years_timeseries(
-                    y0=np.floor(self.mb_buckets_year), y1=year,
-                    include_last_year=True, daily=True)
-            elif mb_resolution == 'monthly':
-                missing_float_years = float_years_timeseries(
-                    y0=np.floor(self.mb_buckets_year), y1=np.ceil(year) + 1,
-                    daily=True
-                )
-                # only keep those actually needed
-                y, m = floatyear_to_date(year)
-                y_end = y if m != 12 else y + 1
-                m_end = m + 1 if m != 12 else 1
-                missing_float_years = [yr for yr in missing_float_years
-                                       if yr < date_to_floatyear(y_end, m_end)]
-            elif mb_resolution == 'daily':
-                missing_float_years = float_years_timeseries(
-                    y0=np.floor(self.mb_buckets_year), y1=np.ceil(year) + 1,
-                    daily=True
-                )
-                # only keep those actually needed
-                y, m, d = floatyear_to_date(year, return_day=True)
-                missing_float_years = [yr for yr in missing_float_years
-                                       # date_to_floatyear can handle overflows
-                                       # e.g. 32.12.2000 == 01.01.2001
-                                       if yr < date_to_floatyear(y, m, d + 1)]
-            else:
-                raise NotImplementedError(f"mb_resolution: {mb_resolution}")
-        else:
-            raise NotImplementedError(
-                f"'climate_resolution': {self.climate_resolution}")
+            start = bisect.bisect_left(steps, self.mb_buckets_year)
+            missing_float_years = steps[start:end]
 
         # if use_previous_mbs=True it could be there are no missing_float_years
         for yr in missing_float_years:
@@ -2331,6 +2579,21 @@ class SfcTypeTIModel(MassBalanceModel):
             self._apply_climate_step_and_aging_to_buckets(heights=heights,
                                                           year=yr)
 
+    def _float_years(self, y0, y1, include_last_year=False, daily=False):
+        """float_years_timeseries as a tuple, cached per instance.
+
+        The model asks for the same short timeseries at every mass balance
+        request, building them each time is slow.
+        """
+        key = (int(np.floor(y0)), int(np.floor(y1)), include_last_year, daily)
+        out = self._float_years_cache.get(key)
+        if out is None:
+            out = tuple(float_years_timeseries(
+                y0=key[0], y1=key[1], include_last_year=include_last_year,
+                daily=daily))
+            self._float_years_cache[key] = out
+        return out
+
     def _stored_timestep_indices(self, year, mb_resolution):
         """Indices into the stored timestep arrays contributing to the given
         year (mb_resolution='annual') or month (mb_resolution='monthly')."""
@@ -2338,11 +2601,9 @@ class SfcTypeTIModel(MassBalanceModel):
             if self.climate_resolution == 'annual':
                 keys = [year]
             elif self.climate_resolution == 'monthly':
-                keys = float_years_timeseries(y0=year, y1=year + 1,
-                                              daily=False)[:-1]
+                keys = self._float_years(year, year + 1, daily=False)[:-1]
             elif self.climate_resolution == 'daily':
-                keys = float_years_timeseries(y0=year, y1=year + 1,
-                                              daily=True)[:-1]
+                keys = self._float_years(year, year + 1, daily=True)[:-1]
             else:
                 raise NotImplementedError(
                     f"'climate_resolution': {self.climate_resolution}")
@@ -2355,16 +2616,17 @@ class SfcTypeTIModel(MassBalanceModel):
             elif self.climate_resolution == 'daily':
                 y_start, m_start, d_start = floatyear_to_date(year,
                                                               return_day=True)
-                float_days = float_years_timeseries(
-                    y0=year, y1=year + 1, daily=True)[:-1]
-                # only keep days larger equal than the start of the month
-                float_days = [day for day in float_days
-                              if day >= date_to_floatyear(y_start, m_start, 1)]
-                # only keep days smaller the start of the next month
+                float_days = self._float_years(year, year + 1,
+                                               daily=True)[:-1]
+                # only keep the days from the start of the month to the
+                # start of the next month (the days are sorted)
                 m_end = m_start + 1 if m_start != 12 else 1
                 y_end = y_start if m_start != 12 else y_start + 1
-                keys = [day for day in float_days
-                        if day < date_to_floatyear(y_end, m_end, 1)]
+                keys = float_days[
+                    bisect.bisect_left(float_days,
+                                       date_to_floatyear(y_start, m_start, 1)):
+                    bisect.bisect_left(float_days,
+                                       date_to_floatyear(y_end, m_end, 1))]
             else:
                 raise NotImplementedError(
                     f"'climate_resolution': {self.climate_resolution}")
@@ -2459,7 +2721,7 @@ class SfcTypeTIModel(MassBalanceModel):
             # to make a distinct call here, even it is potentially already
             # called in _apply_climate_step_and_aging_to_buckets
             t, tmelt, prcp, prcpsol = self.mbmod.get_annual_climate(
-                heights=self.mb_heights[year], year=year)
+                heights=self._stored_heights(year), year=year)
             return annual_mb, t, tmelt, prcp, prcpsol
         else:
             return annual_mb
@@ -2544,7 +2806,7 @@ class SfcTypeTIModel(MassBalanceModel):
             # to make a distinct call here, even it is potentially already
             # called in _apply_climate_step_and_aging_to_buckets
             t, tmelt, prcp, prcpsol = self.mbmod.get_monthly_climate(
-                heights=self.mb_heights[year], year=year)
+                heights=self._stored_heights(year), year=year)
             return monthly_mb, t, tmelt, prcp, prcpsol
         else:
             return monthly_mb
@@ -2635,7 +2897,7 @@ class SfcTypeTIModel(MassBalanceModel):
             # to make a distinct call here, even it is potentially already
             # called in _apply_climate_step_and_aging_to_buckets
             t, tmelt, prcp, prcpsol = self.mbmod.get_daily_climate(
-                heights=self.mb_heights[year], year=year)
+                heights=self._stored_heights(year), year=year)
             return daily_mb, t, tmelt, prcp, prcpsol
         else:
             return daily_mb
@@ -2705,14 +2967,17 @@ class SfcTypeTIModel(MassBalanceModel):
                                   "currently not supported.")
 
     def _to_dataset(self):
-        """Build and return the xr.Dataset representing the full model state.
+        """Build and return the xr.Dataset representing the model state.
+
+        Only what is needed to continue from the current bucket date is
+        included: the bucket state and the model parameters. The history of
+        the run (the mass balance and melt of each timestep, the snowline) is
+        not included.
 
         Used by :meth:`save_to_file` and by
         :meth:`MultipleFlowlineMassBalance.save_to_file` (which writes each
         flowline as a separate nc group in one shared file).
         """
-        current_index = self._current_index
-
         n_pts = self.mb_buckets_np.shape[0]
         n_buckets = self.mb_buckets_np.shape[1]  # snow + firn + ice
 
@@ -2728,11 +2993,6 @@ class SfcTypeTIModel(MassBalanceModel):
                 dims=['bucket'],
                 attrs={'description': 'buckets per grid point '
                                       '(snow, firn_1 … firn_N, ice)'},
-            ),
-            'time': xr.DataArray(
-                np.array(list(self._year_to_index.keys()), dtype=float),
-                dims=['time'],
-                attrs={'description': 'Floating year'},
             ),
         }
 
@@ -2773,58 +3033,7 @@ class SfcTypeTIModel(MassBalanceModel):
                 dims=['grid_point'],
                 attrs={'units': 'm', 'long_name': 'heights used during spinup'},
             ),
-            # computed MB output arrays (only filled portion);
-            # 'time' coordinate carries the float-year values
-            'climatic_mb': xr.DataArray(
-                self._climatic_mb[:current_index],
-                dims=['time', 'grid_point'],
-                attrs={'units': 'kg m-2',
-                       'long_name': 'climatic mass balance per timestep'},
-            ),
-            'ice_mb': xr.DataArray(
-                self._ice_mb[:current_index],
-                dims=['time', 'grid_point'],
-                attrs={'units': 'kg m-2',
-                       'long_name': 'ice mass balance per timestep'},
-            ),
-            'mb_heights_stored': xr.DataArray(
-                self._mb_heights[:current_index],
-                dims=['time', 'grid_point'],
-                attrs={'units': 'm',
-                       'long_name': 'heights used per timestep'},
-            ),
-            'snow_melt': xr.DataArray(
-                self._snow_melt[:current_index],
-                dims=['time', 'grid_point'],
-                attrs={'units': 'kg m-2',
-                       'long_name': 'snow melt per timestep'},
-            ),
-            'firn_melt': xr.DataArray(
-                self._firn_melt[:current_index],
-                dims=['time', 'grid_point'],
-                attrs={'units': 'kg m-2',
-                       'long_name': 'firn melt per timestep'},
-            ),
-            'ice_melt': xr.DataArray(
-                self._ice_melt[:current_index],
-                dims=['time', 'grid_point'],
-                attrs={'units': 'kg m-2',
-                       'long_name': 'gross ice melt per timestep'},
-            ),
         }
-
-        # conditional data variables
-        if self.store_snowline and len(self._snowline) > 0:
-            data_vars['snowline'] = xr.DataArray(
-                np.array(self._snowline),
-                dims=['snowline_step'],
-                attrs={'units': 'm', 'long_name': 'snowline elevation'},
-            )
-            data_vars['snowline_year'] = xr.DataArray(
-                np.array(self._snowline_year),
-                dims=['snowline_step'],
-                attrs={'long_name': 'float year of snowline record'},
-            )
 
         if self.store_buckets_dates is not None:
             data_vars['store_buckets_dates_arr'] = xr.DataArray(
@@ -2887,17 +3096,18 @@ class SfcTypeTIModel(MassBalanceModel):
                       if self.mbmod.fl_id is not None else -1),
             # current runtime state
             'mb_buckets_year': float(self.mb_buckets_year),
-            'current_index': int(current_index),
         }
 
         return xr.Dataset(data_vars=data_vars, coords=coords, attrs=attrs)
 
     def save_to_file(self, filesuffix=""):
-        """Save the complete state of this model to a NetCDF file.
+        """Save the current state of this model to a NetCDF file.
 
         The file is written to the glacier directory as
-        ``mb_diagnostics{filesuffix}.nc``.  All information required to
-        reproduce an identical model via :meth:`load_from_file` is stored.
+        ``mb_diagnostics{filesuffix}.nc``. It contains what is needed to
+        continue from the current bucket date with :meth:`load_from_file`
+        (the bucket state and the model parameters), but not the history of
+        the run (the mass balance and melt of each timestep, the snowline).
 
         Parameters
         ----------
@@ -2910,23 +3120,29 @@ class SfcTypeTIModel(MassBalanceModel):
 
     @classmethod
     def load_from_file(cls, gdir, filesuffix="", group=None,
-                       climate_filename=None, climate_input_filesuffix=None):
+                       climate_filename=None, climate_input_filesuffix=None,
+                       settings_filesuffix=None):
         """Load a previously saved :class:`SfcTypeTIModel` from a NetCDF file.
 
         Reads ``mb_diagnostics{filesuffix}.nc`` from the glacier directory and
         re-constructs the model.
 
-        **Continue** (``climate_filename`` and ``climate_input_filesuffix`` both
-        ``None``):
-        The complete runtime state (MB arrays, snowline) is
-        restored so that integration continues seamlessly using the same climate
-        input.
+        The bucket state is restored, and the model continues from the date
+        of the saved buckets (``mb_buckets_year``), either with the same
+        climate input or with a new one (scenario branching, if
+        ``climate_filename`` or ``climate_input_filesuffix`` are given).
 
-        **Scenario branching** (either climate parameter supplied):
-        Only the bucket state is restored.  The MB output arrays are freshly
-        allocated for the new climate period (from ``int(mb_buckets_year)`` to
-        the new ``ye``).  ``current_index`` is reset to zero; the historical MB
-        record is not carried over.
+        The history of the run which was saved is not stored in the file: the
+        MB output arrays of the loaded model are empty and cover the period
+        from ``int(mb_buckets_year)`` to the last year of the climate data,
+        ``ys`` is set to ``int(mb_buckets_year)``, and the mass balance of
+        timesteps before the saved state is not available (also not with
+        ``use_previous_mbs``).
+
+        Per default the model is rebuilt with the parameters stored in the
+        file. With ``settings_filesuffix`` the bucket state is combined with
+        the mass balance parameters of other settings instead (e.g. for
+        sensitivity experiments which all start from the same state).
 
         Parameters
         ----------
@@ -2943,14 +3159,22 @@ class SfcTypeTIModel(MassBalanceModel):
         climate_input_filesuffix : str, optional
             Override the stored climate input filesuffix (e.g. ``'_ssp585'``).
             If ``None``, the filesuffix from the saved file is used.
+        settings_filesuffix : str, optional
+            If ``None`` (default), the model uses the settings and the mass
+            balance parameters with which the file was saved (``melt_f``,
+            ``temp_bias``, ``prcp_fac`` and ``temp_melt`` as stored in the
+            file, i.e. including changes made to the model after it was
+            created). If provided (``''`` for the default settings), these
+            parameters are read from the settings with this filesuffix
+            instead. The bucket state and all other model options (e.g. the
+            number of buckets, ``melt_f_ratio``, ``bias``) always come from
+            the file.
 
         Returns
         -------
         SfcTypeTIModel
         """
         fp = gdir.get_filepath('mb_diagnostics', filesuffix=filesuffix)
-        new_climate = (climate_filename is not None or
-                       climate_input_filesuffix is not None)
 
         open_kw = {'group': group} if group is not None else {}
         with xr.open_dataset(fp, **open_kw) as ds:
@@ -2999,13 +3223,22 @@ class SfcTypeTIModel(MassBalanceModel):
             # saved labels (which may differ from np.arange(n_pts) when a
             # flowline was originally used).
             # spinup_buckets skips the actual spinup computation.
+            # The model starts at the date of the saved buckets: no spinup
+            # is done, and the MB output arrays only cover what comes after.
             saved_mb_buckets_year = float(attrs['mb_buckets_year'])
-            if new_climate:
-                ys_for_model = int(saved_mb_buckets_year)
-                save_spinup_mbs_for_model = False
+            ys_for_model = int(saved_mb_buckets_year)
+
+            if settings_filesuffix is None:
+                # rebuild the model as it was saved
+                settings_for_model = attrs['settings_filesuffix']
+                mb_params = dict(melt_f=float(attrs['melt_f']),
+                                 temp_bias=float(attrs['temp_bias']),
+                                 prcp_fac=float(attrs['prcp_fac']),
+                                 temp_melt=float(attrs['temp_melt']))
             else:
-                ys_for_model = int(attrs['ys'])
-                save_spinup_mbs_for_model = bool(attrs['save_spinup_mbs'])
+                # the mb_model_class reads the parameters from the settings
+                settings_for_model = settings_filesuffix
+                mb_params = {}
 
             fn_for_model = (climate_filename
                             if climate_filename is not None
@@ -3016,7 +3249,7 @@ class SfcTypeTIModel(MassBalanceModel):
 
             model = cls(
                 gdir=gdir,
-                settings_filesuffix=attrs['settings_filesuffix'],
+                settings_filesuffix=settings_for_model,
                 use_leap_years=bool(attrs['use_leap_years']),
                 mb_model_class=mb_model_class,
                 climate_resolution=attrs['climate_resolution'],
@@ -3026,7 +3259,7 @@ class SfcTypeTIModel(MassBalanceModel):
                 tau_e=float(attrs['tau_e']),
                 ys=ys_for_model,
                 spinup_years=int(attrs['spinup_years']),
-                save_spinup_mbs=save_spinup_mbs_for_model,
+                save_spinup_mbs=False,
                 spinup_buckets=saved_mb_buckets[:, :-1],
                 hbins=saved_spinup_heights,
                 store_buckets=store_buckets_val,
@@ -3037,14 +3270,11 @@ class SfcTypeTIModel(MassBalanceModel):
                 snow_density=float(attrs['snow_density']),
                 density_change=attrs['density_change'],
                 # mbmod kwargs (passed through **kwargs to mb_model_class)
-                melt_f=float(attrs['melt_f']),
-                temp_bias=float(attrs['temp_bias']),
-                prcp_fac=float(attrs['prcp_fac']),
                 bias=float(attrs['bias']),
                 filename=fn_for_model,
                 input_filesuffix=isuf_for_model,
-                temp_melt=float(attrs['temp_melt']),
                 repeat=bool(attrs['repeat']),
+                **mb_params,
                 fl_id=fl_id,
                 check_calib_params=False,
             )
@@ -3055,49 +3285,11 @@ class SfcTypeTIModel(MassBalanceModel):
             # _init_buckets already placed saved_mb_buckets[:,:-1] into
             # mb_buckets_np via spinup_buckets and set mb_buckets_year = ys.
             # Override with the full saved array (ice column included).
+            # Also after a reset_state, e.g. when a parameter is changed.
+            model._restart_state = (saved_mb_buckets.copy(),
+                                    saved_mb_buckets_year)
             model.mb_buckets_np[:] = saved_mb_buckets
             model.mb_buckets_year = saved_mb_buckets_year
-
-            if new_climate:
-                # start fresh, no historical MB to restore
-                pass
-            else:
-                # restore full MB history
-                current_index = int(attrs['current_index'])
-                model._current_index = current_index
-
-                if current_index > 0:
-                    model._climatic_mb[:current_index] = (
-                        ds['climatic_mb'].values)
-                    model._ice_mb[:current_index] = ds['ice_mb'].values
-                    model._mb_heights[:current_index] = (
-                        ds['mb_heights_stored'].values)
-                    # melt split by surface type (files saved before its
-                    # introduction do not contain it -> set to NaN)
-                    for attr_name, var_name in [('_snow_melt', 'snow_melt'),
-                                                ('_firn_melt', 'firn_melt'),
-                                                ('_ice_melt', 'ice_melt')]:
-                        arr = getattr(model, attr_name)
-                        if var_name in ds:
-                            arr[:current_index] = ds[var_name].values
-                        else:
-                            arr[:current_index] = np.nan
-
-                    # 'time' coordinate holds the float-year keys; array
-                    # indices are simply 0…N-1
-                    y2i_keys = ds.coords['time'].values
-                    model._year_to_index = {
-                        float(k): int(i)
-                        for i, k in enumerate(y2i_keys)
-                    }
-
-                # snowline state
-                if bool(attrs['store_snowline']) and 'snowline' in ds:
-                    model._snowline = list(ds['snowline'].values.tolist())
-                    model._snowline_year = list(
-                        ds['snowline_year'].values.tolist())
-                    # snowline_inf_values is repopulated automatically on the
-                    # next climate step
 
         return model
 
@@ -3228,10 +3420,11 @@ class ConstantMassBalance(MassBalanceModel):
 
     @lazy_property
     def interp_yr(self):
-        # annual MB
+        # annual MB, averaged over the years (summed year after year, as
+        # before the series existed, for identical results)
         mb_on_h = self.hbins * 0.
-        for yr in self.years:
-            mb_on_h += self.mbmod.get_annual_mb(self.hbins, year=yr)
+        for mb in self.mbmod.get_annual_mb_series(self.hbins, self.years).T:
+            mb_on_h += mb
         return interp1d(self.hbins, mb_on_h / len(self.years))
 
     @lazy_property
@@ -3240,10 +3433,10 @@ class ConstantMassBalance(MassBalanceModel):
         months = np.arange(12)+1
         interp_m = []
         for m in months:
-            mb_on_h = self.hbins*0.
-            for yr in self.years:
-                yr = date_to_floatyear(yr, m)
-                mb_on_h += self.mbmod.get_monthly_mb(self.hbins, year=yr)
+            yrs = date_to_floatyear(self.years, m)
+            mb_on_h = self.hbins * 0.
+            for mb in self.mbmod.get_monthly_mb_series(self.hbins, yrs).T:
+                mb_on_h += mb
             interp_m.append(interp1d(self.hbins, mb_on_h / len(self.years)))
         return interp_m
 
@@ -3796,6 +3989,24 @@ class MultipleFlowlineMassBalance(MassBalanceModel):
                                                             year=year,
                                                             **kwargs)
 
+    def has_fast_mb_series(self, time_resolution='annual'):
+        return all(mbmod.has_fast_mb_series(time_resolution)
+                   for mbmod in self.flowline_mb_models)
+
+    def get_monthly_mb_series(self, heights, years, fl_id=None, fls=None):
+        if fl_id is None:
+            raise ValueError('`fl_id` is required for '
+                             'MultipleFlowlineMassBalance!')
+        return self.flowline_mb_models[fl_id].get_monthly_mb_series(
+            heights, years, fls=fls)
+
+    def get_annual_mb_series(self, heights, years, fl_id=None, fls=None):
+        if fl_id is None:
+            raise ValueError('`fl_id` is required for '
+                             'MultipleFlowlineMassBalance!')
+        return self.flowline_mb_models[fl_id].get_annual_mb_series(
+            heights, years, fls=fls)
+
     def _get_mb_on_flowlines(self, fls=None, year=None, mb_call=None):
         if fls is None:
             fls = self.fls
@@ -3949,6 +4160,10 @@ class MultipleFlowlineMassBalance(MassBalanceModel):
         file carries a ``n_flowlines`` attribute so that :meth:`load_from_file`
         knows how many groups to expect.
 
+        The file contains what is needed to continue from the current bucket
+        date (the bucket state and the model parameters), but not the history
+        of the run (the mass balance and melt of each timestep, the snowline).
+
         Only supported when all ``flowline_mb_models`` are instances of
         :class:`SfcTypeTIModel`.
 
@@ -3972,7 +4187,8 @@ class MultipleFlowlineMassBalance(MassBalanceModel):
 
     @classmethod
     def load_from_file(cls, gdir, filesuffix="", climate_filename=None,
-                       climate_input_filesuffix=None):
+                       climate_input_filesuffix=None,
+                       settings_filesuffix=None):
         """Load a :class:`MultipleFlowlineMassBalance` from a saved nc file.
 
         Reads ``mb_diagnostics{filesuffix}.nc``, reconstructs one
@@ -3982,8 +4198,10 @@ class MultipleFlowlineMassBalance(MassBalanceModel):
         To continue with same climate input leave ``climate_filename`` and
         ``climate_input_filesuffix`` as ``None``. For scenario branching
         (switch to a new climate file while keeping the bucket state), supply
-        the new climate parameters. The MB history is then reset and the
-        output arrays are sized for the new climate period.
+        the new climate parameters. In both cases the models continue from
+        the date of the saved buckets: the MB history of the run which was
+        saved is not stored in the file (see
+        :meth:`SfcTypeTIModel.load_from_file`).
 
         Parameters
         ----------
@@ -3993,6 +4211,12 @@ class MultipleFlowlineMassBalance(MassBalanceModel):
             Override the stored climate filename (e.g. ``'gcm_data'``).
         climate_input_filesuffix : str, optional
             Override the stored climate input filesuffix (e.g. ``'_ssp585'``).
+        settings_filesuffix : str, optional
+            If ``None`` (default), the models use the settings and the mass
+            balance parameters with which the file was saved. If provided,
+            the bucket state is combined with the mass balance parameters of
+            the settings with this filesuffix instead (see
+            :meth:`SfcTypeTIModel.load_from_file`).
 
         Returns
         -------
@@ -4010,6 +4234,7 @@ class MultipleFlowlineMassBalance(MassBalanceModel):
                 group=f'fl_{i}',
                 climate_filename=climate_filename,
                 climate_input_filesuffix=climate_input_filesuffix,
+                settings_filesuffix=settings_filesuffix,
             )
             for i in range(n_fls)
         ]
@@ -4154,6 +4379,51 @@ def mb_calibration_from_wgms_mb(gdir, settings_filesuffix='',
                                          **kwargs)
 
 
+def _hydro_year_monthly_floatyears(years, start_month):
+    """The float years of the 12 months of hydrological years.
+
+    The hydrological year Y starts in ``start_month`` of the calendar year
+    Y - 1 (if start_month > 1) and ends with the month before
+    ``start_month`` of the year Y. With start_month = 1, it is the calendar
+    year.
+
+    Parameters
+    ----------
+    years : array_like of int
+        the hydrological years
+    start_month : int
+        the first month of the hydrological year
+
+    Returns
+    -------
+    an array of shape (len(years), 12), the months of each year in order
+    """
+    years = np.atleast_1d(np.asarray(years, dtype=int))
+    hy = np.repeat(years, 12)
+    hm = np.tile(np.arange(1, 13), len(years))
+    cy, cm = hydrodate_to_calendardate(hy, hm, start_month=start_month)
+    return date_to_floatyear(cy, cm).reshape(len(years), 12)
+
+
+def _calibration_geometry(gdir, mb_model_class, use_2d_mb):
+    """The geometry kwargs to give to get_specific_mb during calibration."""
+    while isinstance(mb_model_class, partial):
+        mb_model_class = mb_model_class.func
+    if not mb_model_class.uses_geometry:
+        if use_2d_mb:
+            raise InvalidParamsError(f'{mb_model_class.__name__} does not use '
+                                     'the glacier geometry: use_2d_mb=True '
+                                     'makes no sense.')
+        return {}
+    if use_2d_mb:
+        # 2D data, the flowlines are not needed
+        with gdir.open_group('gridded_data') as ds:
+            # 'topo' instead of 'topo_smoothed'?
+            heights = ds.topo_smoothed.data[ds.glacier_mask.data == 1]
+        return dict(heights=heights, widths=np.ones(len(heights)))
+    return dict(fls=gdir.read_store('inversion_flowlines'))
+
+
 @entity_task(log, writes=['mb_calib'])
 def mb_calibration_to_rmsd(gdir, *,
                            settings_filesuffix='',
@@ -4192,6 +4462,13 @@ def mb_calibration_to_rmsd(gdir, *,
     and the MB timeseries can be complex and non-linear, and we are able
     to calibrate all three parameters at once.
 
+    The reference MB is compared to the modelled MB of hydrological years,
+    as in the WGMS data: the year Y starts in the month
+    ``hydro_month_nh`` (October) of the year Y - 1 in the northern
+    hemisphere, and ``hydro_month_sh`` (April) in the southern hemisphere
+    (see ``gdir.hemisphere``). The modelled MB of a hydrological year is the
+    sum of its monthly MB.
+
     Note that this does not compute the apparent mass balance at
     the same time - users need to run `apparent_mb_from_any_mb after`
     calibration.
@@ -4206,7 +4483,7 @@ def mb_calibration_to_rmsd(gdir, *,
         is set in the @entity-task decorater.
     ref_df : pandas dataframe, required
         the dataframe of annual mass balance values from the wgms data
-        (units: kg m-2 yr-1).
+        (units: kg m-2 yr-1), indexed by hydrological year.
         It is required here - if you want to use available observations,
     write_to_gdir : bool
         whether to write the results of the calibration to the glacier
@@ -4280,22 +4557,13 @@ def mb_calibration_to_rmsd(gdir, *,
     if temp_bias_max is None:
         temp_bias_max = gdir.settings['temp_bias_max']
 
-    if not use_2d_mb:
-        fls = gdir.read_store('inversion_flowlines')
-    else:
-        # if the 2D data is used, the flowline is not needed.
-        fls = None
-        # get the 2D data
-        with gdir.open_group('gridded_data') as ds:
-            # 'topo' instead of 'topo_smoothed'?
-            heights = np.asarray(ds.topo_smoothed.data)[
-                np.asarray(ds.glacier_mask.data) == 1
-            ]
-            widths = np.ones(len(heights))
+    geom = _calibration_geometry(gdir, mb_model_class, use_2d_mb)
 
-    # Climate period
+    # Climate period: hydrological years, as in the WGMS data
     ref_mb_years = ref_df.index.values
     years = ref_mb_years
+    start_month = gdir.settings['hydro_month_' + gdir.hemisphere]
+    monthly_years = _hydro_year_monthly_floatyears(years, start_month)
 
     # Do we have a calving glacier?
     cmb = calving_mb(gdir)
@@ -4325,11 +4593,29 @@ def mb_calibration_to_rmsd(gdir, *,
                             prcp_fac=prcp_fac,
                             check_calib_params=False)
 
-    # Check that the years are available
-    for y in years:
-        if not mb_mod.is_year_valid(y):
-            raise ValueError(f'year {y} out of the valid time bounds: '
-                             f'[{mb_mod.ys}, {mb_mod.ye}]')
+    # The first hydrological year starts before the first calendar year of
+    # the climate data (e.g. 1979 with W5E5, which gdir.get_ref_mb_data
+    # returns by default): drop it
+    if (len(years) > 1 and not mb_mod.is_year_valid(monthly_years[0, 0])
+            and mb_mod.is_year_valid(monthly_years[0, -1])):
+        log.warning(f'({gdir.rgi_id}) mb_calibration_to_rmsd: hydrological '
+                    f'year {years[0]} starts before the climate data '
+                    f'({mb_mod.ys_float}), it is not used for the '
+                    f'calibration.')
+        ref_df = ref_df.iloc[1:]
+        ref_mb_years = ref_df.index.values
+        years = ref_mb_years
+        monthly_years = monthly_years[1:]
+
+    # Check that all the months of the hydrological years are available
+    for y, months in zip(years, monthly_years):
+        if not (mb_mod.is_year_valid(months[0]) and
+                mb_mod.is_year_valid(months[-1])):
+            raise ValueError(f'hydrological year {y} (months {start_month} '
+                             f'of {y - 1 if start_month > 1 else y} to '
+                             f'{(start_month - 2) % 12 + 1} of {y}) out of '
+                             f'the valid time bounds of the climate data: '
+                             f'[{mb_mod.ys_float}, {mb_mod.ye_float}]')
 
     # Check that the calibrate params are valid
     _param_bounds = {
@@ -4352,12 +4638,10 @@ def mb_calibration_to_rmsd(gdir, *,
         for model_attr, val in zip(model_attrs, x):
             setattr(mb_mod, model_attr, val)
 
-        if use_2d_mb:
-            sim_out = mb_mod.get_specific_mb(
-                heights=heights, widths=widths, year=years
-            )
-        else:
-            sim_out = mb_mod.get_specific_mb(fls=fls, year=years)
+        sim_out = mb_mod.get_specific_mb(**geom, year=monthly_years.ravel(),
+                                         time_resolution='monthly')
+        # Monthly to hydrological years
+        sim_out = np.reshape(sim_out, monthly_years.shape).sum(axis=1)
 
         return rmsd(ref_values, sim_out)
 
@@ -4929,18 +5213,7 @@ def mb_calibration_from_scalar_mb(gdir, *,
         raise InvalidParamsError('Cannot set `ref_mb_years` and `ref_mb_period` '
                                  'at the same time.')
 
-    if not use_2d_mb:
-        fls = gdir.read_store('inversion_flowlines')
-    else:
-        # if the 2D data is used, the flowline is not needed.
-        fls = None
-        # get the 2D data
-        with gdir.open_group('gridded_data') as ds:
-            # 'topo' instead of 'topo_smoothed'?
-            heights = np.asarray(ds.topo_smoothed.data)[
-                np.asarray(ds.glacier_mask.data) == 1
-            ]
-            widths = np.ones(len(heights))
+    geom = _calibration_geometry(gdir, mb_model_class, use_2d_mb)
 
     # handle which ref mb to use (provided or in observations file)
     ref_mb_provided = {}
@@ -5050,6 +5323,7 @@ def mb_calibration_from_scalar_mb(gdir, *,
             temp_bias = 0
 
     # Create the MB model we will calibrate
+    fls = geom.get('fls')
     if fls is not None and len(fls) > 1:
         # one mb model instance per flowline, needed for mb_model_class
         # models that need to know the flowline length at initialisation
@@ -5096,13 +5370,8 @@ def mb_calibration_from_scalar_mb(gdir, *,
     def to_minimize(x, model_attr):
         # Set the new attr value
         setattr(mb_mod, model_attr, x)
-        if use_2d_mb:
-            out = mb_mod.get_specific_mb(
-                heights=heights, widths=widths, year=years,
-                time_resolution=time_resolution)
-        else:
-            out = mb_mod.get_specific_mb(
-                fls=fls, year=years, time_resolution=time_resolution)
+        out = mb_mod.get_specific_mb(**geom, year=years,
+                                     time_resolution=time_resolution)
 
         if ref_mb_unit == 'kg m-2 yr-1':
             out = out.mean()
@@ -5376,6 +5645,8 @@ def apparent_mb_from_linear_mb(gdir, settings_filesuffix:str='',
     gdir.write_store(fls, 'inversion_flowlines')
     gdir.write_store({'ela_h': ela_h, 'grad': mb_gradient},
                      'linear_mb_params')
+    # no snow/firn layer with this mb (see apparent_mb_from_any_mb)
+    gdir.settings['inversion_firn_volume_m3'] = 0.
 
 
 @entity_task(log, writes=['inversion_flowlines'])
@@ -5428,6 +5699,15 @@ def apparent_mb_from_any_mb(gdir, settings_filesuffix='',
         If True we add the snow/firn height of the current mb_model (if
         available) to include this in the elevation feedback of the mb
         calculation.
+
+    Notes
+    -----
+    For mass balance models with a snow/firn bucket system (e.g.
+    ``SfcTypeTIModel``), the volume of the snow and firn layer at the RGI
+    date (computed on the inversion flowlines) is stored in the settings as
+    ``inversion_firn_volume_m3`` (zero for all other models). The volume
+    calibration of the inversion uses it to match ice + firn to the
+    reference volume.
     """
 
     if input_filesuffix is None:
@@ -5463,6 +5743,15 @@ def apparent_mb_from_any_mb(gdir, settings_filesuffix='',
         # Range
         mb_years = np.arange(*mb_years, 1)
 
+    # Models with a snow/firn bucket system (e.g. SfcTypeTIModel) carry a
+    # firn volume on top of the ice. We store an estimate of it at the
+    # default reference year of the inversion volume (rgi_date + 1, i.e.
+    # the state after computing the year rgi_date), so that the inversion
+    # can calibrate ice + firn to the reference volume. If the RGI date is
+    # outside the mb period, we use the closest year.
+    firn_yr = mb_years[np.argmin(np.abs(np.asarray(mb_years) - gdir.rgi_date))]
+    firn_volume_m3 = 0.
+
     # Unchanged SMB
     rho = gdir.settings['ice_density']
     mb_on_fl = []
@@ -5475,6 +5764,10 @@ def apparent_mb_from_any_mb(gdir, settings_filesuffix='',
             widths = np.where(fl.thick > 0, widths, 0)
         except AttributeError:
             pass
+        if isinstance(mb_model, MultipleFlowlineMassBalance):
+            fl_mb_model = mb_model.flowline_mb_models[fl_id]
+        else:
+            fl_mb_model = mb_model
         mbz = 0
         smb = 0
         for yr in mb_years:
@@ -5486,6 +5779,9 @@ def apparent_mb_from_any_mb(gdir, settings_filesuffix='',
                                          climatic_mb_or_ice_mb='climatic_mb',
                                          include_mb_model_heights=include_mb_model_heights
                                          )
+            if yr == firn_yr and hasattr(fl_mb_model, 'columns_thickness_m'):
+                firn_volume_m3 += np.sum(fl_mb_model.columns_thickness_m *
+                                         np.where(widths > 0, fl.bin_area_m2, 0))
             amb *= mb_model.sec_in_year(year=yr) * rho
             mbz += amb
             smb += weighted_average_1d(amb, widths)
@@ -5518,10 +5814,13 @@ def apparent_mb_from_any_mb(gdir, settings_filesuffix='',
     # Check and write
     _check_terminus_mass_flux(gdir, fls)
     gdir.settings['apparent_mb_from_any_mb_residual'] = residual
+    gdir.settings['inversion_firn_volume_m3'] = float(firn_volume_m3)
 
     # this is only for backwards compatibility
     if settings_filesuffix == '':
         gdir.add_to_diagnostics('apparent_mb_from_any_mb_residual', residual)
+        gdir.add_to_diagnostics('inversion_firn_volume_m3',
+                                float(firn_volume_m3))
 
     gdir.write_store(fls, 'inversion_flowlines', filesuffix=output_filesuffix)
 
