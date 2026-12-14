@@ -56,6 +56,10 @@ Enhancements
   used as before (``prepro_levels.DEFAULT_DEM_TABLES``), and a glacier
   missing from the table is now a clear error.
   By `Fabien Maussion <https://github.com/fmaussion>`_
+- The default DEM of each glacier now comes from the RGITOPO tables of
+  December 2026 (2025.4 before): 39 RGI6 glaciers and one RGI7 glacier
+  of region 19 get another DEM, mostly TanDEM-X where there was none.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - New shop module ``oggm.shop.iceboost``: ``iceboost_to_gdir`` adds the
   IceBoost v2.0 ice thickness (and optionally its uncertainty) of a glacier
   to its gridded data, for RGI6, RGI7 glaciers and RGI7 glacier complexes.
