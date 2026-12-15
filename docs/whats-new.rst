@@ -23,8 +23,8 @@ Enhancements
   which adds about 1 %: the snow cover is only computed for these dates
   (:pull:`2084`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
-- The snowline of the ``SfcTypeTIModel`` (``store_snowline=True``,
-  experimental) has a new definition of snow: what is in the snow buckets
+- The snowline of the ``SfcTypeTIModel`` (``store_snowline=True``) has a
+  new definition of snow: what is in the snow buckets
   of the model, as for the melt factor of snow and for ``snow_melt``. With
   monthly aging this is everything younger than 12 months, with annual
   aging the snow of the current calendar year. The option
@@ -35,6 +35,14 @@ Enhancements
   (it can be lower: snow of the last late summer which survived still
   counts), with annual aging the firn of earlier years does not count as
   snow anymore (:pull:`YYYY`).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
+- The snowline of the ``SfcTypeTIModel`` is now interpolated between the
+  lowest grid point with snow and the next one below (new option
+  ``snowline_interpolation``, on by default). Without it the snowline
+  only takes the heights of the grid points and is on average too high by
+  half the distance between them. The model keeps for this, per grid
+  point, the melt temperature since the grid point last had snow; it is
+  part of the model state in a file (:pull:`YYYY`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - Optional local factors in the TI models (``MonthlyTIModel`` and
   ``DailyTIModel``, also within ``ConstantMassBalance`` and
