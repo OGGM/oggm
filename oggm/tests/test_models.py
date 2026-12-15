@@ -4799,6 +4799,22 @@ class TestMassBalanceModels:
         np.testing.assert_array_equal(mb.snowline, snowline)
         assert nr_dates == [1, 1, 1]
 
+        # the snowline is the lowest height with snow, in whatever order
+        # the heights are given
+        hbins = np.linspace(h.max(), h.min(), 40)
+        order = np.random.RandomState(0).permutation(len(hbins))
+        for cls in [massbalance.SfcTypeTIModel, StepByStep]:
+            snowlines = []
+            for hb in [hbins, hbins[::-1], hbins[order]]:
+                mb = cls(gdir, hbins=hb, ys=1999, store_snowline=True,
+                         check_calib_params=False)
+                mb.get_annual_mb(hb, 2001)
+                snowlines.append(mb.snowline)
+            assert np.isfinite(snowlines[0]).sum() > 20
+            assert len(np.unique(snowlines[0])) > 5
+            np.testing.assert_array_equal(snowlines[1], snowlines[0])
+            np.testing.assert_array_equal(snowlines[2], snowlines[0])
+
         # the heights have to be the ones of the grid points
         with pytest.raises(InvalidParamsError, match='Number of heights'):
             mb.get_annual_mb(h[:-1], 2003)

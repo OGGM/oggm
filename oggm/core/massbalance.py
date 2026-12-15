@@ -3915,8 +3915,9 @@ class SfcTypeTIModel(MassBalanceModel):
     def _append_snowlines(self, heights, snow_covered, dates):
         """Stores the snowlines of one or several dates.
 
-        The snowline is the height of the last grid point with snow (the
-        lowest one, as the grid points go from the top to the terminus).
+        The snowline is the height of the lowest grid point with snow, in
+        whatever order the heights are given (from the top to the terminus
+        as on a flowline, from the bottom to the top, or not monotonic).
         Special cases are no snow at all (inf) and snow everywhere (-inf).
         A date is only stored once, and with ``store_snowline_dates`` only
         the given dates are stored.
@@ -3931,6 +3932,12 @@ class SfcTypeTIModel(MassBalanceModel):
             the dates of the buckets as float years
         """
         heights = np.asarray(heights)
+        if np.any(heights[1:] > heights[:-1]):
+            # not from the top to the bottom: sort, so that the last grid
+            # point with snow is the lowest one
+            order = np.argsort(-heights, kind='stable')
+            heights = heights[order]
+            snow_covered = snow_covered[order]
         some_snow = snow_covered.any(axis=0)
         all_snow = snow_covered.all(axis=0)
         # the last grid point with snow
