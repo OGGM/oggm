@@ -10,17 +10,18 @@ Enhancements
 ~~~~~~~~~~~~
 
 - The ``SfcTypeTIModel`` is much faster with daily climate
-  (``climate_resolution='daily'``): more than 15 times on a fixed geometry
-  (e.g. a calibration), and a dynamic run of 30 years now takes about 3
-  times as long as with the ``MonthlyTIModel`` (30 times before). The
-  climate steps between two aging dates of the buckets are computed at
-  once, and their climate is read with one call. The results are the same
-  up to round-off (at most 1e-9 kg m-2 per climate step). With monthly
-  climate the gain is small. Storing the snowline of every step
-  (``store_snowline=True``) costs nearly nothing anymore, and the new
-  option ``store_snowline_dates`` stores it for given dates only, which
-  costs nothing measurable: the snow cover is only computed for these
-  dates (:pull:`XXXX`).
+  (``climate_resolution='daily'``): 15 to 19 times on a fixed geometry
+  (e.g. a calibration), and 10 to 13 times in a dynamic run of 100 years,
+  which now takes about 7 to 9 times as long as with the
+  ``MonthlyTIModel`` (about 85 to 95 times before). The climate steps
+  between two aging dates of the buckets are computed at once, and their
+  climate is read with one call. The results are the same up to round-off
+  (at most 1e-9 kg m-2 per climate step). With monthly climate the gain is
+  small. Storing the snowline of every day (``store_snowline=True``) got
+  faster by the same factor and still adds about 40 % to the run time.
+  The new option ``store_snowline_dates`` stores it for given dates only,
+  which adds about 1 %: the snow cover is only computed for these dates
+  (:pull:`XXXX`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - Optional local factors in the TI models (``MonthlyTIModel`` and
   ``DailyTIModel``, also within ``ConstantMassBalance`` and
