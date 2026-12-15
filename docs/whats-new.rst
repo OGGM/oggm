@@ -18,8 +18,9 @@ Enhancements
   up to round-off (at most 1e-9 kg m-2 per climate step). With monthly
   climate the gain is small. Storing the snowline of every step
   (``store_snowline=True``) costs nearly nothing anymore, and the new
-  option ``store_snowline_dates`` stores it for given dates only
-  (:pull:`XXXX`).
+  option ``store_snowline_dates`` stores it for given dates only, which
+  costs nothing measurable: the snow cover is only computed for these
+  dates (:pull:`XXXX`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - Optional local factors in the TI models (``MonthlyTIModel`` and
   ``DailyTIModel``, also within ``ConstantMassBalance`` and

@@ -4781,6 +4781,23 @@ class TestMassBalanceModels:
             [mb_all.snowline[all_dates.index(d)] for d in snowline_dates[:-1]])
         # there is a snowline in summer
         assert np.isfinite(mb.snowline[1])
+        # and the snow cover is only computed for these dates
+        nr_dates = []
+        append_snowlines = mb._append_snowlines
+
+        def count_dates(heights, snow_covered, dates):
+            assert snow_covered.shape == (len(h), len(dates))
+            nr_dates.append(len(dates))
+            append_snowlines(heights, snow_covered, dates)
+
+        mb._append_snowlines = count_dates
+        snowline = mb.snowline
+        mb.reset_state()
+        # (the one of the spinup)
+        assert len(mb.snowline) == 1
+        mb.get_monthly_mb(h, date_to_floatyear(2002, 6))
+        np.testing.assert_array_equal(mb.snowline, snowline)
+        assert nr_dates == [1, 1, 1]
 
         # the heights have to be the ones of the grid points
         with pytest.raises(InvalidParamsError, match='Number of heights'):

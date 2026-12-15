@@ -3901,6 +3901,10 @@ class SfcTypeTIModel(MassBalanceModel):
         buckets_month : int
             the month of the current date of the buckets
         """
+        if (self._snowline_dates is not None and
+                self.mb_buckets_year not in self._snowline_dates):
+            # not a date which is wanted
+            return
         number_buckets = buckets_month + self._snowline_start_month
         # + 1 is for the snow bucket
         not_melted_layers = np.any(
@@ -4108,8 +4112,12 @@ class SfcTypeTIModel(MassBalanceModel):
         the block are ``years[first:end]``, and ``block`` is what
         _apply_block_to_buckets needs to know: (the date of the buckets
         after the last step, if the buckets age then, if they are stored
-        then, the month of this date, the snowline information of the steps
-        before the last one or None).
+        then, the month of this date, the snowline information or None).
+        The snowline information is for the steps before the last one whose
+        snowline is stored (with ``store_snowline_dates`` only the ones of
+        these dates; None if the block has none): (the dates of the buckets
+        after these steps, the number of older buckets which count for the
+        snowline, the position of the steps in the block).
         """
         # with dates given by the user the dict could grow without limits
         use_cache = self.store_buckets_dates is None
@@ -4166,6 +4174,14 @@ class SfcTypeTIModel(MassBalanceModel):
             # number of older buckets which count for the snowline
             snowline_buckets = buckets_month + self._snowline_start_month
 
+        wanted = None
+        if self.store_snowline and self._snowline_dates is not None:
+            # With store_snowline_dates the snow cover is only computed for
+            # these dates. (The dates are compared exactly, as in
+            # _append_snowlines; the loop is done once, the plan is cached)
+            wanted = np.array([yr in self._snowline_dates
+                               for yr in np.asarray(buckets_years).tolist()])
+
         last_steps = np.nonzero(aging | store)[0]
         if last_steps.size == 0 or last_steps[-1] != len(years) - 1:
             last_steps = np.append(last_steps, len(years) - 1)
@@ -4176,8 +4192,16 @@ class SfcTypeTIModel(MassBalanceModel):
             if self.store_snowline and last > first:
                 # for the steps before the last one. The snowline after the
                 # last step is taken from the buckets after the aging
-                snowline = (buckets_years[first:last],
-                            snowline_buckets[first:last])
+                if wanted is None:
+                    # all of them
+                    steps = slice(0, last - first)
+                    in_years = slice(first, last)
+                else:
+                    steps = np.nonzero(wanted[first:last])[0]
+                    in_years = first + steps
+                if wanted is None or steps.size > 0:
+                    snowline = (buckets_years[in_years],
+                                snowline_buckets[in_years], steps)
             plan.append((first, last + 1,
                          (buckets_years[last], bool(aging[last]),
                           bool(store[last]), int(buckets_month[last]),
@@ -4247,15 +4271,16 @@ class SfcTypeTIModel(MassBalanceModel):
             # The snowline after each step but the last one: there is snow
             # in the fresh snow bucket, or the melt temperature which went to
             # the older buckets has not melted all the ones which count
-            snowline_dates, snowline_buckets = snowline
+            # (only for the steps whose snowline is stored, see _plan_steps)
+            snowline_dates, snowline_buckets, steps = snowline
             tmelt_to_melt = np.zeros((nr_grid_points, nr_buckets))
             np.cumsum(mb_buckets_np[:, 1:nr_buckets] /
                       melt_f_buckets[1:nr_buckets],
                       axis=1, out=tmelt_to_melt[:, 1:])
             # (within a block the ice bucket is empty)
             snowline_buckets = np.minimum(snowline_buckets, nr_buckets - 1)
-            snow_covered = ((snow[:, :-1] > 0) |
-                            (deficit[:, :-1] / melt_f_snow <
+            snow_covered = ((snow[:, steps] > 0) |
+                            (deficit[:, steps] / melt_f_snow <
                              tmelt_to_melt[:, snowline_buckets]))
             self._append_snowlines(heights, snow_covered, snowline_dates)
 
