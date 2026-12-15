@@ -21,7 +21,7 @@ Enhancements
   faster by the same factor and still adds about 40 % to the run time.
   The new option ``store_snowline_dates`` stores it for given dates only,
   which adds about 1 %: the snow cover is only computed for these dates
-  (:pull:`XXXX`).
+  (:pull:`2084`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - Optional local factors in the TI models (``MonthlyTIModel`` and
   ``DailyTIModel``, also within ``ConstantMassBalance`` and
@@ -534,7 +534,7 @@ Bug fixes
   or ``temp_bias`` are set) did not empty the stored snowlines
   (``store_snowline=True``): the snowlines of the dates which were stored
   before were kept, computed with the old parameters. They are now emptied
-  with the other stored values and computed again (:pull:`XXXX`).
+  with the other stored values and computed again (:pull:`2084`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - With multiprocessing, the worker processes did not share the lock that
   protects the downloads and the extraction of the climate files (CRU,
