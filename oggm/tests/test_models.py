@@ -4733,8 +4733,7 @@ class TestMassBalanceModels:
             dict(aging_frequency='monthly', store_snowline=True,
                  store_buckets='monthly', **daily),
             dict(aging_frequency='annual', store_snowline=True,
-                 store_snowline_start_month='Jan', melt_f_change='linear',
-                 **daily),
+                 melt_f_change='linear', **daily),
             dict(aging_frequency='monthly', store_buckets_dates=bucket_dates,
                  store_snowline_dates=snowline_dates, **daily),
             dict(aging_frequency='monthly', local_factors=True,
@@ -4868,6 +4867,70 @@ class TestMassBalanceModels:
             with pytest.raises(IndexError):
                 cls(gdir, ys=1901, check_calib_params=False, repeat=True,
                     aging_frequency='monthly', **daily)
+
+    def test_sfc_type_snowline_snow_buckets(self, hef_gdir):
+        """The snowline is the lowest height with snow, and snow is what is
+        in the snow buckets: younger than 12 months with monthly aging, of
+        the current year with annual aging."""
+        gdir = hef_gdir
+        h = gdir.read_store('inversion_flowlines')[-1].surface_h
+
+        # the start month of the snowline is gone
+        with pytest.raises(InvalidParamsError,
+                           match='store_snowline_start_month'):
+            massbalance.SfcTypeTIModel(gdir, check_calib_params=False,
+                                       store_snowline=True,
+                                       store_snowline_start_month='Oct')
+        # but a state file of a model which had it can still be read
+        mb = massbalance.SfcTypeTIModel(gdir, ys=1995, store_snowline=True,
+                                        check_calib_params=False)
+        mb.get_annual_mb(h, 1996)
+        ds = mb._to_dataset()
+        assert 'store_snowline_start_month' not in ds.attrs
+        ds.attrs['store_snowline_start_month'] = 'Oct'
+        ds.to_netcdf(gdir.get_filepath('mb_model_state',
+                                       filesuffix='_start_month'))
+        mb_loaded = massbalance.SfcTypeTIModel.load_from_file(
+            gdir, filesuffix='_start_month')
+        assert mb_loaded.store_snowline
+        mb.get_annual_mb(h, 1998)
+        mb_loaded.get_annual_mb(h, 1998)
+        n = len(mb_loaded.snowline)
+        assert n > 12
+        np.testing.assert_array_equal(mb_loaded.snowline, mb.snowline[-n:])
+
+        for aging, nr_snow in [('monthly', 12), ('annual', 1)]:
+            for cls in [massbalance.SfcTypeTIModel, SfcTypeStepByStep]:
+                mb = cls(gdir, ys=1990, check_calib_params=False,
+                         aging_frequency=aging, store_snowline=True,
+                         store_buckets='monthly')
+                mb.get_annual_mb(h, 2001)
+                assert mb._nr_snow_buckets == nr_snow
+                assert len(mb.snowline) > 200
+                # the stored buckets and snowlines have the same dates
+                np.testing.assert_array_equal(mb.snowline_year,
+                                              list(mb.mb_buckets_stored))
+                expected = []
+                firn_below = 0
+                for buckets in mb.mb_buckets_stored.values():
+                    buckets = buckets.values
+                    has_snow = buckets[:, :nr_snow].sum(axis=1) > 0
+                    expected.append(-np.inf if has_snow.all() else
+                                    h[has_snow].min() if has_snow.any() else
+                                    np.inf)
+                    # firn only (older than the snow buckets) is no snow
+                    has_firn = buckets[:, nr_snow:].sum(axis=1) > 0
+                    firn_below += np.any(h[has_firn & ~has_snow] <
+                                         expected[-1])
+                np.testing.assert_array_equal(mb.snowline, expected)
+                # snow everywhere, and a snowline on the glacier
+                assert np.sum(np.isneginf(expected)) > 20
+                assert len(np.unique(expected)) > 10
+                assert firn_below > 5
+                if aging == 'annual':
+                    # no snow on the first of January
+                    _, months = floatyear_to_date(mb.snowline_year)
+                    assert np.all(np.isposinf(mb.snowline[months == 1]))
 
     @pytest.mark.parametrize('ys', [1995, None])
     def test_sfc_type_reset_state_snowline(self, hef_gdir, ys):
@@ -5419,7 +5482,7 @@ class TestMassBalanceModels:
             gdir, mb_model_class=massbalance.MonthlyTIModel,
             climate_resolution='monthly', aging_frequency='annual',
             ys=1990, check_calib_params=False,
-            store_snowline=True, store_snowline_start_month='Oct')
+            store_snowline=True)
         mb_mod_sl.get_annual_mb(h, year=1993)
         assert len(mb_mod_sl.snowline) > 0  # sanity check
 

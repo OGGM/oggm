@@ -2942,7 +2942,6 @@ class SfcTypeTIModel(MassBalanceModel):
         store_buckets_dates: ArrayLike = None,
         use_previous_mbs: bool = False,
         store_snowline: bool = False,
-        store_snowline_start_month: str = 'Oct',
         snow_density: float = 300,
         density_change: str = "neg_exp",
         store_snowline_dates: ArrayLike = None,
@@ -3045,15 +3044,14 @@ class SfcTypeTIModel(MassBalanceModel):
             memory of the past. If False and you try to revisit a past year and
             error is raised.
         store_snowline: bool, default False
-            Experimental: save the snowline in the climate_resolution. For this
-            the lowest elevation where the bucket is not zero is set as the
-            snowline. Older buckets are considered starting from
-            store_snowline_start_month.
-        store_snowline_start_month: str, default 'Oct'
-            Experimental: the start month of buckets used for the derivation of
-            the snowline. E.g. with the default 'Oct', if you want to derive the
-            snowline at Mar, all buckets starting from the previous Oct are
-            considered.
+            Experimental: save the snowline in the climate_resolution. The
+            snowline is the lowest elevation with snow. Snow is what is in
+            the snow buckets, the same ones as for the melt factor of snow
+            and for ``snow_melt``: with ``aging_frequency='monthly'``
+            everything which is younger than 12 months, with
+            ``aging_frequency='annual'`` the snow of the current calendar
+            year (so there is no snow on the 1st of January). Older buckets
+            are firn. No start date of a mass balance year is used.
         snow_density: float, default 300
             The assumed density of fresh snow.
         density_change: str, default "neg_exp"
@@ -3079,6 +3077,12 @@ class SfcTypeTIModel(MassBalanceModel):
 
         super(SfcTypeTIModel, self).__init__(gdir=gdir,
                                              use_leap_years=use_leap_years)
+
+        if 'store_snowline_start_month' in kwargs:
+            raise InvalidParamsError(
+                '`store_snowline_start_month` was removed: the snowline now '
+                'uses the snow which is younger than 12 months (see '
+                '`store_snowline`).')
 
         # the mass balance model we use to get the climate data, as well as
         # melt_f, prcp_fac and temp_bias
@@ -3291,11 +3295,6 @@ class SfcTypeTIModel(MassBalanceModel):
         # the dates which are stored already, see _append_snowlines
         self._snowline_stored_dates = set()
         if self.store_snowline:
-            # how many buckets we need to add for the snowline buckets
-            self._snowline_start_month = {
-                "Jan": 11, "Feb": 10, "Mar": 9, "Apr": 8, "May": 7, "Jun": 6,
-                "Jul": 5, "Aug": 4, "Sep": 3, "Oct": 2, "Nov": 1, "Dec": 0,
-            }[store_snowline_start_month]
             self._snowline = []
             self._snowline_year = []
             # this are the height values for the special cases fully snow
@@ -3886,29 +3885,26 @@ class SfcTypeTIModel(MassBalanceModel):
 
         # store snowline
         if self.store_snowline:
-            self._append_snowline_of_buckets(heights, buckets_month)
+            self._append_snowline_of_buckets(heights)
 
         # nothing to return as every thing is stored is some variables
         return None
 
-    def _append_snowline_of_buckets(self, heights, buckets_month):
+    def _append_snowline_of_buckets(self, heights):
         """Stores the snowline of the current buckets (see _append_snowlines).
 
         Parameters
         ----------
         heights : array_like
             the heights of the grid points
-        buckets_month : int
-            the month of the current date of the buckets
         """
         if (self._snowline_dates is not None and
                 self.mb_buckets_year not in self._snowline_dates):
             # not a date which is wanted
             return
-        number_buckets = buckets_month + self._snowline_start_month
-        # + 1 is for the snow bucket
+        # snow is what is in the snow buckets (younger than 12 months)
         not_melted_layers = np.any(
-            self.mb_buckets_np[:, :number_buckets + 1] > 0, axis=1)
+            self.mb_buckets_np[:, :self._nr_snow_buckets] > 0, axis=1)
         self._append_snowlines(heights, not_melted_layers[:, None],
                                [self.mb_buckets_year])
 
@@ -4119,12 +4115,11 @@ class SfcTypeTIModel(MassBalanceModel):
         the block are ``years[first:end]``, and ``block`` is what
         _apply_block_to_buckets needs to know: (the date of the buckets
         after the last step, if the buckets age then, if they are stored
-        then, the month of this date, the snowline information or None).
+        then, the snowline information or None).
         The snowline information is for the steps before the last one whose
         snowline is stored (with ``store_snowline_dates`` only the ones of
         these dates; None if the block has none): (the dates of the buckets
-        after these steps, the number of older buckets which count for the
-        snowline, the position of the steps in the block).
+        after these steps, the position of the steps in the block).
         """
         # with dates given by the user the dict could grow without limits
         use_cache = self.store_buckets_dates is None
@@ -4177,10 +4172,6 @@ class SfcTypeTIModel(MassBalanceModel):
             else:
                 raise NotImplementedError(f"store_buckets: {self.store_buckets}")
 
-        if self.store_snowline:
-            # number of older buckets which count for the snowline
-            snowline_buckets = buckets_month + self._snowline_start_month
-
         wanted = None
         if self.store_snowline and self._snowline_dates is not None:
             # With store_snowline_dates the snow cover is only computed for
@@ -4207,12 +4198,10 @@ class SfcTypeTIModel(MassBalanceModel):
                     steps = np.nonzero(wanted[first:last])[0]
                     in_years = first + steps
                 if wanted is None or steps.size > 0:
-                    snowline = (buckets_years[in_years],
-                                snowline_buckets[in_years], steps)
+                    snowline = (buckets_years[in_years], steps)
             plan.append((first, last + 1,
                          (buckets_years[last], bool(aging[last]),
-                          bool(store[last]), int(buckets_month[last]),
-                          snowline)))
+                          bool(store[last]), snowline)))
             first = last + 1
 
         if use_cache:
@@ -4247,7 +4236,7 @@ class SfcTypeTIModel(MassBalanceModel):
         save_mbs : bool, default True
             If True, the mass balance of each step is saved.
         """
-        buckets_year, aging, store, buckets_month, snowline = block
+        buckets_year, aging, store, snowline = block
         nr_grid_points, nr_steps = tmelt.shape
 
         mb_buckets_np = self.mb_buckets_np
@@ -4277,18 +4266,17 @@ class SfcTypeTIModel(MassBalanceModel):
         if snowline is not None:
             # The snowline after each step but the last one: there is snow
             # in the fresh snow bucket, or the melt temperature which went to
-            # the older buckets has not melted all the ones which count
+            # the older buckets has not melted all the ones which count as
+            # snow (younger than 12 months)
             # (only for the steps whose snowline is stored, see _plan_steps)
-            snowline_dates, snowline_buckets, steps = snowline
-            tmelt_to_melt = np.zeros((nr_grid_points, nr_buckets))
-            np.cumsum(mb_buckets_np[:, 1:nr_buckets] /
-                      melt_f_buckets[1:nr_buckets],
-                      axis=1, out=tmelt_to_melt[:, 1:])
-            # (within a block the ice bucket is empty)
-            snowline_buckets = np.minimum(snowline_buckets, nr_buckets - 1)
+            snowline_dates, steps = snowline
+            nr_snow = min(self._nr_snow_buckets, nr_buckets)
+            # the melt temperature needed to melt the older snow buckets
+            tmelt_to_melt = (mb_buckets_np[:, 1:nr_snow] /
+                             melt_f_buckets[1:nr_snow]).sum(axis=1)
             snow_covered = ((snow[:, steps] > 0) |
                             (deficit[:, steps] / melt_f_snow <
-                             tmelt_to_melt[:, snowline_buckets]))
+                             tmelt_to_melt[:, None]))
             self._append_snowlines(heights, snow_covered, snowline_dates)
 
         if save_mbs:
@@ -4425,7 +4413,7 @@ class SfcTypeTIModel(MassBalanceModel):
                 columns=self.buckets[:-1],)
 
         if self.store_snowline:
-            self._append_snowline_of_buckets(heights, buckets_month)
+            self._append_snowline_of_buckets(heights)
 
     def _bucket_aging(self):
         """In this function the aging of buckets happens.
@@ -5006,15 +4994,6 @@ class SfcTypeTIModel(MassBalanceModel):
             )
 
         # attributes (scalars / strings)
-        _snowline_month_to_str = {
-            11: 'Jan', 10: 'Feb', 9: 'Mar', 8: 'Apr', 7: 'May', 6: 'Jun',
-            5: 'Jul', 4: 'Aug', 3: 'Sep', 2: 'Oct', 1: 'Nov', 0: 'Dec',
-        }
-        store_snowline_start_month_str = (
-            _snowline_month_to_str[self._snowline_start_month]
-            if self.store_snowline else 'Oct'
-        )
-
         attrs = {
             # model class
             'mb_model_class': self.mb_model_class,
@@ -5031,7 +5010,6 @@ class SfcTypeTIModel(MassBalanceModel):
             'save_spinup_mbs': int(self.save_spinup_mbs),
             'use_previous_mbs': int(self.use_previous_mbs),
             'store_snowline': int(self.store_snowline),
-            'store_snowline_start_month': store_snowline_start_month_str,
             'store_buckets': str(self.store_buckets),
             'snow_density': float(self.snow_density),
             'ice_density': float(self.ice_density),
@@ -5228,7 +5206,6 @@ class SfcTypeTIModel(MassBalanceModel):
                 store_buckets_dates=store_buckets_dates,
                 use_previous_mbs=bool(attrs['use_previous_mbs']),
                 store_snowline=bool(attrs['store_snowline']),
-                store_snowline_start_month=attrs['store_snowline_start_month'],
                 store_snowline_dates=store_snowline_dates,
                 snow_density=float(attrs['snow_density']),
                 density_change=attrs['density_change'],
