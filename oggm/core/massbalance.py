@@ -5349,12 +5349,10 @@ class ConstantMassBalance(MassBalanceModel):
         self.years = np.arange(y0-halfsize, y0+halfsize+1)
         self.hemisphere = gdir.hemisphere
 
-        if isinstance(mb_model_class, partial):
-            mb_model_name = mb_model_class.func.__name__
-        else:
-            mb_model_name = mb_model_class.__name__
-
-        if mb_model_name in ['SfcTypeTIModel']:
+        # (also subclasses of the SfcTypeTIModel)
+        _class = (mb_model_class.func if isinstance(mb_model_class, partial)
+                  else mb_model_class)
+        if isinstance(_class, type) and issubclass(_class, SfcTypeTIModel):
             # on height bins the buckets have no grid points of a flowline:
             # the local factors of the flowline are mapped to the heights
             self.mbmod = mb_model_class(gdir=gdir, hbins=self.hbins, fl=fl,

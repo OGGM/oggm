@@ -112,10 +112,24 @@ class SfcTypeChecked(massbalance.SfcTypeTIModel):
     nr_checked = 0
     max_mb = 0
 
-    def __init__(self, gdir, fl=None, **kwargs):
-        # (`fl` in the signature: MultipleFlowlineMassBalance looks for it)
+    def __init__(self, gdir, fl=None, spinup_years=6, **kwargs):
+        # (`fl` and `spinup_years` in the signature:
+        # MultipleFlowlineMassBalance and run_dynamic_spinup look for them)
+        kwargs['spinup_years'] = spinup_years
         super().__init__(gdir, fl=fl, **kwargs)
         self._steps = SfcTypeStepByStep(gdir, fl=fl, **kwargs)
+
+    def reset_state(self):
+        # (also called when a parameter is set, e.g. the temperature bias
+        # of a dynamic spinup: the twin gets the same parameters)
+        super().reset_state()
+        steps = getattr(self, '_steps', None)
+        if steps is not None:
+            for name in ['melt_f', 'prcp_fac', 'temp_bias']:
+                value = getattr(self, name)
+                if not np.array_equal(getattr(steps, name), value):
+                    setattr(steps, name, value)
+            steps.reset_state()
 
     def _checked(self, name, heights, *args, **kwargs):
         out = getattr(super(), name)(heights, *args, **kwargs)
@@ -4753,6 +4767,18 @@ class TestMassBalanceModels:
             dict(aging_frequency='annual', repeat=True, ys=1802,
                  store_snowline=True),
             dict(aging_frequency='monthly', repeat=True, ys=1904, **daily),
+            # years of 365 days
+            dict(aging_frequency='monthly', use_leap_years=False,
+                 store_snowline=True, **daily),
+            dict(aging_frequency='annual', use_leap_years=False),
+            # the spinup on given heights, and without a spinup: with given
+            # buckets
+            dict(aging_frequency='monthly', hbins=h - 30.,
+                 store_snowline=True, **daily),
+            dict(aging_frequency='monthly', store_buckets='monthly',
+                 spinup_buckets=massbalance.SfcTypeTIModel(
+                     gdir, ys=1999, check_calib_params=False,
+                     **daily).mb_buckets_np[:, :-1] * 0.7, **daily),
         ]
         for kwargs in cases:
             mb, out = run(massbalance.SfcTypeTIModel, **kwargs)
@@ -4940,6 +4966,174 @@ class TestMassBalanceModels:
             with xr.open_dataset(fp) as ds:
                 volume = ds.volume_m3.values
             assert np.abs(volume[-1] - volume[0]) > 1e-3 * volume[0]
+
+    @pytest.mark.usefixtures('hef_daily_data')
+    def test_sfc_type_climate_steps_in_blocks_wrappers(self, hef_gdir):
+        """The surface type model within the other mass balance models and
+        loaded from a file: the same with the climate steps computed in
+        blocks as with one step after the other."""
+        gdir = hef_gdir
+        init_present_time_glacier(gdir)
+        fls = gdir.read_store('model_flowlines')
+        h = fls[-1].surface_h
+        daily = dict(settings_filesuffix='_daily',
+                     mb_model_class=massbalance.DailyTIModel,
+                     climate_resolution='daily')
+        kw = dict(ys=1992, check_calib_params=False)
+        classes = [massbalance.SfcTypeTIModel, SfcTypeStepByStep]
+
+        def compare(out):
+            # the mass balance in m of ice per second
+            out, ref = np.asarray(out[0]), np.asarray(out[1])
+            assert np.abs(ref).max() > 1e-8
+            assert_allclose(out, ref, rtol=1e-9, atol=1e-18)
+
+        for clim in [daily, {}]:
+            # ConstantMassBalance: the buckets on height bins, the mean of
+            # some years
+            out = []
+            for cls in classes:
+                mb = massbalance.ConstantMassBalance(
+                    gdir, mb_model_class=partial(cls, **clim), y0=1996,
+                    halfsize=2, use_previous_mbs=True, **kw)
+                assert type(mb.mbmod) is cls
+                assert len(mb.mbmod.buckets_grid_point_label) == len(mb.hbins)
+                out.append([mb.get_annual_mb(h)] +
+                           [mb.get_monthly_mb(h, year=date_to_floatyear(0, m))
+                            for m in [2, 7, 12]])
+            compare(out)
+
+            # RandomMassBalance: years in a random order
+            out = []
+            for cls in classes:
+                mb = massbalance.RandomMassBalance(
+                    gdir, mb_model_class=partial(cls, **clim), y0=1996,
+                    halfsize=3, seed=1, hbins=h, use_previous_mbs=True, **kw)
+                assert type(mb.mbmod) is cls
+                out.append([mb.get_annual_mb(h, year=yr) for yr in range(8)] +
+                           [mb.get_monthly_mb(h, year=date_to_floatyear(9, m))
+                            for m in [2, 7]])
+                state_yrs = [mb.get_state_yr(yr) for yr in range(8)]
+                assert np.any(np.diff(state_yrs) < 0)
+            compare(out)
+
+            # MultipleFlowlineMassBalance, and UncertainMassBalance around
+            # it: other parameters for each year
+            out = []
+            for cls in classes:
+                mb = massbalance.MultipleFlowlineMassBalance(
+                    gdir, fls=fls, mb_model_class=partial(cls, **clim), **kw)
+                assert len(mb.flowline_mb_models) == len(fls) > 1
+                assert type(mb.flowline_mb_models[0]) is cls
+                out_cls = [mb.get_specific_mb(fls=fls, year=yr)
+                           for yr in [1993, 1994]]
+                out_cls += [mb.get_annual_mb(fl.surface_h, year=1995, fl_id=i)
+                            for i, fl in enumerate(fls)]
+                mb = massbalance.UncertainMassBalance(
+                    mb, rdn_temp_bias_seed=1, rdn_prcp_fac_seed=2,
+                    rdn_bias_seed=3)
+                unc = [mb.get_annual_mb(h, year=yr, fl_id=len(fls) - 1)
+                       for yr in [1996, 1997]]
+                assert np.abs(unc[0] - out_cls[-1]).max() > 1e-9
+                # (in m of ice per second as the others)
+                out.append(np.concatenate(
+                    [np.atleast_1d(o) / (SEC_IN_YEAR * 900. if i < 2 else 1)
+                     for i, o in enumerate(out_cls + unc)]))
+            compare(out)
+
+            # A model loaded from a file, saved in the middle of a month
+            # for the daily climate
+            mb = massbalance.SfcTypeTIModel(gdir, fl=fls[-1],
+                                            store_snowline=True, **clim, **kw)
+            if clim:
+                mb.get_daily_mb(h, date_to_floatyear(1994, 6, 17))
+            else:
+                mb.get_monthly_mb(h, date_to_floatyear(1994, 6))
+            mb.save_to_file(filesuffix='_blocks')
+            out, snowlines = [], []
+            for cls in classes:
+                mb = cls.load_from_file(gdir, filesuffix='_blocks')
+                assert type(mb) is cls
+                out.append([mb.get_annual_mb(h, year=1996)] +
+                           [mb.get_monthly_mb(h, date_to_floatyear(1997, m))
+                            for m in [1, 2, 3]])
+                snowlines.append(mb.snowline)
+            compare(out)
+            assert np.isfinite(snowlines[1]).sum() > 2
+            np.testing.assert_array_equal(snowlines[0], snowlines[1])
+
+    @pytest.mark.usefixtures('hef_daily_data')
+    def test_sfc_type_climate_steps_in_blocks_other_runs(self, hef_gdir):
+        """A run with a constant climate, a dynamic spinup and a calving
+        glacier: each mass balance call is checked against single steps
+        (see SfcTypeChecked)."""
+        gdir = hef_gdir
+        init_present_time_glacier(gdir)
+        daily = dict(settings_filesuffix='_daily',
+                     mb_model_class=massbalance.DailyTIModel,
+                     climate_resolution='daily')
+        n_fls = len(gdir.read_store('model_flowlines'))
+
+        def start():
+            SfcTypeChecked.nr_checked = 0
+            SfcTypeChecked.max_mb = 0
+
+        def checked(nr_calls):
+            assert SfcTypeChecked.nr_checked >= nr_calls
+            assert SfcTypeChecked.max_mb > 1e-8
+
+        for clim in [daily, {}]:
+            sfx = clim.get('settings_filesuffix', '')
+            mb_class = partial(SfcTypeChecked, check_calib_params=False,
+                               **{k: v for k, v in clim.items()
+                                  if k != 'settings_filesuffix'})
+
+            # a constant climate: the mean of 5 years on height bins
+            start()
+            tasks.run_constant_climate(
+                gdir, settings_filesuffix=sfx, y0=1996, halfsize=2,
+                nyears=5, mb_model_class=partial(mb_class, ys=1992),
+                output_filesuffix='_checked_constant')
+            checked(5 * n_fls)
+
+            # a dynamic spinup: a constant climate first, then the climate
+            # of the years up to the target year
+            start()
+            fls = gdir.read_store('model_flowlines')
+            model = run_dynamic_spinup(
+                gdir, settings_filesuffix=sfx, target_yr=2000,
+                target_value=np.sum([fl.area_km2 for fl in fls]),
+                minimise_for='area', precision_percent=20,
+                precision_absolute=1, spinup_start_yr=1990,
+                mb_model_class=mb_class, add_fixed_geometry_spinup=False,
+                climate_input_filesuffix='_daily' if clim else '',
+                output_filesuffix='_checked_spinup')
+            assert model.yr == 2000
+            checked(10 * n_fls)
+
+        # A calving glacier (k-calving of the FluxBasedModel on an ideal
+        # bed), with the climate of the directory at its heights: the bed
+        # goes from 260 m to below the sea level, a colder climate gives
+        # an ELA below the sea level
+        fls = bu_tidewater_bed()
+        start()
+        mb = SfcTypeChecked(gdir, hbins=fls[-1].surface_h, ys=1990,
+                            check_calib_params=False, **daily)
+        mb.temp_bias = -24
+        assert mb._steps.temp_bias == -24
+        mb_start = mb.get_annual_mb(fls[-1].surface_h, 1990)
+        assert mb_start.min() > 0
+        # with melt at the lower heights
+        assert mb._snow_melt[:mb._current_index].sum(axis=0).max() > 500
+        mb.reset_state()
+        model = FluxBasedModel(fls, mb_model=mb, y0=1990, is_tidewater=True,
+                               flux_gate=0.12, do_kcalving=True,
+                               calving_k=0.2)
+        h_start = fls[-1].surface_h.copy()
+        model.run_until(2000)
+        assert model.calving_m3_since_y0 > 0
+        assert np.abs(model.fls[-1].surface_h - h_start).max() > 10
+        checked(10)
 
     def test_sfc_type_apparent_mb_from_any_mb_multiple_fl(self, hef_gdir):
         """apparent_mb_from_any_mb with SfcTypeTIModel and centerlines, i.e.
