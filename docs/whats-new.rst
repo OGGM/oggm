@@ -26,15 +26,17 @@ Enhancements
 - The snowline of the ``SfcTypeTIModel`` (``store_snowline=True``) has a
   new definition of snow: what is in the snow buckets
   of the model, as for the melt factor of snow and for ``snow_melt``. With
-  monthly aging this is everything younger than 12 months, with annual
-  aging the snow of the current calendar year. The option
-  ``store_snowline_start_month`` is removed (passing it raises an error): a
-  fixed start month was wrong in the southern hemisphere, and no snowline
-  product defines snow with a date. With monthly aging the snowline
-  differs from the one before on some dates in July, August and October
-  (it can be lower: snow of the last late summer which survived still
-  counts), with annual aging the firn of earlier years does not count as
-  snow anymore (:pull:`YYYY`).
+  monthly aging this is the snow of the current and the last 11 calendar
+  months, with annual aging the snow of the current calendar year. The
+  option ``store_snowline_start_month`` is removed (passing it raises an
+  error): with monthly aging no date is needed anymore (the default start
+  month was wrong in the southern hemisphere), and no snowline product
+  defines snow with a date. With monthly aging the snowline differs from
+  the one before on some dates in July, August and October (it can be
+  lower: snow of the last late summer which survived still counts). With
+  annual aging the firn of earlier years does not count as snow anymore;
+  the snow year still starts on the 1st of January there, and with annual
+  climate steps the stored snowline is always ``inf`` (:pull:`YYYY`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - The snowline of the ``SfcTypeTIModel`` is now interpolated between the
   lowest grid point with snow and the next one below (new option
@@ -42,7 +44,10 @@ Enhancements
   only takes the heights of the grid points and is on average too high by
   half the distance between them. The model keeps for this, per grid
   point, the melt temperature since the grid point last had snow; it is
-  part of the model state in a file (:pull:`YYYY`).
+  part of the model state in a file. This costs run time when a snowline
+  is stored (about 15 to 25 % of the run for some dates, more for every
+  climate step); ``snowline_interpolation=False`` switches it off
+  (:pull:`YYYY`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - Optional local factors in the TI models (``MonthlyTIModel`` and
   ``DailyTIModel``, also within ``ConstantMassBalance`` and

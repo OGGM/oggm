@@ -5271,7 +5271,11 @@ class TestMassBalanceModels:
                 snowlines.append(mb.snowline)
             compare(out)
             assert np.isfinite(snowlines[1]).sum() > 2
-            np.testing.assert_array_equal(snowlines[0], snowlines[1])
+            # (interpolated between two grid points: the same up to
+            # round-off, with and without snow on the same dates)
+            np.testing.assert_array_equal(np.isfinite(snowlines[0]),
+                                          np.isfinite(snowlines[1]))
+            assert_allclose(snowlines[0], snowlines[1], rtol=1e-12)
 
     @pytest.mark.usefixtures('hef_daily_data')
     def test_sfc_type_climate_steps_in_blocks_other_runs(self, hef_gdir):

@@ -3049,11 +3049,21 @@ class SfcTypeTIModel(MassBalanceModel):
             snowline is the lowest elevation with snow (interpolated between
             two grid points, see ``snowline_interpolation``). Snow is what is in
             the snow buckets, the same ones as for the melt factor of snow
-            and for ``snow_melt``: with ``aging_frequency='monthly'``
-            everything which is younger than 12 months, with
-            ``aging_frequency='annual'`` the snow of the current calendar
-            year (so there is no snow on the 1st of January). Older buckets
-            are firn. No start date of a mass balance year is used.
+            and for ``snow_melt``. Older buckets are firn.
+
+            - ``aging_frequency='monthly'``: the snow of the current and of
+              the last 11 calendar months (at most 12 months old: on the
+              first of a month the snow of the same month of the year
+              before is firn already). No start date of a mass balance year
+              is used.
+            - ``aging_frequency='annual'``: the snow of the current calendar
+              year. On the 1st of January there is no snow at all, and
+              until it has snowed everywhere the snowline is the edge of
+              the snow of this year. Take this into account where the 1st
+              of January is in the ablation season (southern hemisphere).
+            - ``climate_resolution='annual'``: not useful. All dates are a
+              1st of January right after the aging, the stored snowline is
+              always ``inf`` (no snow).
         snow_density: float, default 300
             The assumed density of fresh snow.
         density_change: str, default "neg_exp"
@@ -3081,7 +3091,10 @@ class SfcTypeTIModel(MassBalanceModel):
             which a snow free grid point got since it last had snow
             (negative). Without it the snowline only takes the heights of
             the grid points and is on average too high by half the distance
-            between them.
+            between them. A model which starts from ``spinup_buckets`` does
+            not know the second part: its snow free grid points count as
+            just snow free, until they had snow once (a model loaded from a
+            file knows it).
         **kwargs:
             keyword arguments to pass to the mb_model_class
         """
@@ -3095,8 +3108,8 @@ class SfcTypeTIModel(MassBalanceModel):
         if 'store_snowline_start_month' in kwargs:
             raise InvalidParamsError(
                 '`store_snowline_start_month` was removed: the snowline now '
-                'uses the snow which is younger than 12 months (see '
-                '`store_snowline`).')
+                'uses the snow buckets of the model, the snow of the last 12 '
+                'months (see `store_snowline`).')
 
         # the mass balance model we use to get the climate data, as well as
         # melt_f, prcp_fac and temp_bias
