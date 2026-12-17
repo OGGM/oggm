@@ -82,6 +82,12 @@ def _is_packable_array_list(obj: list) -> bool:
     )
 
 
+# Attributes added after the first stores were written: a store without
+# them is read with the default of the constructor (None). These are the
+# local factors of the mass balance (oggm.core.centerlines.LOCAL_FACTOR_NAMES:
+# the names are part of the format of the stores and repeated here)
+_OPTIONAL_ATTRS = ("local_prcp_factors", "local_melt_f_factors")
+
 # Attributes of a Centerline that its constructor does not take
 _CENTERLINE_ATTRS = (
     "order",
@@ -93,6 +99,7 @@ _CENTERLINE_ATTRS = (
     "flux_out",
     "flux_needs_correction",
     "geometrical_widths",
+    *_OPTIONAL_ATTRS,
 )
 
 # Constructor arguments shared by Centerline and every Flowline
@@ -123,6 +130,7 @@ _FLOWLINE_ATTRS = (
     "calving_bucket_m3",
     "min_ice_thick_for_length",
     "glacier_length_method",
+    *_OPTIONAL_ATTRS,
 )
 
 # Bed parameters, by subclass. The value stored is not always the
@@ -316,6 +324,8 @@ def decode_centerline_list(node: dict, arrays: dict) -> list:
                 **{name: fields[name] for name in _CENTERLINE_ARGS}
             )
             for name in _CENTERLINE_ATTRS:
+                if name in _OPTIONAL_ATTRS and name not in fields:
+                    continue
                 setattr(line, name, fields[name])
         lines.append(line)
 
@@ -399,6 +409,8 @@ def _decode_flowline(cls_name: str, fields: dict, grid: dict | None):
     kwargs.update({name: fields[name] for name in _FLOWLINE_BED_ARGS[cls_name]})
     flowline = cls(**kwargs)
     for name in _FLOWLINE_ATTRS:
+        if name in _OPTIONAL_ATTRS and name not in fields:
+            continue
         setattr(flowline, name, fields[name])
     if cls_name == "MixedBedFlowline":
         for name in _MIXED_BED_CACHES:

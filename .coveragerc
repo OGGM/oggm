@@ -9,6 +9,8 @@ omit =
     */__init__.py
 
 concurrency = multiprocessing
+# measure the pytest-xdist workers too (coverage >= 7.10)
+patch = subprocess
 
 [report]
 omit =

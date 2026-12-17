@@ -1,3 +1,5 @@
+import bz2
+import datetime
 import glob
 import json
 import logging
@@ -36,7 +38,7 @@ from oggm.exceptions import (InvalidParamsError, InvalidDEMError,
                              DownloadVerificationFailedException,
                              DownloadOutageError, HttpDownloadError,
                              HttpContentTooShortError, FTPSDownloadError)
-from oggm.core import flowline
+from oggm.core import flowline, gis
 
 salem = pytest.importorskip('salem')
 gpd = pytest.importorskip('geopandas')
@@ -68,6 +70,11 @@ def clean_dir(testdir):
 def _read_prcp_fac(gdir):
     # module-level so it can be pickled and sent to multiprocessing workers
     return gdir.settings['prcp_fac']
+
+
+def _download_lock_type(gdir):
+    # module-level so it can be pickled and sent to multiprocessing workers
+    return type(utils.get_lock()).__name__
 
 
 # module-level so they can be pickled and sent to multiprocessing workers
@@ -353,6 +360,97 @@ class TestFuncs(object):
             assert isinstance(y, np.int64) and isinstance(m, np.int64)
             assert (y, m) == (2000, 7)
         assert utils.floatyear_to_date(2000) == (2000, 1)
+
+    # 1899-12-22 to 1900-03-11 (1900 is not a leap year) and 1999-12-22 to
+    # 2000-03-10 (2000 is one), in days since 1801-01-01
+    _days_1801 = np.append(np.arange(36149, 36229), np.arange(72673, 72753))
+
+    @pytest.mark.parametrize('units, calendar, values, use_cftime', [
+        # the files written by OGGM
+        ('days since 1801-01-01 00:00:00', 'standard', _days_1801, False),
+        ('days since 1801-01-01 00:00:00', 'gregorian', _days_1801, False),
+        ('days since 1801-01-01 00:00:00', 'proleptic_gregorian', _days_1801,
+         False),
+        # no calendar attribute: standard
+        ('days since 1801-01-01 00:00:00', None, _days_1801, False),
+        # other ways to write midnight
+        ('days since 1801-01-01', 'standard', _days_1801, False),
+        ('days since 1801-1-1 00:00', 'standard', _days_1801, False),
+        ('days since 1801-01-01T00:00:00.0', 'standard', _days_1801, False),
+        # whole days as floats, and negative days
+        ('days since 1801-01-01 00:00:00', 'standard',
+         _days_1801.astype(np.float64), False),
+        ('days since 2000-03-01 00:00:00', 'standard', np.arange(-70, 400),
+         False),
+        # the first day of the Gregorian calendar
+        ('days since 1582-10-15 00:00:00', 'standard', np.arange(0, 100),
+         False),
+        # other calendars
+        ('days since 1801-01-01 00:00:00', 'noleap', _days_1801, True),
+        ('days since 1801-01-01 00:00:00', '360_day', _days_1801, True),
+        ('days since 1801-01-01 00:00:00', 'julian', _days_1801, True),
+        # parts of days
+        ('days since 1801-01-01 00:00:00', 'standard', _days_1801 + 0.75,
+         True),
+        # reference which is not at midnight, or with a time zone
+        ('days since 1801-01-01 12:00:00', 'standard', _days_1801, True),
+        ('days since 1801-01-01 00:00:00 -06:00', 'standard', _days_1801,
+         True),
+        # other units
+        ('hours since 1801-01-01 00:00:00', 'standard', _days_1801 * 24,
+         True),
+        # dates before the Gregorian reform
+        ('days since 1500-01-01 00:00:00', 'standard', np.arange(0, 400),
+         True),
+        ('days since 1582-10-15 00:00:00', 'standard', np.arange(-10, 10),
+         True),
+        # reference before the reform, dates after: the calendars count the
+        # days in between differently
+        ('days since 0001-01-01 00:00:00', 'standard',
+         np.arange(730000, 730400), True),
+        ('days since 0001-01-01 00:00:00', 'proleptic_gregorian',
+         np.arange(730000, 730400), True),
+    ])
+    def test_decode_time_axis(self, tmp_path, units, calendar, values,
+                              use_cftime):
+        fpath = tmp_path / 'time.nc'
+        with utils.ncDataset(fpath, 'w') as nc:
+            nc.createDimension('time', None)
+            v = nc.createVariable('time', values.dtype, ('time',))
+            v.units = units
+            if calendar is not None:
+                v.calendar = calendar
+            v[:] = values
+
+        with utils.ncDataset(fpath) as nc:
+            time = nc.variables['time']
+            # this is how it was done before
+            ref = cftime.num2date(time[:], units,
+                                  calendar=calendar or 'standard')
+            with mock.patch('cftime.num2date',
+                            wraps=cftime.num2date) as num2date:
+                years, months, days = utils.decode_time_axis(time)
+            assert num2date.called == use_cftime
+
+        for out, attr in [(years, 'year'), (months, 'month'), (days, 'day')]:
+            assert out.dtype == np.int64
+            assert_array_equal(out, [getattr(t, attr) for t in ref])
+
+        if calendar in (None, 'standard') and not use_cftime:
+            # we know what to expect here
+            y, m, d = units.split()[2].split('T')[0].split('-')
+            d0 = datetime.date(int(y), int(m), int(d))
+            dates = [d0 + datetime.timedelta(days=int(v)) for v in values]
+            assert_array_equal(years, [t.year for t in dates])
+            assert_array_equal(months, [t.month for t in dates])
+            assert_array_equal(days, [t.day for t in dates])
+            if values is self._days_1801:
+                assert (years[0], months[0], days[0]) == (1899, 12, 22)
+                # no 29th of February in 1900, one in 2000
+                feb29 = (months == 2) & (days == 29)
+                assert_array_equal(years[feb29], [2000])
+                # year boundaries
+                assert_array_equal(np.nonzero(np.diff(years))[0], [9, 79, 89])
 
     def test_date_to_floatyear_scalar(self):
         # the scalar fast path must give the same results as the vectorized one
@@ -1262,6 +1360,32 @@ class TestInitialize:
         assert cfg.INTERSECTS_GDF is None
 
 
+def test_unpack_config_keeps_shared_dicts():
+    # A new pool worker must not empty the dicts it shares with the workers
+    # already running: they would fail on a key they just checked (seen as
+    # KeyError: 'copdem_tilelist' with --dem-source ALL)
+    import multiprocessing
+    from oggm import workflow
+    cfg.initialize()
+    manager = multiprocessing.Manager()
+    old_lock = utils.get_lock()
+    try:
+        cfg.set_manager(manager)
+        packed = cfg.pack_config()
+        # cached by a running worker after the pool was created
+        cfg.DATA['cached_by_a_worker'] = 1
+        # what a new worker runs when it starts
+        workflow._init_pool_globals(packed, manager.Lock())
+        assert cfg.DATA['cached_by_a_worker'] == 1
+        # outside a pool, unpacking restores the packed state
+        cfg.unpack_config(packed)
+        assert 'cached_by_a_worker' not in cfg.DATA
+    finally:
+        utils.set_lock(old_lock)
+        cfg.set_manager(None)
+        manager.shutdown()
+
+
 class TestWorkflowTools:
 
     @pytest.fixture(autouse=True)
@@ -1370,6 +1494,17 @@ class TestWorkflowTools:
 
         # set prcp_fac back for other tests
         gdir.settings['prcp_fac'] = orig_prcp_fac
+
+    def test_pool_workers_share_the_download_lock(self):
+        # the workers must use the lock of the pool's manager, not one of
+        # their own, or they download and extract the same file at once
+        cfg.PARAMS['use_multiprocessing'] = True
+        cfg.PARAMS['mp_processes'] = 2
+        cfg.PARAMS['use_mp_spawn'] = False
+
+        gdir = self.hef_gdir
+        out = workflow.execute_entity_task(_download_lock_type, [gdir, gdir])
+        assert out == ['AcquirerProxy', 'AcquirerProxy']
 
     def test_workflow_return_value(self):
         # tasks flagged with workflow_return_value=False must not have their
@@ -1529,6 +1664,8 @@ class TestWorkflowUtils:
         _compile_dummy(['bad_1', 'bad_2', 'good_1'], path=out, tmp_file_size=2)
         with xr.open_dataset(out) as ds:
             assert ds.rgi_id.values.tolist() == ['good_1']
+        # The temporary files are deleted after merging
+        assert not glob.glob(os.path.join(tmpdir, 'compile_tmp_*.nc'))
         with pytest.raises(RuntimeError, match='Found no valid glaciers!'):
             _compile_dummy(['bad_1', 'bad_2'], path=out, tmp_file_size=1)
 
@@ -3684,6 +3821,58 @@ class TestPreproCLI:
         assert m1['parent'] is None
         assert 'USER/dem.tif' in m1['files']['added']
 
+    def test_dem_table_run(self, tmpdir, monkeypatch):
+
+        from oggm.cli import prepro_levels
+        from oggm.cli.prepro_levels import run_prepro_levels
+
+        inter, rgidf = _read_shp()
+        rgidf = rgidf.iloc[:4]
+        ids = list(rgidf.RGIId)
+
+        # A table as written by the RGITOPO decision step
+        table = tmpdir.join('chosen_dem.csv')
+        pd.DataFrame({'dem_source': ['USER'] * 4},
+                     index=pd.Index(ids[::-1], name='rgi_id')).to_csv(table)
+
+        # The table only goes through the glacier directories: record what
+        # each glacier asks for
+        seen = {}
+        orig = gis.get_dem_for_grid
+
+        def get_dem_for_grid(grid, fpath, source=None, gdir=None):
+            seen[gdir.rgi_id] = gdir.rgi_dem_source
+            return orig(grid, fpath, source=source, gdir=gdir)
+        monkeypatch.setattr(gis, 'get_dem_for_grid', get_dem_for_grid)
+
+        kwargs = dict(rgi_version='61', rgi_reg='11', border=20,
+                      is_test=True, test_ids=ids, rgi_file=rgidf,
+                      intersects_file=inter, disable_mp=True,
+                      test_topofile=utils.get_demo_file('srtm_oetztal.tif'),
+                      max_level=1, continue_on_error=False)
+        odir = tmpdir.mkdir('my_levs')
+        run_prepro_levels(output_folder=odir, working_dir=tmpdir.mkdir('wd'),
+                          dem_source=str(table), **kwargs)
+        assert seen == {rid: 'USER' for rid in ids}
+        df = pd.read_csv(os.path.join(odir, 'RGI61', 'b_020', 'L1', 'summary',
+                                      'glacier_statistics_11.csv'))
+        assert len(df) == 4
+        assert (df.dem_source == 'USER').all()
+
+        # Every glacier must be in the table
+        pd.DataFrame({'dem_source': ['USER'] * 3},
+                     index=pd.Index(ids[:3], name='rgi_id')).to_csv(table)
+        with pytest.raises(InvalidParamsError, match='1 glaciers are not'):
+            run_prepro_levels(output_folder=tmpdir.mkdir('my_levs2'),
+                              working_dir=tmpdir.mkdir('wd2'),
+                              dem_source=str(table), **kwargs)
+
+        # The default tables are known for the RGI versions OGGM ships
+        assert set(prepro_levels.DEFAULT_DEM_TABLES) == {'62', '70G', '70C'}
+        default_62 = prepro_levels.DEFAULT_DEM_TABLES['62']
+        assert prepro_levels._is_dem_table(default_62)
+        assert not prepro_levels._is_dem_table('COPDEM30')
+
 
 def _fake_glacier_statistics(grid_points, reg='11', dlon=0.5, dlat=0.5,
                              seed=0):
@@ -4250,6 +4439,8 @@ class TestDownloadCacheAtomicity:
     def setup(self, tmp_path):
         cfg.initialize()
         cfg.PATHS["dl_cache_dir"] = str(tmp_path / "dl_cache")
+        # the user's config may set a read-only cache
+        cfg.PARAMS["dl_cache_readonly"] = False
         cfg.PATHS["working_dir"] = str(tmp_path / "wd")
         utils.mkdir(cfg.PATHS["dl_cache_dir"])
         utils.mkdir(cfg.PATHS["working_dir"])
@@ -5363,6 +5554,23 @@ class TestDataFiles:
         # Raise error if nothing to extract
         with pytest.raises(InvalidParamsError):
             utils.file_extractor(tmp_file)
+
+    def test_file_extractor_leaves_no_partial_file(self):
+        # a truncated archive fails half way through the extraction: no
+        # partial file may be left, or the next call would return it
+        tmp_file = os.path.join(cfg.PATHS['working_dir'], 'ftrunc.nc')
+        with open(tmp_file, 'wb') as f:
+            f.write(np.random.default_rng(0).bytes(2**20))
+        tmp_comp = tmp_file + '.bz2'
+        with open(tmp_file, 'rb') as f_in, bz2.open(tmp_comp, 'wb') as f:
+            shutil.copyfileobj(f_in, f)
+        with open(tmp_comp, 'r+b') as f:
+            f.truncate(os.path.getsize(tmp_comp) // 2)
+
+        with pytest.raises(EOFError):
+            utils.file_extractor(tmp_comp)
+        tmpdir = cfg.PATHS['tmp_dir']
+        assert not glob.glob(os.path.join(tmpdir, '*ftrunc.nc*'))
 
     def test_get_dataframe_from_file(self):
         wd = cfg.PATHS["working_dir"]

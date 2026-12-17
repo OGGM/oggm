@@ -19,6 +19,9 @@ from oggm.core.flowline import FluxBasedModel
 from oggm.sandbox.calving_jan import CalvingFluxBasedModelJan
 from oggm.sandbox.calving_fabi import CalvingFluxBasedModelFabi
 
+# Local tests of the code in oggm/sandbox: no CI job runs the "sandbox"
+# test env, on purpose. Run them with
+# pytest --run-slow --run-test-env sandbox oggm/tests/test_sandbox.py
 pytestmark = pytest.mark.test_env("sandbox")
 do_plot = False
 

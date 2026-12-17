@@ -3,6 +3,7 @@
 
 # Builtins
 import os
+import re
 import sys
 import bisect
 import math
@@ -966,6 +967,63 @@ def floatyear_to_date(yr, return_day=False):
             day[feb29] = 29
 
     return y, month, day
+
+
+# 'days since YYYY-MM-DD', optionally followed by midnight
+_DAYS_SINCE_RE = re.compile(r'\s*days since (\d{4})-(\d{1,2})-(\d{1,2})'
+                            r'(?:[ T]0{1,2}:00(?::00(?:\.0+)?)?)?\s*')
+# First day of the Gregorian calendar: from here on, the 'standard' and the
+# 'proleptic_gregorian' calendars are the same
+_GREGORIAN_START = np.datetime64('1582-10-15')
+
+
+def decode_time_axis(time):
+    """Year, month and day of a netCDF time variable.
+
+    Uses numpy for the usual case (whole 'days since' a reference date at
+    midnight, in a standard calendar and after the Gregorian reform), which
+    is much faster than creating one cftime object per time step. Everything
+    else is decoded with cftime.
+
+    Parameters
+    ----------
+    time : netCDF4.Variable
+        the time variable, with the attribute ``units`` and (optionally)
+        ``calendar`` (default: 'standard').
+
+    Returns
+    -------
+    (years, months, days) : tuple of three integer arrays
+    """
+    units = time.units
+    cal = getattr(time, 'calendar', 'standard')
+    values = time[:]
+
+    m = _DAYS_SINCE_RE.fullmatch(units)
+    if (m and np.size(values) > 0 and not np.ma.is_masked(values) and
+            cal in ('standard', 'gregorian', 'proleptic_gregorian')):
+        days = np.asarray(values)
+        if days.dtype.kind not in 'iu':
+            int_days = days.astype(np.int64)
+            days = int_days if np.all(int_days == days) else None
+        try:
+            ref = np.datetime64('{}-{:0>2}-{:0>2}'.format(*m.groups()))
+        except ValueError:
+            # not a valid date
+            ref = None
+        if days is not None and ref is not None and ref >= _GREGORIAN_START:
+            dates = ref + days.astype('timedelta64[D]')
+            if dates.min() >= _GREGORIAN_START:
+                yr = dates.astype('datetime64[Y]')
+                mth = dates.astype('datetime64[M]')
+                return (yr.astype(np.int64) + 1970,
+                        (mth - yr).astype(np.int64) + 1,
+                        (dates - mth).astype(np.int64) + 1)
+
+    dates = cftime.num2date(values, units, calendar=cal)
+    return (np.array([t.year for t in dates], dtype=np.int64),
+            np.array([t.month for t in dates], dtype=np.int64),
+            np.array([t.day for t in dates], dtype=np.int64))
 
 
 def hydrodate_to_calendardate(y, m, start_month=None):

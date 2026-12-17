@@ -130,7 +130,7 @@ def run_dynamic_spinup(gdir, settings_filesuffix='',
                        init_model_fls=None,
                        climate_input_filesuffix='',
                        evolution_model=None, mb_model_class=None,
-                       save_mb_diagnostics_filesuffix=None,
+                       save_mb_model_state_filesuffix=None,
                        mb_model_historical=None, mb_model_spinup=None,
                        spinup_period_initial=20, spinup_start_yr=None,
                        min_spinup_period=10, spinup_start_yr_max=None,
@@ -201,9 +201,9 @@ def run_dynamic_spinup(gdir, settings_filesuffix='',
         Not all models work in all circumstances!
     mb_model_class : MassBalanceModel, default ``MonthlyTIModel``
         The MassBalanceModel class to use.
-    save_mb_diagnostics_filesuffix : str, optional
+    save_mb_model_state_filesuffix : str, optional
         if provided, the mass balance model state is saved to
-        ``mb_diagnostics{save_mb_diagnostics_filesuffix}.nc`` after the run
+        ``mb_model_state{save_mb_model_state_filesuffix}.nc`` after the run
         completes, via :meth:`MultipleFlowlineMassBalance.save_to_file`.
         Useful for saving a historical run before branching into multiple
         projection scenarios.
@@ -520,10 +520,10 @@ def run_dynamic_spinup(gdir, settings_filesuffix='',
         geom_path = gdir.get_filepath('model_geometry',
                                       filesuffix=output_filesuffix,
                                       delete=True)
-        # A mb_diagnostics file with the same suffix is the mass balance
+        # A mb_model_state file with the same suffix is the mass balance
         # model state of the run which wrote the geometry we just deleted:
         # it must not be used to restart from the new one
-        gdir.get_filepath('mb_diagnostics', filesuffix=output_filesuffix,
+        gdir.get_filepath('mb_model_state', filesuffix=output_filesuffix,
                           delete=True)
     else:
         geom_path = False
@@ -538,12 +538,12 @@ def run_dynamic_spinup(gdir, settings_filesuffix='',
     else:
         fl_diag_path = False
 
-    if save_mb_diagnostics_filesuffix is not None:
-        mb_diag_path = gdir.get_filepath('mb_diagnostics',
-                                         filesuffix=save_mb_diagnostics_filesuffix,
+    if save_mb_model_state_filesuffix is not None:
+        mb_state_path = gdir.get_filepath('mb_model_state',
+                                         filesuffix=save_mb_model_state_filesuffix,
                                          delete=True)
     else:
-        mb_diag_path = False
+        mb_state_path = False
 
     diag_path = gdir.get_filepath('model_diagnostics',
                                   filesuffix=output_filesuffix,
@@ -613,9 +613,9 @@ def run_dynamic_spinup(gdir, settings_filesuffix='',
                 store_monthly_step=store_monthly_step,
             )
 
-            if save_mb_diagnostics_filesuffix is not None:
+            if save_mb_model_state_filesuffix is not None:
                 model_dynamic_spinup_end.mb_model.save_to_file(
-                    filesuffix=save_mb_diagnostics_filesuffix)
+                    filesuffix=save_mb_model_state_filesuffix)
 
         return model_dynamic_spinup_end
 
@@ -707,9 +707,9 @@ def run_dynamic_spinup(gdir, settings_filesuffix='',
                 store_output_on_error=False,
             )
 
-            if save_mb_diagnostics_filesuffix is not None:
+            if save_mb_model_state_filesuffix is not None:
                 model_historical.mb_model.save_to_file(
-                    filesuffix=save_mb_diagnostics_filesuffix)
+                    filesuffix=save_mb_model_state_filesuffix)
 
             # now we delete the min_h variable again if it was not
             # included before (inplace)
@@ -1143,8 +1143,8 @@ def run_dynamic_spinup(gdir, settings_filesuffix='',
                     if diag_path and os.path.exists(diag_path):
                         os.remove(diag_path)
 
-                    if mb_diag_path and os.path.exists(mb_diag_path):
-                        os.remove(mb_diag_path)
+                    if mb_state_path and os.path.exists(mb_state_path):
+                        os.remove(mb_state_path)
 
                     raise RuntimeError(e)
 
@@ -1181,9 +1181,9 @@ def run_dynamic_spinup(gdir, settings_filesuffix='',
                 store_monthly_step=store_monthly_step,
             )
 
-            if save_mb_diagnostics_filesuffix is not None:
+            if save_mb_model_state_filesuffix is not None:
                 model_dynamic_spinup_end[-1].mb_model.save_to_file(
-                    filesuffix=save_mb_diagnostics_filesuffix)
+                    filesuffix=save_mb_model_state_filesuffix)
 
     if return_t_spinup_best:
         return model_dynamic_spinup_end[-1], final_t_spinup_guess[-1]
@@ -1221,7 +1221,7 @@ def define_new_melt_f_in_gdir(gdir, new_melt_f):
 def dynamic_melt_f_run_with_dynamic_spinup(
         gdir, melt_f, yr0_ref_mb, yr1_ref_mb, fls_init, ys, ye,
         settings_filesuffix='', output_filesuffix=None, evolution_model=None,
-        mb_model_class=None, save_mb_diagnostics_filesuffix=None,
+        mb_model_class=None, save_mb_model_state_filesuffix=None,
         mb_model_historical=None, mb_model_spinup=None,
         model_flowlines_filesuffix='',
         minimise_for='area', climate_input_filesuffix='', spinup_period_initial=20,
@@ -1273,9 +1273,9 @@ def dynamic_melt_f_run_with_dynamic_spinup(
         Not all models work in all circumstances!
     mb_model_class : MassBalanceModel, default ``MonthlyTIModel``
         The MassBalanceModel class to use.
-    save_mb_diagnostics_filesuffix : str, optional
+    save_mb_model_state_filesuffix : str, optional
         if provided, the mass balance model state is saved to
-        ``mb_diagnostics{save_mb_diagnostics_filesuffix}.nc`` after the run
+        ``mb_model_state{save_mb_model_state_filesuffix}.nc`` after the run
         completes, via :meth:`MultipleFlowlineMassBalance.save_to_file`.
         Useful for saving a historical run before branching into multiple
         projection scenarios.
@@ -1530,7 +1530,7 @@ def dynamic_melt_f_run_with_dynamic_spinup(
             climate_input_filesuffix=climate_input_filesuffix,
             evolution_model=evolution_model,
             mb_model_class=mb_model_class,
-            save_mb_diagnostics_filesuffix=save_mb_diagnostics_filesuffix,
+            save_mb_model_state_filesuffix=save_mb_model_state_filesuffix,
             mb_model_historical=mb_model_historical,
             mb_model_spinup=mb_model_spinup,
             spinup_period_initial=spinup_period_initial,
@@ -1579,7 +1579,7 @@ def dynamic_melt_f_run_with_dynamic_spinup_fallback(
         gdir, melt_f, fls_init, ys, ye,
         settings_filesuffix='', output_filesuffix=None,
         evolution_model=None, mb_model_class=None,
-        save_mb_diagnostics_filesuffix=None, minimise_for='area',
+        save_mb_model_state_filesuffix=None, minimise_for='area',
         mb_model_historical=None, mb_model_spinup=None,
         climate_input_filesuffix='', spinup_period_initial=20,
         min_spinup_period=10, target_yr=None, precision_percent=1,
@@ -1622,9 +1622,9 @@ def dynamic_melt_f_run_with_dynamic_spinup_fallback(
         Not all models work in all circumstances!
     mb_model_class : MassBalanceModel, default ``MonthlyTIModel``
         The MassBalanceModel class to use.
-    save_mb_diagnostics_filesuffix : str, optional
+    save_mb_model_state_filesuffix : str, optional
         if provided, the mass balance model state is saved to
-        ``mb_diagnostics{save_mb_diagnostics_filesuffix}.nc`` after the run
+        ``mb_model_state{save_mb_model_state_filesuffix}.nc`` after the run
         completes, via :meth:`MultipleFlowlineMassBalance.save_to_file`.
         Useful for saving a historical run before branching into multiple
         projection scenarios.
@@ -1797,7 +1797,7 @@ def dynamic_melt_f_run_with_dynamic_spinup_fallback(
             climate_input_filesuffix=climate_input_filesuffix,
             evolution_model=evolution_model,
             mb_model_class=mb_model_class,
-            save_mb_diagnostics_filesuffix=save_mb_diagnostics_filesuffix,
+            save_mb_model_state_filesuffix=save_mb_model_state_filesuffix,
             mb_model_historical=mb_model_historical,
             mb_model_spinup=mb_model_spinup,
             spinup_period_initial=spinup_period_initial,
@@ -1871,7 +1871,7 @@ def dynamic_melt_f_run_with_dynamic_spinup_fallback(
             store_fl_diagnostics=store_fl_diagnostics,
             init_model_fls=fls_init, evolution_model=evolution_model,
             mb_model_class=mb_model_class,
-            save_mb_diagnostics_filesuffix=save_mb_diagnostics_filesuffix,
+            save_mb_model_state_filesuffix=save_mb_model_state_filesuffix,
             fixed_geometry_spinup_yr=ys)
 
         gdir.settings['used_spinup_option'] = 'fixed geometry spinup'
@@ -1884,7 +1884,7 @@ def dynamic_melt_f_run_with_dynamic_spinup_fallback(
 def dynamic_melt_f_run(
         gdir, melt_f, yr0_ref_mb, yr1_ref_mb, fls_init, ys, ye,
         settings_filesuffix='',  output_filesuffix=None, evolution_model=None,
-        mb_model_class=None, save_mb_diagnostics_filesuffix=None,
+        mb_model_class=None, save_mb_model_state_filesuffix=None,
         local_variables=None, set_local_variables=False, target_yr=None,
         model_flowlines_filesuffix='', **kwargs):
     """
@@ -1922,9 +1922,9 @@ def dynamic_melt_f_run(
         Not all models work in all circumstances!
     mb_model_class : MassBalanceModel, default ``MonthlyTIModel``
         The MassBalanceModel class to use.
-    save_mb_diagnostics_filesuffix : str, optional
+    save_mb_model_state_filesuffix : str, optional
         if provided, the mass balance model state is saved to
-        ``mb_diagnostics{save_mb_diagnostics_filesuffix}.nc`` after the run
+        ``mb_model_state{save_mb_model_state_filesuffix}.nc`` after the run
         completes, via :meth:`MultipleFlowlineMassBalance.save_to_file`.
         Useful for saving a historical run before branching into multiple
         projection scenarios.
@@ -1975,7 +1975,7 @@ def dynamic_melt_f_run(
             init_model_fls=fls_init,
             evolution_model=evolution_model,
             mb_model_class=mb_model_class,
-            save_mb_diagnostics_filesuffix=save_mb_diagnostics_filesuffix,
+            save_mb_model_state_filesuffix=save_mb_model_state_filesuffix,
             **kwargs)
     except RuntimeError as e:
         raise RuntimeError(f'run_from_climate_data raised error! '
@@ -1997,7 +1997,7 @@ def dynamic_melt_f_run_fallback(
         gdir, melt_f, fls_init, ys, ye,
         settings_filesuffix='', output_filesuffix=None,
         evolution_model=None, mb_model_class=None,
-        save_mb_diagnostics_filesuffix=None, target_yr=None, **kwargs):
+        save_mb_model_state_filesuffix=None, target_yr=None, **kwargs):
     """
     This is the fallback function corresponding to the function
     'dynamic_melt_f_run', which are provided to
@@ -2028,9 +2028,9 @@ def dynamic_melt_f_run_fallback(
         Not all models work in all circumstances!
     mb_model_class : MassBalanceModel, default ``MonthlyTIModel``
         The MassBalanceModel class to use.
-    save_mb_diagnostics_filesuffix : str, optional
+    save_mb_model_state_filesuffix : str, optional
         if provided, the mass balance model state is saved to
-        ``mb_diagnostics{save_mb_diagnostics_filesuffix}.nc`` after the run
+        ``mb_model_state{save_mb_model_state_filesuffix}.nc`` after the run
         completes, via :meth:`MultipleFlowlineMassBalance.save_to_file`.
         Useful for saving a historical run before branching into multiple
         projection scenarios.
@@ -2066,7 +2066,7 @@ def dynamic_melt_f_run_fallback(
             output_filesuffix=output_filesuffix,
             init_model_fls=fls_init,
             mb_model_class=mb_model_class,
-            save_mb_diagnostics_filesuffix=save_mb_diagnostics_filesuffix,
+            save_mb_model_state_filesuffix=save_mb_model_state_filesuffix,
             evolution_model=evolution_model,
               **kwargs)
         gdir.settings['used_spinup_option'] = 'no spinup'
@@ -2089,7 +2089,7 @@ def run_dynamic_melt_f_calibration(
         melt_f_max=None, melt_f_max_step_length_minimum=0.1, maxiter=20,
         ignore_errors=False, output_filesuffix=None,
         model_flowlines_filesuffix=None, mb_model_class=None,
-        save_mb_diagnostics_filesuffix=None,
+        save_mb_model_state_filesuffix=None,
         ys=None, ye=None, target_yr=None,
         run_function=dynamic_melt_f_run_with_dynamic_spinup,
         kwargs_run_function=None,
@@ -2189,9 +2189,9 @@ def run_dynamic_melt_f_calibration(
         Default is None
     mb_model_class : MassBalanceModel, default ``MonthlyTIModel``
         The MassBalanceModel class to use.
-    save_mb_diagnostics_filesuffix : str, optional
+    save_mb_model_state_filesuffix : str, optional
         if provided, the mass balance model state is saved to
-        ``mb_diagnostics{save_mb_diagnostics_filesuffix}.nc`` after the run
+        ``mb_model_state{save_mb_model_state_filesuffix}.nc`` after the run
         completes, via :meth:`MultipleFlowlineMassBalance.save_to_file`.
         Useful for saving a historical run before branching into multiple
         projection scenarios.
@@ -2429,7 +2429,7 @@ def run_dynamic_melt_f_calibration(
                 settings_filesuffix=settings_filesuffix,
                 melt_f=melt_f, fls_init=fls_init,
                 mb_model_class=mb_model_class,
-                save_mb_diagnostics_filesuffix=save_mb_diagnostics_filesuffix,
+                save_mb_model_state_filesuffix=save_mb_model_state_filesuffix,
                 ys=ys, ye=ye,
                 output_filesuffix=output_filesuffix,
                 **kwargs_fallback_function)
@@ -2459,7 +2459,7 @@ def run_dynamic_melt_f_calibration(
                     yr1_ref_mb=yr1_ref_mb,
                     fls_init=fls_init, ys=ys, ye=ye,
                     mb_model_class=mb_model_class,
-                    save_mb_diagnostics_filesuffix=save_mb_diagnostics_filesuffix,
+                    save_mb_model_state_filesuffix=save_mb_model_state_filesuffix,
                     output_filesuffix=output_filesuffix,
                     local_variables=local_variables_run_function,
                     **kwargs_run_function)
@@ -2499,7 +2499,7 @@ def run_dynamic_melt_f_calibration(
                     settings_filesuffix=settings_filesuffix,
                     melt_f=melt_f_initial, fls_init=fls_init,
                     mb_model_class=mb_model_class,
-                    save_mb_diagnostics_filesuffix=save_mb_diagnostics_filesuffix,
+                    save_mb_model_state_filesuffix=save_mb_model_state_filesuffix,
                     ys=ys, ye=ye,
                     output_filesuffix=output_filesuffix,
                     **kwargs_fallback_function)
@@ -2514,7 +2514,7 @@ def run_dynamic_melt_f_calibration(
                  melt_f=None, yr0_ref_mb=None, yr1_ref_mb=None,
                  fls_init=None, ys=None, ye=None,
                  mb_model_class=mb_model_class,
-                 save_mb_diagnostics_filesuffix=save_mb_diagnostics_filesuffix,
+                 save_mb_model_state_filesuffix=save_mb_model_state_filesuffix,
                  local_variables=local_variables_run_function,
                  model_flowlines_filesuffix=model_flowlines_filesuffix,
                  set_local_variables=True, **kwargs_run_function)
@@ -2534,7 +2534,7 @@ def run_dynamic_melt_f_calibration(
             yr1_ref_mb=yr1_ref_mb,
             fls_init=fls_init, ys=ys, ye=ye,
             mb_model_class=mb_model_class,
-            save_mb_diagnostics_filesuffix=save_mb_diagnostics_filesuffix,
+            save_mb_model_state_filesuffix=save_mb_model_state_filesuffix,
             output_filesuffix=output_filesuffix,
             local_variables=local_variables_run_function,
             **kwargs_run_function)

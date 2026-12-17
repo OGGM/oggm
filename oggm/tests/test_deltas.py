@@ -1611,6 +1611,50 @@ class TestAddons:
                              source="test", version="1")
         assert not out.exists() or not any(out.rglob("*.zip"))
 
+    def test_write_addon_rounds(self, addon, tmp_path):
+        """`least_significant_digit` rounds the variables it names, and
+        keeps their NaNs."""
+        src, dst = addon.src, addon.dst
+        with src.open_group("gridded_data") as ds:
+            dims, shape = ds["topo"].dims, ds["topo"].shape
+        ref = np.random.default_rng(0).normal(scale=100, size=shape)
+        ref = ref.astype(np.float32)
+        ref[0, :] = np.nan
+        noisy = xr.Dataset({v: (dims, ref, {"units": "m yr-1"})
+                            for v in ["noisy_v", "noisy_w"]})
+        src.write_group(noisy, "gridded_data")
+
+        def written(label, lsd):
+            out = tmp_path / label
+            utils.write_addon(src, label=label,
+                              variables=["noisy_v", "noisy_w"],
+                              output_dir=str(out),
+                              least_significant_digit=lsd)
+            utils.bundle_addon(str(out))
+            utils.apply_addon(dst, addon=label, base_url=str(out))
+            with dst.open_group("gridded_data") as ds:
+                return {v: (ds[v].values, ds[v].attrs)
+                        for v in ["noisy_v", "noisy_w"]}
+
+        # 1 decimal for one variable: a 1/16 step
+        out = written("one", {"noisy_v": 1})
+        v, attrs = out["noisy_v"]
+        assert "least_significant_digit" in attrs
+        assert np.isnan(v[0]).all()
+        np.testing.assert_allclose(v, ref, atol=1 / 32)
+        np.testing.assert_array_equal(v * 16, np.round(v * 16))
+        assert not np.array_equal(v[1:], ref[1:])
+        w, attrs = out["noisy_w"]
+        assert "least_significant_digit" not in attrs
+        np.testing.assert_array_equal(w, ref)
+
+        # An int applies to all variables
+        out = written("all", 0)
+        for v, _ in out.values():
+            assert np.isnan(v[0]).all()
+            np.testing.assert_allclose(v, ref, atol=0.5)
+            np.testing.assert_array_equal(v, np.round(v))
+
     def test_apply_addon_from_local_dir(self, addon):
         fp = addon.dst.get_filepath("gridded_data")
         # The global attributes are the target's, not the add-on's

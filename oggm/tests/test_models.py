@@ -63,6 +63,10 @@ do_plot = False
 
 DOM_BORDER = 80
 
+# Tolerance for comparisons with variables stored as float32 on disk
+# (e.g. the flowline diagnostics)
+F32_TOL = dict(rtol=1e-6, atol=1e-6)
+
 ALL_DIAGS = ['volume', 'volume_bsl', 'volume_bwl', 'area', 'length', 'mass',
              'calving', 'calving_rate', 'off_area', 'on_area', 'melt_off_glacier',
              'melt_on_glacier', 'snow_melt_on_glacier', 'firn_melt_on_glacier',
@@ -83,6 +87,18 @@ def is_daily_model(model):
     return issubclass(
         model, massbalance.DailyTIModel
     )
+
+
+@pytest.fixture(scope='class')
+def hef_daily_data(hef_gdir):
+    """Adds what the DailyTIModel needs to the ``hef_gdir`` of the class:
+    the daily climate data, and the settings file ``_daily`` (the daily
+    model has another ``temp_melt`` than the calibration of the directory).
+
+    Once per class. To use with ``@pytest.mark.usefixtures``.
+    """
+    tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
+    hef_gdir.create_new_settings('_daily', parent_filesuffix='')
 
 
 @pytest.mark.test_env("models_dynamics")
@@ -315,6 +331,7 @@ class TestInitPresentDayFlowline:
         np.testing.assert_allclose(fl_consensus_rect.volume_m3, ref_vol_rect)
         assert np.sum(fl_consensus_rect.is_rectangular) == 10
 
+    @pytest.mark.usefixtures('hef_daily_data')
     @pytest.mark.parametrize("cl", [massbalance.MonthlyTIModel,
                                     massbalance.DailyTIModel,],)
     def test_present_time_glacier_massbalance(self, hef_gdir, cl):
@@ -327,8 +344,6 @@ class TestInitPresentDayFlowline:
 
         if is_daily_model(cl):
             # daily need to be calibrated first
-            tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
-            ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
             ref_mb = mbdf.ANNUAL_BALANCE.mean()
             ref_mb_period = f'{mbdf.index[0]}-01-01_{mbdf.index[-1] + 1}-01-01'
             tasks.mb_calibration_from_scalar_mb(
@@ -503,6 +518,2347 @@ class TestInitFlowlineOtherGlacier:
         np.testing.assert_allclose(v * 1e-9, vol, rtol=rtol)
 
 
+def _brute_force_climate(temp, prcp, tau, temp_melt, temp_all_solid,
+                         temp_all_liq):
+    """Summed tempformelt and prcpsol of one period at the temperature
+    offsets tau, straight from the formulas of the TI models."""
+    t = np.asarray(temp)[:, None] + np.atleast_1d(tau)[None, :]
+    tempformelt = np.clip(t - temp_melt, 0, None).sum(axis=0)
+    fac = 1 - (t - temp_all_solid) / (temp_all_liq - temp_all_solid)
+    prcpsol = (np.asarray(prcp)[:, None] * np.clip(fac, 0, 1)).sum(axis=0)
+    return tempformelt, prcpsol
+
+
+def _direct_profile_nodes(temp, prcp, temp_melt, temp_all_solid, temp_all_liq):
+    """Nodes of one period, the slow way: all time steps are evaluated at
+    each temperature offset where one of them changes its slope."""
+    x_melt = np.unique(temp_melt - temp)
+    y_melt = _brute_force_climate(temp, prcp, x_melt, temp_melt,
+                                  temp_all_solid, temp_all_liq)[0]
+    wet = prcp > 0
+    if not np.any(wet):
+        return (x_melt, y_melt), (np.zeros(1), np.zeros(1))
+    x_sol = np.unique(np.concatenate([temp_all_solid - temp[wet],
+                                      temp_all_liq - temp[wet]]))
+    y_sol = _brute_force_climate(temp, prcp, x_sol, temp_melt,
+                                 temp_all_solid, temp_all_liq)[1]
+    return (x_melt, y_melt), (x_sol, y_sol)
+
+
+@pytest.mark.test_env("models_mb")
+class TestMBProfiles:
+    """The profiles give the same climate as the sum over all days."""
+
+    temp_melt = -1.
+    temp_all_solid = 0.
+    temp_all_liq = 2.
+    thresholds = (temp_melt, temp_all_solid, temp_all_liq)
+
+    @pytest.fixture(scope='class')
+    def forcing(self):
+        """Two years of daily data (2000 is a leap year)."""
+        rng = np.random.default_rng(42)
+        dates = pd.date_range('1999-01-01', '2000-12-31', freq='D')
+        years, months = dates.year.values, dates.month.values
+        doy = dates.dayofyear.values
+        # one decimal only: days with the same temperature are frequent, and
+        # so are days where temp_all_solid of one day is temp_all_liq of
+        # another one
+        temp = np.round(-3 - 9 * np.cos(2 * np.pi * (doy - 20) / 365) +
+                        rng.normal(0, 4, len(dates)), 1)
+        temp[10] = temp[11]
+        assert len(np.unique(temp)) < len(temp) / 2
+        # dry days, and a completely dry month
+        prcp = rng.gamma(0.8, 6, len(dates)) * (rng.random(len(dates)) > 0.4)
+        prcp[(years == 1999) & (months == 8)] = 0
+        assert np.sum(prcp == 0) > 250
+        return temp, prcp, years, months
+
+    @pytest.fixture(scope='class')
+    def profiles(self, forcing):
+        return massbalance.MBProfiles(*forcing, *self.thresholds)
+
+    @pytest.fixture(scope='class')
+    def tau(self):
+        """Temperature offsets: within the nodes and far outside of them."""
+        rng = np.random.default_rng(1)
+        return np.concatenate([rng.uniform(-30, 30, 200), [-500., 500.]])
+
+    def _periods(self, forcing, profiles):
+        """Both kinds of periods, each with the days of all its periods."""
+        temp, prcp, years, months = forcing
+        out = []
+        for periods, key in [(profiles.annual, years),
+                             (profiles.monthly, years * 12 + months - 1)]:
+            assert_allclose(periods.key, np.unique(key))
+            out.append((periods, [key == k for k in periods.key]))
+        return out
+
+    def test_periods(self, forcing, profiles):
+        temp, prcp, years, months = forcing
+
+        annual, monthly = profiles.annual, profiles.monthly
+        np.testing.assert_array_equal(annual.key, [1999, 2000])
+        np.testing.assert_array_equal(annual.n_days, [365, 366])
+        assert len(monthly.key) == 24
+        np.testing.assert_array_equal(monthly.key[[0, -1]],
+                                      [1999 * 12, 2000 * 12 + 11])
+        # February in a normal and in a leap year
+        np.testing.assert_array_equal(monthly.n_days[[1, 13]], [28, 29])
+        assert profiles.month_key(2000, 2) == monthly.key[13]
+
+        for periods, days in self._periods(forcing, profiles):
+            for i, d in enumerate(days):
+                assert periods.n_days[i] == d.sum()
+                assert_allclose(periods.temp_mean[i], temp[d].mean(),
+                                rtol=1e-12)
+                assert_allclose(periods.prcp_sum[i], prcp[d].sum(), rtol=1e-12)
+
+        assert (profiles.temp_melt, profiles.temp_all_solid,
+                profiles.temp_all_liq) == self.thresholds
+
+    def test_against_brute_force(self, forcing, profiles, tau):
+        temp, prcp, years, months = forcing
+
+        for periods, days in self._periods(forcing, profiles):
+            for i, d in enumerate(days):
+                ref_melt, ref_sol = _brute_force_climate(temp[d], prcp[d], tau,
+                                                         *self.thresholds)
+                assert_allclose(periods.melt.interp(i, tau), ref_melt,
+                                rtol=1e-12, atol=1e-9)
+                assert_allclose(periods.sol.interp(i, tau), ref_sol,
+                                rtol=1e-12, atol=1e-9)
+
+        # the same with the public methods
+        for yr in [1999, 2000]:
+            d = years == yr
+            ref_melt, ref_sol = _brute_force_climate(temp[d], prcp[d], tau,
+                                                     *self.thresholds)
+            t, tmelt, p, psol = profiles.get_annual_climate(tau, yr)
+            assert_allclose(t, temp[d].mean() + tau, rtol=1e-12)
+            assert_allclose(tmelt, ref_melt, rtol=1e-12, atol=1e-9)
+            assert_allclose(p, np.full(len(tau), prcp[d].sum()), rtol=1e-12)
+            assert_allclose(psol, ref_sol, rtol=1e-12, atol=1e-9)
+            for m in range(1, 13):
+                d = (years == yr) & (months == m)
+                ref_melt, ref_sol = _brute_force_climate(
+                    temp[d], prcp[d], tau, *self.thresholds)
+                t, tmelt, p, psol = profiles.get_monthly_climate(tau, yr, m)
+                assert_allclose(t, temp[d].mean() + tau, rtol=1e-12)
+                assert_allclose(tmelt, ref_melt, rtol=1e-12, atol=1e-9)
+                assert_allclose(p, np.full(len(tau), prcp[d].sum()),
+                                rtol=1e-12)
+                assert_allclose(psol, ref_sol, rtol=1e-12, atol=1e-9)
+
+        # a single offset, and the dry month
+        t, tmelt, p, psol = profiles.get_monthly_climate(0.5, 1999, 8)
+        assert t.shape == tmelt.shape == p.shape == psol.shape == (1,)
+        assert p[0] == 0 and psol[0] == 0
+
+    def test_against_direct_construction(self, forcing, profiles):
+        temp, prcp, years, months = forcing
+
+        for periods, days in self._periods(forcing, profiles):
+            n_melt = n_sol = 0
+            for i, d in enumerate(days):
+                melt, sol = _direct_profile_nodes(temp[d], prcp[d],
+                                                  *self.thresholds)
+                for nodes, (x, y) in [(periods.melt, melt),
+                                      (periods.sol, sol)]:
+                    assert len(nodes[i][0]) == len(x)
+                    assert_allclose(nodes[i][0], x, rtol=1e-12, atol=1e-12)
+                    assert_allclose(nodes[i][1], y, rtol=1e-12, atol=1e-9)
+                    assert np.all(np.diff(nodes[i][0]) > 0)
+                n_melt += len(melt[0])
+                n_sol += len(sol[0])
+            assert len(periods.melt) == len(periods.sol) == len(days)
+            assert len(periods.melt.x) == len(periods.melt.y) == n_melt
+            assert len(periods.sol.x) == len(periods.sol.y) == n_sol
+            # days with the same temperature share a node
+            assert n_melt < len(temp)
+
+        # the dry month has one node
+        x, y = profiles.monthly.sol[7]
+        np.testing.assert_array_equal(x, [0])
+        np.testing.assert_array_equal(y, [0])
+        with pytest.raises(IndexError):
+            profiles.monthly.sol[24]
+
+    def test_outside_of_nodes(self, forcing, profiles):
+        temp, prcp, years, months = forcing
+
+        for periods, days in self._periods(forcing, profiles):
+            for i, d in enumerate(days):
+                xm, ym = periods.melt[i]
+                xs, ys = periods.sol[i]
+                # cold side: no melt, all precipitation is solid
+                cold = np.array([-1000., -100., xm[0] - 1e-3, xm[0]])
+                np.testing.assert_array_equal(periods.melt.interp(i, cold), 0)
+                cold = np.array([-1000., -100., xs[0] - 1e-3, xs[0]])
+                np.testing.assert_array_equal(periods.sol.interp(i, cold),
+                                              periods.prcp_sum[i])
+                # warm side: all days melt, all precipitation is liquid
+                warm = np.array([xm[-1], xm[-1] + 1e-3, 100., 1000.])
+                assert_allclose(periods.melt.interp(i, warm),
+                                np.sum(temp[d][:, None] + warm -
+                                       self.temp_melt, axis=0), rtol=1e-12)
+                assert_allclose(np.diff(periods.melt.interp(i, warm[-2:])),
+                                900 * d.sum(), rtol=1e-12)
+                warm = np.array([xs[-1], xs[-1] + 1e-3, 100., 1000.])
+                assert_allclose(periods.sol.interp(i, warm), 0, atol=1e-9)
+            # never negative, also not by round-off
+            assert periods.melt.y.min() == 0
+            assert periods.sol.y.min() >= 0
+
+    @pytest.mark.parametrize('order', ['increasing', 'decreasing', 'unsorted',
+                                       'single'])
+    def test_interp_many(self, forcing, profiles, tau, order):
+        if order == 'increasing':
+            tau = np.sort(tau)
+        elif order == 'decreasing':
+            tau = np.sort(tau)[::-1]
+        elif order == 'single':
+            tau = tau[:1]
+
+        rng = np.random.default_rng(3)
+        for periods, days in self._periods(forcing, profiles):
+            n = len(days)
+            for nodes in [periods.melt, periods.sol]:
+                ref = np.array([nodes.interp(i, tau) for i in range(n)])
+                assert ref.shape == (n, len(tau))
+                # all periods, some of them in another order (and twice),
+                # and a single one
+                for idx in [np.arange(n), rng.integers(0, n, 7), [n - 1]]:
+                    out = nodes.interp_many(idx, tau)
+                    assert out.shape == (len(idx), len(tau))
+                    assert_allclose(out, ref[idx], rtol=1e-12, atol=1e-9)
+
+        # the dry month: a period with a single node
+        out = profiles.monthly.sol.interp_many([6, 7, 8], tau)
+        np.testing.assert_array_equal(out[1], 0)
+        assert out[0].max() > 0 and out[2].max() > 0
+
+    def test_series(self, forcing, profiles, tau):
+        temp, prcp, years, months = forcing
+
+        tmelt, psol = profiles.get_annual_series(tau, [2000, 1999])
+        assert tmelt.shape == psol.shape == (2, len(tau))
+        for i, yr in enumerate([2000, 1999]):
+            _, ref_melt, _, ref_sol = profiles.get_annual_climate(tau, yr)
+            assert_allclose(tmelt[i], ref_melt, rtol=1e-12, atol=1e-9)
+            assert_allclose(psol[i], ref_sol, rtol=1e-12, atol=1e-9)
+
+        # the months of a "hydrological year" across the year boundary
+        yrs = np.repeat([1999, 2000], [3, 9])
+        mths = np.append(np.arange(10, 13), np.arange(1, 10))
+        tmelt, psol = profiles.get_monthly_series(tau, yrs, mths)
+        assert tmelt.shape == psol.shape == (12, len(tau))
+        for i, (yr, m) in enumerate(zip(yrs, mths)):
+            _, ref_melt, _, ref_sol = profiles.get_monthly_climate(tau, yr, m)
+            assert_allclose(tmelt[i], ref_melt, rtol=1e-12, atol=1e-9)
+            assert_allclose(psol[i], ref_sol, rtol=1e-12, atol=1e-9)
+
+        # the months of a year add up to the year
+        tmelt, psol = profiles.get_monthly_series(tau, np.full(12, 2000),
+                                                  np.arange(1, 13))
+        ref_melt, ref_sol = profiles.get_annual_series(tau, [2000])
+        assert_allclose(tmelt.sum(axis=0), ref_melt[0], rtol=1e-12, atol=1e-9)
+        assert_allclose(psol.sum(axis=0), ref_sol[0], rtol=1e-12, atol=1e-9)
+
+        # one period only
+        tmelt, psol = profiles.get_annual_series(tau, 2000)
+        assert tmelt.shape == psol.shape == (1, len(tau))
+
+        # periods which are not there
+        with pytest.raises(ValueError, match='not available'):
+            profiles.get_annual_climate(tau, 1998)
+        with pytest.raises(ValueError, match='not available'):
+            profiles.get_annual_series(tau, [2000, 2001])
+        with pytest.raises(ValueError, match='not available'):
+            profiles.get_monthly_climate(tau, 2001, 1)
+        with pytest.raises(ValueError, match='not available'):
+            profiles.get_monthly_series(tau, [1998, 1999], [12, 1])
+
+    def test_wrong_input(self, forcing):
+        temp, prcp, years, months = forcing
+        with pytest.raises(InvalidParamsError, match='temp_all_liq'):
+            massbalance.MBProfiles(temp, prcp, years, months, -1., 2., 2.)
+        with pytest.raises(InvalidParamsError, match='same'):
+            massbalance.MBProfiles(temp, prcp[:-1], years, months,
+                                   *self.thresholds)
+        with pytest.raises(InvalidParamsError, match='same'):
+            massbalance.MBProfiles(temp, prcp, years[:-1], months,
+                                   *self.thresholds)
+        with pytest.raises(InvalidParamsError, match='same'):
+            massbalance.MBProfiles([], [], [], [], *self.thresholds)
+        # one invalid day would make all following periods invalid
+        for i, value in [(0, np.nan), (0, np.inf), (1, np.nan), (1, -np.inf)]:
+            data = [temp.copy(), prcp.copy()]
+            data[i][400] = value
+            with pytest.raises(InvalidParamsError, match='invalid'):
+                massbalance.MBProfiles(*data, years, months, *self.thresholds)
+        # and precipitation is not negative
+        neg = prcp.copy()
+        neg[10] = -1e-6
+        with pytest.raises(InvalidParamsError, match='negative'):
+            massbalance.MBProfiles(temp, neg, years, months, *self.thresholds)
+
+    def test_special_input(self, forcing, profiles, tau):
+        temp, prcp, years, months = forcing
+
+        # the order of the days does not matter
+        order = np.random.default_rng(5).permutation(len(temp))
+        shuffled = massbalance.MBProfiles(temp[order], prcp[order],
+                                          years[order], months[order],
+                                          *self.thresholds)
+        yrs, mths = np.full(12, 2000), np.arange(1, 13)
+        assert_allclose(shuffled.get_monthly_series(tau, yrs, mths),
+                        profiles.get_monthly_series(tau, yrs, mths),
+                        rtol=1e-12, atol=1e-9)
+
+        # a single day
+        one = massbalance.MBProfiles([1.5], [3.], [2000], [6],
+                                     *self.thresholds)
+        ref = _brute_force_climate(np.array([1.5]), np.array([3.]), tau,
+                                   *self.thresholds)
+        assert_allclose(one.get_annual_series(tau, [2000]),
+                        np.array(ref)[:, None, :], rtol=1e-12, atol=1e-12)
+        assert_allclose(one.get_monthly_climate(tau, 2000, 6)[1::2], ref,
+                        rtol=1e-12, atol=1e-12)
+
+        # no precipitation at all
+        dry = massbalance.MBProfiles(temp, prcp * 0, years, months,
+                                     *self.thresholds)
+        tmelt, psol = dry.get_annual_series(tau, [1999, 2000])
+        np.testing.assert_array_equal(psol, 0)
+        assert_allclose(tmelt, profiles.get_annual_series(tau, [1999, 2000])[0])
+
+        # a single offset and a single period, as scalars
+        tmelt, psol = profiles.get_annual_series(0.5, 2000)
+        assert tmelt.shape == psol.shape == (1, 1)
+        ref = profiles.get_annual_climate(0.5, 2000)
+        assert_allclose([tmelt[0, 0], psol[0, 0]], [ref[1][0], ref[3][0]],
+                        rtol=1e-12)
+        tmelt, psol = profiles.get_monthly_series(0.5, 2000, 2)
+        assert tmelt.shape == psol.shape == (1, 1)
+        # offsets with more than one dimension are not supported
+        with pytest.raises(ValueError, match='one-dimensional'):
+            profiles.get_annual_series(tau.reshape(2, -1), [2000])
+
+    def test_file_round_trip(self, profiles, tau, tmp_path):
+        from oggm.utils import ncDataset
+
+        assert profiles.attrs == {}
+        fpath = str(tmp_path / 'profiles.nc')
+        attrs = {'ref_hgt': 2252., 'climate_source': 'fake'}
+        profiles.to_netcdf(fpath, attrs=attrs)
+
+        def same(p1, p2):
+            for name in ['key', 'n_days', 'temp_mean', 'prcp_sum']:
+                a1, a2 = getattr(p1, name), getattr(p2, name)
+                assert a1.dtype == a2.dtype
+                np.testing.assert_array_equal(a1, a2)
+            for q in ['melt', 'sol']:
+                n1, n2 = getattr(p1, q), getattr(p2, q)
+                for name in ['x', 'y', 'start']:
+                    a1, a2 = getattr(n1, name), getattr(n2, name)
+                    assert a1.dtype == a2.dtype
+                    np.testing.assert_array_equal(a1, a2)
+            np.testing.assert_array_equal(p1.melt.slope, p2.melt.slope)
+            assert p1.sol.slope is None and p2.sol.slope is None
+
+        for lazy in [True, False]:
+            read = massbalance.MBProfiles.from_netcdf(fpath, lazy=lazy)
+            assert read.attrs == attrs
+            assert (read.temp_melt, read.temp_all_solid,
+                    read.temp_all_liq) == self.thresholds
+            same(read.annual, profiles.annual)
+            ref = profiles.get_annual_series(tau, [1999, 2000])
+            out = read.get_annual_series(tau, [1999, 2000])
+            np.testing.assert_array_equal(out, ref)
+            # the monthly profiles are read when needed
+            assert (read._monthly is None) == lazy
+            same(read.monthly, profiles.monthly)
+            assert read._monthly is not None
+            ref = profiles.get_monthly_climate(tau, 2000, 2)
+            out = read.get_monthly_climate(tau, 2000, 2)
+            np.testing.assert_array_equal(out, ref)
+
+        # writing profiles which were read gives the same file content
+        fpath2 = str(tmp_path / 'profiles_2.nc')
+        massbalance.MBProfiles.from_netcdf(fpath).to_netcdf(
+            fpath2, attrs=attrs)
+        with ncDataset(fpath) as nc1, ncDataset(fpath2) as nc2:
+            assert set(nc1.variables) == set(nc2.variables)
+            assert len(nc1.variables) == 20
+            for vn in nc1.variables:
+                np.testing.assert_array_equal(nc1.variables[vn][:],
+                                              nc2.variables[vn][:])
+            assert ({k: nc1.getncattr(k) for k in nc1.ncattrs()} ==
+                    {k: nc2.getncattr(k) for k in nc2.ncattrs()})
+
+        # a file of another version is not read
+        with ncDataset(fpath, 'a') as nc:
+            nc.mb_profiles_version = 0
+        with pytest.raises(InvalidWorkflowError, match='compute them again'):
+            massbalance.MBProfiles.from_netcdf(fpath)
+
+
+@pytest.mark.test_env("models_mb")
+class TestMBProfilesTask:
+    """The task writing the profiles of a daily climate file."""
+
+    @pytest.fixture
+    def gdir(self, hef_gdir, hef_daily_data, case_dir):
+        """An own copy for each test: they add and change files."""
+        gdir = tasks.copy_to_basedir(hef_gdir, base_dir=case_dir, setup='all')
+        tasks.process_mb_profiles(gdir)
+        return gdir
+
+    @staticmethod
+    def _fpath(gdir, name='climate_historical_daily'):
+        return os.path.join(gdir.dir, f'mb_profiles_{name}.nc')
+
+    def test_reads_climate_through_group_api(self, gdir, monkeypatch):
+        # Dataset groups may be streamed: never read them by path
+        calls = []
+        open_group = gdir.open_group
+
+        def spy(filename, filesuffix='', **kwargs):
+            calls.append((filename, filesuffix))
+            return open_group(filename, filesuffix=filesuffix, **kwargs)
+
+        monkeypatch.setattr(gdir, 'open_group', spy)
+        tasks.process_mb_profiles(gdir)
+        assert ('climate_historical', '_daily') in calls
+
+        def no_group(*args, **kwargs):
+            raise FileNotFoundError('no group')
+
+        monkeypatch.setattr(gdir, 'open_group', no_group)
+        with pytest.raises(InvalidWorkflowError, match='does not exist'):
+            tasks.process_mb_profiles(gdir)
+
+    def test_profiles(self, gdir):
+        # one file, named after the climate file
+        assert glob.glob(os.path.join(gdir.dir, 'mb_profiles*')) == [
+            self._fpath(gdir)]
+        assert massbalance._mb_profiles_filepath(gdir) == self._fpath(gdir)
+
+        fp_clim = gdir.get_filepath('climate_historical', filesuffix='_daily')
+        profiles = massbalance.MBProfiles.from_netcdf(self._fpath(gdir))
+        assert profiles.temp_melt == 0
+        assert profiles.temp_all_solid == gdir.settings['temp_all_solid']
+        assert profiles.temp_all_liq == gdir.settings['temp_all_liq']
+        np.testing.assert_array_equal(profiles.annual.key,
+                                      np.arange(1901, 2020))
+        assert len(profiles.monthly.key) == 119 * 12
+        assert profiles.annual.n_days.sum() == 43464
+        attrs = profiles.attrs
+        with gdir.open_group('climate_historical', filesuffix='_daily') as ds:
+            assert attrs['ref_hgt'] == ds.attrs['ref_hgt']
+            assert attrs['climate_source'] == ds.attrs['climate_source']
+        assert attrs['climate_source'] == 'GSWP3_W5E5_daily'
+        assert attrs['climate_filename'] == 'climate_historical'
+        assert attrs['climate_input_filesuffix'] == '_daily'
+        assert attrs['use_leap_years'] == 1
+        assert attrs['oggm_version'] == oggm.__version__
+        assert attrs['climate_file_size'] == os.path.getsize(fp_clim)
+        assert_allclose(attrs['climate_file_mtime'], os.path.getmtime(fp_clim))
+        assert massbalance._mb_profiles_fit_climate_file(attrs, fp_clim)
+
+        # They give the climate of the daily model
+        temp_bias, prcp_fac = -0.7, 1.8
+        mb_mod = massbalance.DailyTIModel(gdir, settings_filesuffix='_daily',
+                                          check_calib_params=False,
+                                          temp_bias=temp_bias,
+                                          prcp_fac=prcp_fac)
+        heights = np.linspace(1500, 4500, 31)
+        tau = temp_bias + mb_mod.grad[0] * (heights - attrs['ref_hgt'])
+        for yr in [1901, 1960, 2000, 2019]:
+            ref = mb_mod.get_annual_climate(heights, year=yr)
+            t, tmelt, prcp, prcpsol = profiles.get_annual_climate(tau, yr)
+            for r, o in zip(ref, [t, tmelt, prcp * prcp_fac,
+                                  prcpsol * prcp_fac]):
+                assert_allclose(o, r, rtol=1e-10, atol=1e-8)
+            for m in [1, 2, 7, 12]:
+                ref = mb_mod.get_monthly_climate(
+                    heights, year=date_to_floatyear(yr, m))
+                t, tmelt, prcp, prcpsol = profiles.get_monthly_climate(tau, yr,
+                                                                       m)
+                for r, o in zip(ref, [t, tmelt, prcp * prcp_fac,
+                                      prcpsol * prcp_fac]):
+                    assert_allclose(o, r, rtol=1e-10, atol=1e-8)
+
+    def test_task(self, gdir):
+        from oggm.utils import ncDataset
+
+        def content():
+            with ncDataset(self._fpath(gdir)) as nc:
+                nc.set_auto_mask(False)
+                return ({k: nc.variables[k][:] for k in nc.variables},
+                        {k: nc.getncattr(k) for k in nc.ncattrs()})
+
+        # Running it again changes nothing
+        ref_vars, ref_attrs = content()
+        assert len(ref_vars) == 20
+        tasks.process_mb_profiles(gdir)
+        workflow.execute_entity_task(tasks.process_mb_profiles, [gdir])
+        out_vars, out_attrs = content()
+        assert out_attrs == ref_attrs
+        for k in ref_vars:
+            np.testing.assert_array_equal(out_vars[k], ref_vars[k])
+
+        # also with multiprocessing
+        os.remove(self._fpath(gdir))
+        cfg.PARAMS['use_multiprocessing'] = True
+        cfg.PARAMS['mp_processes'] = 2
+        workflow.execute_entity_task(tasks.process_mb_profiles, [gdir])
+        cfg.PARAMS['use_multiprocessing'] = False
+        out_vars, out_attrs = content()
+        assert out_attrs == ref_attrs
+        for k in ref_vars:
+            np.testing.assert_array_equal(out_vars[k], ref_vars[k])
+
+        # Other thresholds give other profiles, in the same file
+        ModelSettings(gdir, filesuffix='_cold', parent_filesuffix='')
+        gdir.settings_filesuffix = '_cold'
+        gdir.settings['temp_all_solid'] = -1.
+        gdir.settings['temp_all_liq'] = 3.
+        gdir.settings_filesuffix = ''
+        tasks.process_mb_profiles(gdir, settings_filesuffix='_cold',
+                                  temp_melt=-1.5, use_leap_years=True)
+        out_vars, out_attrs = content()
+        assert (out_attrs['temp_melt'], out_attrs['temp_all_solid'],
+                out_attrs['temp_all_liq']) == (-1.5, -1., 3.)
+        assert_allclose(out_vars['annual_melt_x'],
+                        ref_vars['annual_melt_x'] - 1.5)
+        # the solid precipitation of a year starts to decrease at
+        # temp_all_solid - (temperature of its warmest wet day) and is zero
+        # from temp_all_liq - (temperature of its coldest wet day) on
+        s_ref = ref_vars['annual_sol_start']
+        s_out = out_vars['annual_sol_start']
+        assert_allclose(out_vars['annual_sol_x'][s_out[:-1]],
+                        ref_vars['annual_sol_x'][s_ref[:-1]] - 1)
+        assert_allclose(out_vars['annual_sol_x'][s_out[1:] - 1],
+                        ref_vars['annual_sol_x'][s_ref[1:] - 1] + 1)
+        np.testing.assert_array_equal(out_vars['annual_prcp_sum'],
+                                      ref_vars['annual_prcp_sum'])
+        assert glob.glob(os.path.join(gdir.dir, 'mb_profiles*')) == [
+            self._fpath(gdir)]
+
+    def test_other_climate_files(self, gdir):
+        ref = massbalance.MBProfiles.from_netcdf(self._fpath(gdir))
+
+        # another filesuffix
+        tasks.process_gswp3_w5e5_data(gdir, daily=True, y0=2000, y1=2009,
+                                      output_filesuffix='_short')
+        tasks.process_mb_profiles(gdir, input_filesuffix='_daily_short')
+        fp = self._fpath(gdir, 'climate_historical_daily_short')
+        assert os.path.exists(fp)
+        assert massbalance._mb_profiles_filepath(
+            gdir, input_filesuffix='_daily_short') == fp
+        short = massbalance.MBProfiles.from_netcdf(fp)
+        np.testing.assert_array_equal(short.annual.key, np.arange(2000, 2010))
+        assert short.attrs['climate_input_filesuffix'] == '_daily_short'
+        tau = np.linspace(-10, 10, 21)
+        assert_allclose(short.get_annual_series(tau, [2000, 2009]),
+                        ref.get_annual_series(tau, [2000, 2009]),
+                        rtol=1e-10, atol=1e-8)
+
+        # another file
+        fp_clim = gdir.get_filepath('gcm_data', filesuffix='_fake_daily')
+        # raw time axis, so that the copy keeps it as it is
+        with gdir.open_group('climate_historical', filesuffix='_daily_short',
+                             decode_times=False) as ds:
+            ds = ds.load()
+        ds.attrs['climate_source'] = 'FAKE-GCM_ssp585'
+        gdir.write_group(ds, 'gcm_data', filesuffix='_fake_daily', mode='w')
+        tasks.process_mb_profiles(gdir, filename='gcm_data',
+                                  input_filesuffix='_fake_daily')
+        fp = self._fpath(gdir, 'gcm_data_fake_daily')
+        assert massbalance._mb_profiles_filepath(
+            gdir, filename='gcm_data', input_filesuffix='_fake_daily') == fp
+        gcm = massbalance.MBProfiles.from_netcdf(fp)
+        assert gcm.attrs['climate_source'] == 'FAKE-GCM_ssp585'
+        assert gcm.attrs['climate_filename'] == 'gcm_data'
+        assert massbalance._mb_profiles_fit_climate_file(gcm.attrs, fp_clim)
+        np.testing.assert_array_equal(gcm.annual.melt.y, short.annual.melt.y)
+
+        # each climate file has its own profiles, the first ones are as before
+        assert len(glob.glob(os.path.join(gdir.dir, 'mb_profiles*'))) == 3
+        out = massbalance.MBProfiles.from_netcdf(self._fpath(gdir))
+        assert out.attrs == ref.attrs
+        np.testing.assert_array_equal(out.annual.sol.y, ref.annual.sol.y)
+
+    def test_fit_climate_file(self, gdir, case_dir):
+        fit = massbalance._mb_profiles_fit_climate_file
+        fp_clim = gdir.get_filepath('climate_historical', filesuffix='_daily')
+        attrs = massbalance.MBProfiles.from_netcdf(self._fpath(gdir)).attrs
+        assert fit(attrs, fp_clim)
+
+        # Copies of the directory keep the profiles valid
+        for setup in ['run', 'inversion', 'all']:
+            base_dir = os.path.join(case_dir, 'copy_' + setup)
+            new_gdir = tasks.copy_to_basedir(gdir, base_dir=base_dir,
+                                             setup=setup)
+            assert os.path.exists(self._fpath(new_gdir))
+            assert fit(
+                massbalance.MBProfiles.from_netcdf(self._fpath(new_gdir)).attrs,
+                new_gdir.get_filepath('climate_historical',
+                                      filesuffix='_daily'))
+        # ... and so does a tar file
+        base_dir = os.path.join(case_dir, 'from_tar')
+        utils.gdir_to_tar(gdir, base_dir=base_dir, delete=False)
+        new_gdir = oggm.GlacierDirectory(gdir.rgi_id, base_dir=base_dir,
+                                         from_tar=True)
+        assert new_gdir.dir != gdir.dir
+        assert fit(
+            massbalance.MBProfiles.from_netcdf(self._fpath(new_gdir)).attrs,
+            new_gdir.get_filepath('climate_historical', filesuffix='_daily'))
+
+        # The stamp is the size and mtime of the local file (os.stat): it
+        # does not work for streamed groups (see the MB profile stamp issue)
+        # The time of the file only has to fit within two seconds
+        mtime = os.path.getmtime(fp_clim)
+        os.utime(fp_clim, (mtime + 1.5, mtime + 1.5))
+        assert fit(attrs, fp_clim)
+        os.utime(fp_clim, (mtime - 1.5, mtime - 1.5))
+        assert fit(attrs, fp_clim)
+        os.utime(fp_clim, (mtime + 10, mtime + 10))
+        assert not fit(attrs, fp_clim)
+        os.utime(fp_clim, (mtime - 10, mtime - 10))
+        assert not fit(attrs, fp_clim)
+        os.utime(fp_clim, (mtime, mtime))
+        assert fit(attrs, fp_clim)
+
+        # A new climate file needs new profiles
+        tasks.process_gswp3_w5e5_data(gdir, daily=True, y0=1950)
+        assert not fit(attrs, fp_clim)
+        # the profiles in the directory are the old ones, until the task
+        # is run again
+        assert not fit(
+            massbalance.MBProfiles.from_netcdf(self._fpath(gdir)).attrs,
+            fp_clim)
+        tasks.process_mb_profiles(gdir)
+        new_attrs = massbalance.MBProfiles.from_netcdf(
+            self._fpath(gdir)).attrs
+        assert fit(new_attrs, fp_clim)
+        # also if it was written at the same time
+        os.utime(fp_clim, (mtime, mtime))
+        assert not fit(attrs, fp_clim)
+
+        # No climate file, or profiles which know nothing about it
+        gdir.delete_group('climate_historical', filesuffix='_daily')
+        assert not fit(new_attrs, fp_clim)
+        assert not fit({}, self._fpath(gdir))
+        assert not fit({'climate_file_size': 1}, self._fpath(gdir))
+
+    def test_wrong_climate_files(self, gdir):
+
+        # no file
+        with pytest.raises(InvalidWorkflowError, match='does not exist'):
+            tasks.process_mb_profiles(gdir, input_filesuffix='_not_there')
+        # monthly data
+        with pytest.raises(InvalidWorkflowError, match='full calendar years'):
+            tasks.process_mb_profiles(gdir, input_filesuffix='')
+        # a calendar without leap years is not what the file has
+        with pytest.raises(InvalidWorkflowError, match='full calendar years'):
+            tasks.process_mb_profiles(gdir, use_leap_years=False)
+
+        # not full years
+        with gdir.open_group('climate_historical', filesuffix='_daily') as ds:
+            ds = ds.isel(time=slice(0, -10)).load()
+        gdir.write_climate_file(ds.time.values, ds.prcp.values, ds.temp.values,
+                                ds.ref_hgt, ds.ref_pix_lon, ds.ref_pix_lat,
+                                source='cut', filesuffix='_daily_cut',
+                                daily=True)
+        with pytest.raises(InvalidWorkflowError, match='full calendar years'):
+            tasks.process_mb_profiles(gdir, input_filesuffix='_daily_cut')
+        # the check can be switched off: the last year (and month) then
+        # only has the days of the file
+        tasks.process_mb_profiles(gdir, input_filesuffix='_daily_cut',
+                                  check_climate_data=False)
+        fp_cut = self._fpath(gdir, 'climate_historical_daily_cut')
+        cut = massbalance.MBProfiles.from_netcdf(fp_cut)
+        ref = massbalance.MBProfiles.from_netcdf(self._fpath(gdir))
+        np.testing.assert_array_equal(cut.annual.key, ref.annual.key)
+        np.testing.assert_array_equal(cut.annual.n_days[:-1],
+                                      ref.annual.n_days[:-1])
+        assert cut.annual.n_days[-1] == 355
+        assert cut.monthly.n_days[-1] == 21
+        tau = np.linspace(-10, 10, 21)
+        assert_allclose(cut.get_annual_series(tau, [1901, 2018]),
+                        ref.get_annual_series(tau, [1901, 2018]),
+                        rtol=1e-10, atol=1e-8)
+        os.remove(fp_cut)
+
+        # invalid values
+        for vn, value, match in [('temp', np.nan, 'invalid'),
+                                 ('prcp', np.nan, 'invalid'),
+                                 ('prcp', -1., 'negative')]:
+            with gdir.open_group('climate_historical', filesuffix='_daily',
+                                 decode_times=False) as ds:
+                ds = ds.load()
+            ds[vn].values[1000] = value
+            gdir.write_group(ds, 'climate_historical',
+                             filesuffix='_daily_bad', mode='w')
+            with pytest.raises(InvalidParamsError, match=match):
+                tasks.process_mb_profiles(gdir, input_filesuffix='_daily_bad')
+        # the failed calls have written nothing
+        assert glob.glob(os.path.join(gdir.dir, 'mb_profiles*')) == [
+            self._fpath(gdir)]
+
+
+@pytest.mark.test_env("models_mb")
+class TestDailyTIModelWithProfiles:
+    """The DailyTIModel with the mass balance profiles gives the same as the
+    computation from all the days (``use_mb_profiles=False``)."""
+
+    # mass balance (m of ice per second) and climate (K, K day, kg m-2)
+    kw_mb = dict(rtol=1e-9, atol=1e-17)
+    kw_clim = dict(rtol=1e-9, atol=1e-8)
+    kw_model = dict(settings_filesuffix='_daily', check_calib_params=False)
+
+    @pytest.fixture
+    def gdir(self, hef_gdir, hef_daily_data, case_dir):
+        """An own copy for each test: they add and change files."""
+        gdir = tasks.copy_to_basedir(hef_gdir, base_dir=case_dir, setup='all')
+        tasks.process_mb_profiles(gdir)
+        # the settings of the daily model: with the profiles
+        gdir.settings_filesuffix = '_daily'
+        gdir.settings['use_mb_profiles'] = True
+        gdir.settings_filesuffix = ''
+        return gdir
+
+    def _models(self, gdir, **kwargs):
+        """The model with the profiles, and the one without."""
+        kwargs = {**self.kw_model, **kwargs}
+        return (massbalance.DailyTIModel(gdir, use_mb_profiles=True,
+                                         **kwargs),
+                massbalance.DailyTIModel(gdir, use_mb_profiles=False,
+                                         **kwargs))
+
+    def test_keyword_and_settings(self, gdir):
+        DailyTIModel = massbalance.DailyTIModel
+        # The default is the one of the settings, and of the parameter file
+        # if the settings do not have it
+        assert cfg.PARAMS['use_mb_profiles'] is False
+        mod = DailyTIModel(gdir, check_calib_params=False)
+        assert mod.use_mb_profiles is False
+        assert mod.profiles is None
+        mod = DailyTIModel(gdir, **self.kw_model)
+        assert mod.use_mb_profiles is True
+        assert mod.profiles is not None
+        cfg.PARAMS['use_mb_profiles'] = True
+        assert DailyTIModel(gdir, check_calib_params=False).profiles is not None
+        cfg.PARAMS['use_mb_profiles'] = False
+        # The keyword decides
+        mod = DailyTIModel(gdir, use_mb_profiles=False, **self.kw_model)
+        assert mod.profiles is None
+        mod = DailyTIModel(gdir, check_calib_params=False,
+                           use_mb_profiles=True)
+        assert mod.profiles is not None
+        assert '- use_mb_profiles: True' in repr(mod)
+        # also through other models and tasks
+        mod = massbalance.MultipleFlowlineMassBalance(
+            gdir, mb_model_class=DailyTIModel, use_inversion_flowlines=True,
+            **self.kw_model)
+        assert all(m.profiles is not None for m in mod.flowline_mb_models)
+        mod = massbalance.ConstantMassBalance(
+            gdir, mb_model_class=DailyTIModel, y0=1985,
+            check_calib_params=False)
+        assert mod.mbmod.profiles is None
+        # other models do not have it
+        assert not hasattr(massbalance.MonthlyTIModel(gdir),
+                           'use_mb_profiles')
+
+    @staticmethod
+    def _heights(gdir):
+        """The heights of the glacier, and far below and above it."""
+        h, w = gdir.get_inversion_flowline_hw()
+        return np.concatenate([h, np.linspace(9000, -2000, 23)]), h, w
+
+    def _check(self, mod, ref, heights, years, months=(1, 2, 7, 12)):
+        """Annual and monthly mass balance and climate of some years."""
+        for yr in years:
+            calls = [('get_annual_mb', 'get_annual_climate', yr)]
+            calls += [('get_monthly_mb', 'get_monthly_climate',
+                       date_to_floatyear(int(np.floor(yr)), m))
+                      for m in months]
+            for get_mb, get_climate, y in calls:
+                out = getattr(mod, get_mb)(heights, year=y, add_climate=True)
+                exp = getattr(ref, get_mb)(heights, year=y, add_climate=True)
+                assert len(out) == len(exp) == 5
+                assert_allclose(out[0], exp[0], **self.kw_mb)
+                for o, e in zip(out[1:], exp[1:]):
+                    assert o.shape == e.shape == (len(heights),)
+                    assert_allclose(o, e, **self.kw_clim)
+                assert_allclose(getattr(mod, get_mb)(heights, year=y),
+                                exp[0], **self.kw_mb)
+                for o, e in zip(getattr(mod, get_climate)(heights, year=y),
+                                exp[1:]):
+                    assert_allclose(o, e, **self.kw_clim)
+
+    def test_mb_and_climate(self, gdir):
+        mod, ref = self._models(gdir)
+        assert isinstance(mod.profiles, massbalance.MBProfiles)
+        assert ref.profiles is None
+        for k in ['ys', 'ye', 'ys_float', 'ye_float', 'ref_hgt',
+                  'climate_source']:
+            assert getattr(mod, k) == getattr(ref, k)
+        assert (mod.ys, mod.ye) == (1901, 2019)
+        heights, h, w = self._heights(gdir)
+
+        self._check(mod, ref, heights, list(range(1901, 2020, 10)) + [2019])
+        # float years, lists of heights
+        self._check(mod, ref, list(heights), [1950.4, 2000.99])
+
+        # other parameters on the same models, and back
+        params = ['melt_f', 'temp_bias', 'prcp_fac', 'bias']
+        orig = [getattr(mod, k) for k in params]
+        for values in [(3., -2.5, 0.7, 0.), (9., 1.3, 3.1, 250.),
+                       (5., 0., 1., -100.), orig]:
+            for m in (mod, ref):
+                for k, v in zip(params, values):
+                    setattr(m, k, v)
+            self._check(mod, ref, heights, [1901, 1988, 2019])
+        with pytest.raises(InvalidParamsError, match='above zero'):
+            mod.prcp_fac = -1
+        assert mod.prcp_fac == orig[2]
+
+        # the daily climate file was never needed
+        assert not mod._climate_series_loaded
+        assert ref._climate_series_loaded
+
+    def test_series_and_specific_mb(self, gdir, monkeypatch):
+        mod, ref = self._models(gdir, bias=120.)
+        for res in ['annual', 'monthly']:
+            assert mod.has_fast_mb_series(res)
+            assert not ref.has_fast_mb_series(res)
+        assert not mod.has_fast_mb_series('daily')
+        heights, h, w = self._heights(gdir)
+        fls = gdir.read_store('inversion_flowlines')
+
+        # annual series
+        years = np.arange(1901, 2020)
+        out = mod.get_annual_mb_series(heights, years)
+        assert out.shape == (len(heights), len(years))
+        assert_allclose(out[:, ::7], ref.get_annual_mb_series(heights,
+                                                              years[::7]),
+                        **self.kw_mb)
+        for i in [0, 50, 118]:
+            assert_allclose(out[:, i],
+                            mod.get_annual_mb(heights, year=years[i]),
+                            rtol=1e-12, atol=1e-20)
+        # float years in any order, a single year and a single height
+        yrs = [2003.7, 1950., 1950.2, 1999.]
+        assert_allclose(mod.get_annual_mb_series(heights, yrs),
+                        ref.get_annual_mb_series(heights, yrs), **self.kw_mb)
+        assert mod.get_annual_mb_series(2500., 2000).shape == (1, 1)
+
+        # monthly series: hydrological years, across the calendar years
+        # and with the first one of the record
+        myears = massbalance._hydro_year_monthly_floatyears(
+            [1902, 1950, 2000, 2019], 10)
+        out = mod.get_monthly_mb_series(heights, myears.ravel())
+        assert out.shape == (len(heights), myears.size)
+        assert_allclose(out, ref.get_monthly_mb_series(heights,
+                                                       myears.ravel()),
+                        **self.kw_mb)
+        assert_allclose(out[:, 5],
+                        mod.get_monthly_mb(heights, year=myears.ravel()[5]),
+                        rtol=1e-12, atol=1e-20)
+
+        # in chunks of time it is the same
+        monkeypatch.setattr(massbalance, '_MB_SERIES_CHUNK_SIZE',
+                            3 * len(heights))
+        np.testing.assert_array_equal(
+            mod.get_annual_mb_series(heights, years[:20]),
+            mod.get_annual_mb_series(heights, years)[:, :20])
+        np.testing.assert_array_equal(
+            mod.get_monthly_mb_series(heights, myears.ravel()), out)
+        monkeypatch.undo()
+
+        # specific mass balance (mm w.e.), annual and monthly
+        kw = dict(rtol=1e-9, atol=1e-6)
+        assert_allclose(mod.get_specific_mb(h, w, year=years[::5]),
+                        ref.get_specific_mb(h, w, year=years[::5]), **kw)
+        assert_allclose(mod.get_specific_mb(fls=fls, year=years[::5]),
+                        ref.get_specific_mb(fls=fls, year=years[::5]), **kw)
+        assert_allclose(mod.get_specific_mb(h, w, year=2000),
+                        ref.get_specific_mb(h, w, year=2000), **kw)
+        smb, smb_ref = [
+            m.get_specific_mb(fls=fls, year=myears.ravel(),
+                              time_resolution='monthly').reshape(myears.shape)
+            for m in (mod, ref)]
+        assert_allclose(smb, smb_ref, **kw)
+        # the hydrological years
+        assert_allclose(smb.sum(axis=1), smb_ref.sum(axis=1), **kw)
+
+        # equilibrium line altitude
+        assert_allclose(mod.get_ela(year=[1950, 2003]),
+                        ref.get_ela(year=[1950, 2003]), atol=1e-3)
+        assert not mod._climate_series_loaded
+
+    @pytest.mark.parametrize('case', ['prcp_gradient', 'lapserates', 'both'])
+    def test_gradients(self, gdir, case):
+        """Precipitation gradient and monthly lapse rates."""
+        kwargs = dict(bias=80.)
+        if case != 'lapserates':
+            # with the reduction at the top of the glacier
+            kwargs['prcp_default_gradient'] = 3e-4
+        if case != 'prcp_gradient':
+            clim = -0.0065 + 0.002 * np.cos(np.arange(12) / 12 * 2 * np.pi)
+            gdir.settings_filesuffix = '_daily'
+            gdir.settings['temp_lapserates_clim'] = clim.tolist()
+            gdir.settings_filesuffix = ''
+            kwargs['temp_use_lapserates_clim'] = True
+        mod, ref = self._models(gdir, **kwargs)
+        plain = massbalance.DailyTIModel(gdir, bias=80., **self.kw_model)
+        heights, h, w = self._heights(gdir)
+        fls = gdir.read_store('inversion_flowlines')
+
+        # it matters
+        assert not np.allclose(mod.get_annual_mb(h, year=2000),
+                               plain.get_annual_mb(h, year=2000), rtol=1e-3)
+        self._check(mod, ref, heights, [1901, 1988, 2019.3],
+                    months=range(1, 13))
+
+        # the series, twice (the second one from the cache), and with
+        # another temperature bias
+        years = np.arange(1980, 2020)
+        myears = massbalance._hydro_year_monthly_floatyears([1902, 2019], 10)
+        myears = myears.ravel()
+        for temp_bias in [mod.temp_bias, mod.temp_bias, -1.3]:
+            mod.temp_bias = ref.temp_bias = temp_bias
+            out = mod.get_annual_mb_series(heights, years)
+            assert_allclose(out[:, ::7],
+                            ref.get_annual_mb_series(heights, years[::7]),
+                            **self.kw_mb)
+            assert_allclose(out[:, 3],
+                            mod.get_annual_mb(heights, year=years[3]),
+                            rtol=1e-12, atol=1e-20)
+            out = mod.get_monthly_mb_series(heights, myears)
+            assert_allclose(out, ref.get_monthly_mb_series(heights, myears),
+                            **self.kw_mb)
+            assert_allclose(out[:, 5],
+                            mod.get_monthly_mb(heights, year=myears[5]),
+                            rtol=1e-12, atol=1e-20)
+            kw = dict(rtol=1e-9, atol=1e-6)
+            assert_allclose(mod.get_specific_mb(fls=fls, year=years[::5]),
+                            ref.get_specific_mb(fls=fls, year=years[::5]),
+                            **kw)
+            assert_allclose(
+                mod.get_specific_mb(h, w, year=myears,
+                                    time_resolution='monthly'),
+                ref.get_specific_mb(h, w, year=myears,
+                                    time_resolution='monthly'), **kw)
+        assert len(mod._mb_series_cache) > 0
+        assert not mod._climate_series_loaded
+
+        # The daily series are read later, when another settings file can
+        # be the one of the gdir: same lapse rates, same period
+        mod.ys = ref.ys = 1950
+        gdir.settings_filesuffix = ''
+        myr = date_to_floatyear(2000, 7, 15)
+        assert_allclose(mod.get_daily_mb(heights, year=myr),
+                        ref.get_daily_mb(heights, year=myr), **self.kw_mb)
+        assert mod._climate_series_loaded
+        np.testing.assert_array_equal(mod.grad, ref.grad)
+        assert mod.ys == 1950
+
+        if case == 'both':
+            # a climate file without the last 45 days: the last year has
+            # no December
+            with gdir.open_group('climate_historical',
+                                 filesuffix='_daily') as ds:
+                ds = ds.sel(time=slice('2015', None))
+                ds = ds.isel(time=slice(0, -45)).load()
+            gdir.write_climate_file(ds.time.values, ds.prcp.values,
+                                    ds.temp.values, ds.ref_hgt,
+                                    ds.ref_pix_lon, ds.ref_pix_lat,
+                                    source='cut', filesuffix='_daily_cut',
+                                    daily=True)
+            tasks.process_mb_profiles(gdir, input_filesuffix='_daily_cut',
+                                      check_climate_data=False)
+            mod, ref = self._models(gdir, input_filesuffix='_daily_cut',
+                                    check_climate_data=False, **kwargs)
+            yrs = [2018, 2019]
+            assert_allclose(mod.get_annual_mb_series(h, yrs),
+                            ref.get_annual_mb_series(h, yrs), **self.kw_mb)
+            assert_allclose(mod.get_annual_mb(h, year=2019),
+                            ref.get_annual_mb(h, year=2019), **self.kw_mb)
+
+        if case == 'lapserates':
+            # they have to be there
+            gdir.settings_filesuffix = '_daily'
+            gdir.settings['temp_lapserates_clim'] = None
+            gdir.settings_filesuffix = ''
+            with pytest.raises(InvalidWorkflowError,
+                               match='process_lapserates_clim'):
+                self._models(gdir, **kwargs)
+
+    def test_local_factors(self, gdir):
+        """The local factors of the flowlines (with precipitation gradient)."""
+        gdir.settings_filesuffix = '_daily'
+        gdir.settings['use_local_prcp_factors'] = True
+        gdir.settings['use_local_melt_f_factors'] = True
+        gdir.settings_filesuffix = ''
+        mod, ref = self._models(gdir, bias=80., prcp_default_gradient=3e-4)
+        fls = gdir.read_store('inversion_flowlines')
+        for fl in fls:
+            fl.local_prcp_factors = np.linspace(1.5, 0.7, fl.nx)
+            fl.local_melt_f_factors = np.linspace(1, 0.4, fl.nx)
+        fl_id = len(fls) - 1
+        h = fls[fl_id].surface_h
+        kw_fl = dict(fl_id=fl_id, fls=fls)
+
+        for yr, get_mb in [(1950, 'get_annual_mb'), (2000.5, 'get_annual_mb'),
+                           (1950, 'get_monthly_mb'),
+                           (2000.5, 'get_monthly_mb')]:
+            out = getattr(mod, get_mb)(h, year=yr, add_climate=True, **kw_fl)
+            exp = getattr(ref, get_mb)(h, year=yr, add_climate=True, **kw_fl)
+            assert_allclose(out[0], exp[0], **self.kw_mb)
+            for o, e in zip(out[1:], exp[1:]):
+                assert_allclose(o, e, **self.kw_clim)
+            # heights alone are just heights
+            no_fl = getattr(mod, get_mb)(h, year=yr)
+            assert_allclose(no_fl, getattr(ref, get_mb)(h, year=yr),
+                            **self.kw_mb)
+            assert not np.allclose(out[0], no_fl, rtol=1e-3, atol=0)
+
+        # the series
+        years = np.arange(1990, 2003)
+        myears = massbalance._hydro_year_monthly_floatyears([1995, 2019], 10)
+        myears = myears.ravel()
+        for get_series, get_mb, yrs in [
+                ('get_annual_mb_series', 'get_annual_mb', years),
+                ('get_monthly_mb_series', 'get_monthly_mb', myears)]:
+            out = getattr(mod, get_series)(h, yrs, **kw_fl)
+            assert_allclose(out, getattr(ref, get_series)(h, yrs, **kw_fl),
+                            **self.kw_mb)
+            for i in [0, 7]:
+                assert_allclose(out[:, i],
+                                getattr(mod, get_mb)(h, year=yrs[i], **kw_fl),
+                                rtol=1e-12, atol=1e-20)
+            no_fl = getattr(mod, get_series)(h, yrs)
+            assert_allclose(no_fl, getattr(ref, get_series)(h, yrs),
+                            **self.kw_mb)
+            assert not np.allclose(out, no_fl, rtol=1e-3, atol=0)
+
+        # the specific mass balance of the flowlines (as the calibration)
+        kw = dict(rtol=1e-9, atol=1e-6)
+        smb = mod.get_specific_mb(fls=fls, year=years)
+        assert_allclose(smb, ref.get_specific_mb(fls=fls, year=years), **kw)
+        mbmod = massbalance.MultipleFlowlineMassBalance(
+            gdir, fls=fls, mb_model_class=massbalance.DailyTIModel,
+            bias=80., prcp_default_gradient=3e-4, **self.kw_model)
+        assert all(m.profiles is not None for m in mbmod.flowline_mb_models)
+        assert_allclose(mbmod.get_specific_mb(year=years), smb, **kw)
+        for fl in fls:
+            fl.local_prcp_factors = fl.local_melt_f_factors = None
+        assert np.all(np.abs(mod.get_specific_mb(fls=fls, year=years) - smb)
+                      > 50)
+        assert not mod._climate_series_loaded
+
+    def test_period_and_repeat(self, gdir):
+        heights, h, w = self._heights(gdir)
+        mod, ref = self._models(gdir, ys=1950, ye=1980)
+        for k in ['ys', 'ye', 'ys_float', 'ye_float']:
+            assert getattr(mod, k) == getattr(ref, k)
+        assert (mod.ys, mod.ye) == (1950, 1980)
+        self._check(mod, ref, heights, [1950, 1965, 1980])
+        for m in (mod, ref):
+            assert m.is_year_valid(1950) and m.is_year_valid(1980.5)
+            assert not m.is_year_valid(1949.9) and not m.is_year_valid(1981)
+            for yr in [1949, 1981]:
+                with pytest.raises(ValueError, match='valid time bounds'):
+                    m.get_annual_mb(heights, year=yr)
+                with pytest.raises(ValueError, match='valid time bounds'):
+                    m.get_monthly_mb(heights, year=yr)
+                with pytest.raises(ValueError, match='valid time bounds'):
+                    m.get_annual_mb_series(heights, [1960, yr])
+                with pytest.raises(ValueError, match='valid time bounds'):
+                    m.get_monthly_mb_series(heights, [1960, yr])
+
+        mod, ref = self._models(gdir, ys=1950, ye=1980, repeat=True)
+        yrs = [1901, 1949, 1950, 1981, 2012, 2100]
+        self._check(mod, ref, heights, yrs)
+        assert_allclose(mod.get_annual_mb_series(heights, yrs),
+                        ref.get_annual_mb_series(heights, yrs), **self.kw_mb)
+        myrs = date_to_floatyear(yrs, [1, 2, 3, 10, 11, 12])
+        assert_allclose(mod.get_monthly_mb_series(heights, myrs),
+                        ref.get_monthly_mb_series(heights, myrs),
+                        **self.kw_mb)
+        assert_allclose(mod.get_specific_mb(h, w, year=yrs),
+                        ref.get_specific_mb(h, w, year=yrs),
+                        rtol=1e-9, atol=1e-6)
+
+    def test_climate_file_is_read_when_needed(self, gdir, monkeypatch):
+        heights, h, w = self._heights(gdir)
+        reads = []
+        read_climate_file = massbalance.DailyTIModel._read_climate_file
+
+        def count(self, *args):
+            # count the reads which succeed: without file, the read
+            # attempt raises (the group may be streamed, so it is not
+            # checked on disk first)
+            out = read_climate_file(self, *args)
+            reads.append(1)
+            return out
+
+        monkeypatch.setattr(massbalance.DailyTIModel, '_read_climate_file',
+                            count)
+
+        # Monthly and annual values do not need the daily climate file
+        mod = massbalance.DailyTIModel(gdir, **self.kw_model)
+        mod.get_annual_mb(heights, year=2000)
+        mod.get_monthly_mb(heights, year=2000.5, add_climate=True)
+        mod.get_annual_mb_series(heights, [1990, 2000])
+        mod.get_monthly_mb_series(heights, [1990.2, 2000])
+        mod.get_specific_mb(h, w, year=np.arange(1990, 2000))
+        mod.get_ela(year=2000)
+        mod.temp_bias = 0.8
+        mod.prcp_fac = 1.7
+        repr(mod)
+        assert reads == []
+        assert not mod._climate_series_loaded
+
+        # Daily values do, and the parameters set before are used
+        myr = date_to_floatyear(2000, 6, 15)
+        out = mod.get_daily_mb(heights, year=myr, add_climate=True)
+        assert reads == [1]
+        assert mod._climate_series_loaded
+        ref = massbalance.DailyTIModel(gdir, use_mb_profiles=False,
+                                       temp_bias=0.8, prcp_fac=1.7,
+                                       **self.kw_model)
+        assert reads == [1, 1]
+        for o, e in zip(out, ref.get_daily_mb(heights, year=myr,
+                                              add_climate=True)):
+            np.testing.assert_array_equal(o, e)
+        for k in ['temp', 'prcp', 'grad', 'years', 'months', 'days']:
+            np.testing.assert_array_equal(getattr(mod, k), getattr(ref, k))
+        self._check(mod, ref, heights, [2000])
+
+        # Parameters set afterwards change both the daily series and the
+        # monthly and annual values
+        for m in (mod, ref):
+            m.temp_bias = -1.2
+            m.prcp_fac = 2.2
+        assert_allclose(mod.temp, ref.temp, rtol=0, atol=1e-12)
+        assert_allclose(mod.prcp, ref.prcp, rtol=1e-12)
+        for o, e in zip(mod.get_daily_climate(heights, year=myr),
+                        ref.get_daily_climate(heights, year=myr)):
+            assert_allclose(o, e, rtol=1e-12, atol=1e-12)
+        self._check(mod, ref, heights, [1901, 2000])
+        assert reads == [1, 1]
+        exp = mod.get_annual_mb(heights, year=2000)
+
+        # Without daily climate file the profiles are enough for monthly
+        # and annual values
+        gdir.delete_group('climate_historical', filesuffix='_daily')
+        mod = massbalance.DailyTIModel(gdir, temp_bias=-1.2, prcp_fac=2.2,
+                                       **self.kw_model)
+        assert_allclose(mod.get_annual_mb(heights, year=2000), exp,
+                        rtol=1e-12, atol=1e-20)
+        mod.get_monthly_mb(heights, year=2000.5)
+        with pytest.raises(InvalidWorkflowError, match='does not exist'):
+            mod.get_daily_mb(heights, year=myr)
+        with pytest.raises(InvalidWorkflowError, match='does not exist'):
+            mod.years
+        assert reads == [1, 1]
+
+    def test_profiles_have_to_fit(self, gdir):
+        heights, h, w = self._heights(gdir)
+        kw = self.kw_model
+        fp = massbalance._mb_profiles_filepath(gdir)
+        fp_clim = gdir.get_filepath('climate_historical', filesuffix='_daily')
+        DailyTIModel = massbalance.DailyTIModel
+
+        # Other thresholds than the ones of the profiles
+        with pytest.raises(InvalidWorkflowError,
+                           match='temp_melt=0.0, but the model uses '
+                                 'temp_melt=-1.0'):
+            DailyTIModel(gdir, temp_melt=-1., **kw)
+        gdir.settings_filesuffix = '_daily'
+        gdir.settings['temp_all_liq'] = 3.
+        with pytest.raises(InvalidWorkflowError,
+                           match='temp_all_liq=2.0, but the model uses '
+                                 'temp_all_liq=3.0'):
+            DailyTIModel(gdir, **kw)
+        with pytest.raises(InvalidWorkflowError, match='use_leap_years'):
+            DailyTIModel(gdir, check_calib_params=False, use_leap_years=False,
+                         use_mb_profiles=True)
+        # ... which is no problem without the profiles
+        DailyTIModel(gdir, use_mb_profiles=False, **kw)
+
+        # The task has to be run for them
+        tasks.process_mb_profiles(gdir, settings_filesuffix='_daily',
+                                  temp_melt=-1.)
+        mod, ref = self._models(gdir, temp_melt=-1.)
+        assert (mod.profiles.temp_melt, mod.profiles.temp_all_liq) == (-1, 3)
+        self._check(mod, ref, heights, [1901, 2000])
+        with pytest.raises(InvalidWorkflowError, match='temp_melt'):
+            DailyTIModel(gdir, **kw)
+
+        # The stamp is the size and mtime of the local file (os.stat): it
+        # does not work for streamed groups (see the MB profile stamp issue)
+        # The climate file has changed since
+        mtime = os.path.getmtime(fp_clim)
+        os.utime(fp_clim, (mtime + 60, mtime + 60))
+        with pytest.raises(InvalidWorkflowError,
+                           match='climate file as it is now'):
+            DailyTIModel(gdir, temp_melt=-1., **kw)
+        DailyTIModel(gdir, temp_melt=-1., use_mb_profiles=False, **kw)
+        os.utime(fp_clim, (mtime, mtime))
+        DailyTIModel(gdir, temp_melt=-1., **kw)
+
+        # No profiles: the model tells what to do, and writes nothing
+        os.remove(fp)
+        with pytest.raises(InvalidWorkflowError,
+                           match='do not exist. Run `tasks.process_mb_'
+                                 'profiles'):
+            DailyTIModel(gdir, temp_melt=-1., **kw)
+        with pytest.raises(InvalidWorkflowError, match='use_mb_profiles'):
+            massbalance.MultipleFlowlineMassBalance(
+                gdir, mb_model_class=DailyTIModel,
+                use_inversion_flowlines=True, temp_melt=-1., **kw)
+        with pytest.raises(InvalidWorkflowError, match='use_mb_profiles'):
+            massbalance.ConstantMassBalance(
+                gdir, mb_model_class=DailyTIModel, y0=1985, temp_melt=-1.,
+                **kw)
+        assert glob.glob(os.path.join(gdir.dir, 'mb_profiles*')) == []
+        DailyTIModel(gdir, temp_melt=-1., use_mb_profiles=False, **kw)
+
+    def test_other_climate_files(self, gdir):
+        heights, h, w = self._heights(gdir)
+
+        # another filesuffix
+        tasks.process_gswp3_w5e5_data(gdir, daily=True, y0=2000, y1=2009,
+                                      output_filesuffix='_short')
+        tasks.process_mb_profiles(gdir, input_filesuffix='_daily_short')
+        mod, ref = self._models(gdir, input_filesuffix='_daily_short')
+        for k in ['ys', 'ye', 'ys_float', 'ye_float']:
+            assert getattr(mod, k) == getattr(ref, k)
+        assert (mod.ys, mod.ye) == (2000, 2009)
+        self._check(mod, ref, heights, [2000, 2004, 2009])
+        with pytest.raises(ValueError, match='valid time bounds'):
+            mod.get_annual_mb(heights, year=1999)
+
+        # another file, e.g. of a GCM
+        # raw time axis, so that the copy keeps it as it is
+        with gdir.open_group('climate_historical', filesuffix='_daily_short',
+                             decode_times=False) as ds:
+            ds = ds.load()
+        ds.attrs['climate_source'] = 'FAKE-GCM_ssp585'
+        gdir.write_group(ds, 'gcm_data', filesuffix='_fake_daily', mode='w')
+        with pytest.raises(InvalidWorkflowError, match='do not exist'):
+            self._models(gdir, filename='gcm_data',
+                         input_filesuffix='_fake_daily')
+        tasks.process_mb_profiles(gdir, filename='gcm_data',
+                                  input_filesuffix='_fake_daily')
+        mod, ref = self._models(gdir, filename='gcm_data',
+                                input_filesuffix='_fake_daily', repeat=True)
+        assert mod.climate_source == ref.climate_source == 'FAKE-GCM_ssp585'
+        self._check(mod, ref, heights, [2000, 2009, 2031])
+
+        # a climate file with an incomplete last year
+        with gdir.open_group('climate_historical',
+                             filesuffix='_daily_short') as ds:
+            ds = ds.isel(time=slice(0, -10)).load()
+        gdir.write_climate_file(ds.time.values, ds.prcp.values, ds.temp.values,
+                                ds.ref_hgt, ds.ref_pix_lon, ds.ref_pix_lat,
+                                source='cut', filesuffix='_daily_cut',
+                                daily=True)
+        tasks.process_mb_profiles(gdir, input_filesuffix='_daily_cut',
+                                  check_climate_data=False)
+        for use_mb_profiles in [True, False]:
+            with pytest.raises(InvalidWorkflowError,
+                               match='full calendar years'):
+                massbalance.DailyTIModel(gdir, input_filesuffix='_daily_cut',
+                                         use_mb_profiles=use_mb_profiles,
+                                         **self.kw_model)
+        mod, ref = self._models(gdir, input_filesuffix='_daily_cut',
+                                check_climate_data=False)
+        for k in ['ys', 'ye', 'ys_float', 'ye_float']:
+            assert getattr(mod, k) == getattr(ref, k)
+        assert mod.profiles is not None
+        self._check(mod, ref, heights, [2000, 2009])
+
+    def test_monthly_parameters(self, gdir):
+        # With 12 values for the temperature bias or the precipitation
+        # factor the profiles cannot be used: all is as without them
+        heights, h, w = self._heights(gdir)
+        mod, ref = self._models(gdir)
+        yrs = [1990, 2000]
+        for k, values in [('temp_bias', np.linspace(-1, 1, 12)),
+                          ('prcp_fac', np.linspace(1, 3, 12))]:
+            orig = getattr(mod, k)
+            for m in (mod, ref):
+                setattr(m, k, values)
+            assert not mod._use_profiles
+            assert not mod.has_fast_mb_series('annual')
+            assert not mod.has_fast_mb_series('monthly')
+            for yr in yrs:
+                for o, e in zip(
+                        mod.get_annual_mb(heights, year=yr, add_climate=True),
+                        ref.get_annual_mb(heights, year=yr, add_climate=True)):
+                    np.testing.assert_array_equal(o, e)
+                for o, e in zip(
+                        mod.get_monthly_mb(heights, year=yr + 0.5,
+                                           add_climate=True),
+                        ref.get_monthly_mb(heights, year=yr + 0.5,
+                                           add_climate=True)):
+                    np.testing.assert_array_equal(o, e)
+            np.testing.assert_array_equal(
+                mod.get_annual_mb_series(heights, yrs),
+                ref.get_annual_mb_series(heights, yrs))
+            np.testing.assert_array_equal(
+                mod.get_specific_mb(h, w, year=yrs),
+                ref.get_specific_mb(h, w, year=yrs))
+            # with a single value the profiles are used again
+            for m in (mod, ref):
+                setattr(m, k, orig)
+            assert mod._use_profiles
+            assert mod.has_fast_mb_series('annual')
+            self._check(mod, ref, heights, yrs)
+
+    def test_series_cache(self, gdir):
+        # The climate of the last series is remembered: same results,
+        # bit for bit
+        heights, h, w = self._heights(gdir)
+        fls = gdir.read_store('inversion_flowlines')
+        DailyTIModel = massbalance.DailyTIModel
+        years = np.arange(1980, 2000)
+        myears = massbalance._hydro_year_monthly_floatyears(
+            np.arange(1990, 1995), 10).ravel()
+
+        # The size is the one of the keyword, the settings or the
+        # parameter file
+        assert cfg.PARAMS['mb_series_cache_size'] == 32
+        assert cfg.PARAMS['mb_series_cache_max_mb'] == 10
+        mod = DailyTIModel(gdir, **self.kw_model)
+        assert mod.mb_series_cache_size == 32
+        ref = DailyTIModel(gdir, mb_series_cache_size=0, **self.kw_model)
+        assert ref.mb_series_cache_size == 0
+        gdir.settings['mb_series_cache_size'] = 4
+        small = DailyTIModel(gdir, **self.kw_model)
+        assert small.mb_series_cache_size == 4
+
+        # count the interpolations
+        counts = {}
+        for name, m in [('mod', mod), ('small', small), ('ref', ref)]:
+            counts[name] = []
+            for fname in ['get_annual_series', 'get_monthly_series']:
+                def count(*args, _f=getattr(m.profiles, fname),
+                          _c=counts[name]):
+                    _c.append(1)
+                    return _f(*args)
+                setattr(m.profiles, fname, count)
+
+        def call_all(m):
+            return [m.get_annual_mb_series(heights, years),
+                    m.get_monthly_mb_series(heights, myears),
+                    m.get_specific_mb(h, w, year=years),
+                    m.get_specific_mb(fls=fls, year=myears,
+                                      time_resolution='monthly')]
+
+        # A long random sequence of parameters, with temperature biases
+        # which come back
+        rng = np.random.default_rng(0)
+        for i in range(60):
+            params = dict(melt_f=rng.uniform(2, 10),
+                          prcp_fac=rng.uniform(0.5, 4),
+                          temp_bias=rng.choice([-2., 0., 0.5, 1.7, 3.]),
+                          bias=rng.choice([0., 100.]))
+            for m in (mod, small, ref):
+                for k, v in params.items():
+                    setattr(m, k, v)
+            exp = call_all(ref)
+            for m in (mod, small):
+                for o, e in zip(call_all(m), exp):
+                    np.testing.assert_array_equal(o, e)
+        # one interpolation per flowline, resolution and temperature bias
+        n_keys = 5 * (2 + 1 + len(fls))
+        assert len(counts['mod']) == n_keys
+        assert len(counts['ref']) == 60 * (2 + 1 + len(fls))
+        # never more than asked for: the oldest ones are forgotten
+        assert len(mod._mb_series_cache) == n_keys <= 32
+        assert len(small._mb_series_cache) == 4
+        assert ref._mb_series_cache == {}
+        n = len(counts['small'])
+        for i in range(3):
+            small.get_annual_mb_series(heights, years[:5])
+        assert len(counts['small']) == n + 1
+        assert len(small._mb_series_cache) == 4
+
+        # What is remembered cannot be changed, and does not change
+        key = list(mod._mb_series_cache)[0]
+        copies = [a.copy() for a in mod._mb_series_cache[key]]
+        for a in mod._mb_series_cache[key]:
+            assert not a.flags.writeable
+            with pytest.raises(ValueError, match='read-only'):
+                a[0, 0] = 1
+        mod.melt_f = 3.3
+        call_all(mod)
+        for a, c in zip(mod._mb_series_cache[key], copies):
+            np.testing.assert_array_equal(a, c)
+
+        # It is not copied or stored with the model
+        import pickle
+        orig = DailyTIModel(gdir, mb_series_cache_size=32, **self.kw_model)
+        exp = orig.get_annual_mb_series(heights, years)
+        assert len(orig._mb_series_cache) == 1
+        for new in [copy.deepcopy(orig), pickle.loads(pickle.dumps(orig))]:
+            assert new._mb_series_cache == {}
+            assert new.mb_series_cache_size == 32
+            np.testing.assert_array_equal(
+                new.get_annual_mb_series(heights, years), exp)
+            assert len(new._mb_series_cache) == 1
+        assert len(orig._mb_series_cache) == 1
+
+        # Large series are not remembered: many heights (as with 2D
+        # data) for many years
+        many = np.linspace(2000, 3500, 40000)
+        n = len(counts['mod'])
+        out = mod.get_annual_mb_series(many, years)
+        mod.get_annual_mb_series(many[:100], years)
+        assert len(mod._mb_series_cache) == n_keys + 1
+        np.testing.assert_array_equal(mod.get_annual_mb_series(many, years),
+                                      out)
+        assert len(counts['mod']) == n + 3
+        # the limit can be changed
+        ref = DailyTIModel(gdir, mb_series_cache_size=0, **self.kw_model)
+        # ... for all entries together: here there is room for two
+        nbytes = 2 * 8 * len(heights) * len(years)
+        gdir.settings['mb_series_cache_max_mb'] = 2.5 * nbytes / 1e6
+        two = DailyTIModel(gdir, mb_series_cache_size=32, **self.kw_model)
+        for temp_bias in [0., 1., 2., 3., 2.]:
+            two.temp_bias = temp_bias
+            ref.temp_bias = temp_bias
+            np.testing.assert_array_equal(
+                two.get_annual_mb_series(heights, years),
+                ref.get_annual_mb_series(heights, years))
+        assert [k[1] for k in two._mb_series_cache] == [2., 3.]
+        # one which needs more than half of it leaves room for itself only
+        two.get_annual_mb_series(np.append(heights, heights), years)
+        assert len(two._mb_series_cache) == 1
+        ref.temp_bias = 0.
+        gdir.settings['mb_series_cache_max_mb'] = 0.001
+        tiny = DailyTIModel(gdir, **self.kw_model)
+        np.testing.assert_array_equal(
+            tiny.get_annual_mb_series(heights, years),
+            ref.get_annual_mb_series(heights, years))
+        assert tiny._mb_series_cache == {}
+        gdir.settings['mb_series_cache_max_mb'] = 100
+        large = DailyTIModel(gdir, **self.kw_model)
+        np.testing.assert_array_equal(
+            large.get_annual_mb_series(many, years),
+            ref.get_annual_mb_series(many, years))
+        assert len(large._mb_series_cache) == 1
+
+        # Without profiles, and with 12 monthly parameters, there is
+        # nothing to remember
+        days = DailyTIModel(gdir, use_mb_profiles=False, **self.kw_model)
+        days.get_annual_mb_series(heights, years[:2])
+        assert days._mb_series_cache == {}
+        n = len(mod._mb_series_cache)
+        mod.temp_bias = np.linspace(-1, 1, 12)
+        mod.get_annual_mb_series(heights, years[:2])
+        assert len(mod._mb_series_cache) == n
+
+    def test_wrapper_models(self, gdir):
+        # the constant climate is for the heights of the glacier only
+        heights, w = gdir.get_inversion_flowline_hw()
+        h = heights
+        without = partial(massbalance.DailyTIModel, use_mb_profiles=False)
+        kw_smb = dict(rtol=1e-9, atol=1e-6)
+
+        for cls, kw in [(massbalance.ConstantMassBalance, dict(y0=1985)),
+                        (massbalance.RandomMassBalance,
+                         dict(y0=1985, seed=3))]:
+            mod = cls(gdir, mb_model_class=massbalance.DailyTIModel,
+                      **kw, **self.kw_model)
+            ref = cls(gdir, mb_model_class=without, **kw, **self.kw_model)
+            assert mod.mbmod.profiles is not None
+            assert ref.mbmod.profiles is None
+            for temp_bias in [0, 1.5]:
+                mod.temp_bias = temp_bias
+                ref.temp_bias = temp_bias
+                for yr in [0, 5, 20.5]:
+                    assert_allclose(mod.get_annual_mb(heights, year=yr),
+                                    ref.get_annual_mb(heights, year=yr),
+                                    **self.kw_mb)
+                    assert_allclose(mod.get_monthly_mb(heights, year=yr),
+                                    ref.get_monthly_mb(heights, year=yr),
+                                    **self.kw_mb)
+                    for o, e in zip(mod.get_annual_climate(heights, year=yr),
+                                    ref.get_annual_climate(heights, year=yr)):
+                        assert_allclose(o, e, **self.kw_clim)
+                assert_allclose(mod.get_specific_mb(h, w, year=np.arange(5)),
+                                ref.get_specific_mb(h, w, year=np.arange(5)),
+                                **kw_smb)
+            assert not mod.mbmod._climate_series_loaded
+
+            mod = massbalance.UncertainMassBalance(
+                mod, rdn_bias_seed=1, rdn_prcp_fac_seed=2,
+                rdn_temp_bias_seed=3)
+            ref = massbalance.UncertainMassBalance(
+                ref, rdn_bias_seed=1, rdn_prcp_fac_seed=2,
+                rdn_temp_bias_seed=3)
+            assert_allclose(mod.get_specific_mb(h, w, year=np.arange(10)),
+                            ref.get_specific_mb(h, w, year=np.arange(10)),
+                            **kw_smb)
+
+    def test_multiple_flowlines(self, gdir):
+        fls = gdir.read_store('inversion_flowlines')
+        assert len(fls) > 1
+        mod = massbalance.MultipleFlowlineMassBalance(
+            gdir, fls=fls, mb_model_class=massbalance.DailyTIModel,
+            **self.kw_model)
+        ref = massbalance.MultipleFlowlineMassBalance(
+            gdir, fls=fls, mb_model_class=massbalance.DailyTIModel,
+            use_mb_profiles=False, **self.kw_model)
+        assert mod.has_fast_mb_series('annual')
+        assert not ref.has_fast_mb_series('annual')
+
+        kw_smb = dict(rtol=1e-9, atol=1e-6)
+        years = np.arange(1990, 2000)
+        assert_allclose(mod.get_specific_mb(year=years),
+                        ref.get_specific_mb(year=years), **kw_smb)
+        myears = massbalance._hydro_year_monthly_floatyears([1995, 1996], 10)
+        assert_allclose(
+            mod.get_specific_mb(year=myears.ravel(),
+                                time_resolution='monthly'),
+            ref.get_specific_mb(year=myears.ravel(),
+                                time_resolution='monthly'), **kw_smb)
+        for i, fl in enumerate(fls):
+            assert_allclose(mod.get_annual_mb(fl.surface_h, year=1995,
+                                              fl_id=i),
+                            ref.get_annual_mb(fl.surface_h, year=1995,
+                                              fl_id=i), **self.kw_mb)
+            assert_allclose(mod.get_monthly_mb(fl.surface_h, year=1995.5,
+                                               fl_id=i),
+                            ref.get_monthly_mb(fl.surface_h, year=1995.5,
+                                               fl_id=i), **self.kw_mb)
+        mod.temp_bias = 1.
+        ref.temp_bias = 1.
+        assert_allclose(mod.get_specific_mb(year=years),
+                        ref.get_specific_mb(year=years), **kw_smb)
+        assert not any(m._climate_series_loaded
+                       for m in mod.flowline_mb_models)
+
+    @pytest.mark.slow
+    def test_calibration(self, gdir):
+        without = partial(massbalance.DailyTIModel, use_mb_profiles=False)
+        models = [('_daily', partial(massbalance.DailyTIModel,
+                                     use_mb_profiles=True)),
+                  ('_daily_ref', without)]
+        mbdf = gdir.get_ref_mb_data()['ANNUAL_BALANCE']
+        ref_mb_period = f'{mbdf.index[0]}-01-01_{mbdf.index[-1] + 1}-01-01'
+        params = ['melt_f', 'prcp_fac', 'temp_bias']
+
+        # to a mean mass balance, with one and with three parameters
+        for kwargs in [dict(), dict(calibrate_param1='prcp_fac',
+                                    calibrate_param2='melt_f',
+                                    calibrate_param3='temp_bias')]:
+            out = []
+            for sfx, cls in models:
+                ModelSettings(gdir, filesuffix=sfx, parent_filesuffix='')
+                out.append(massbalance.mb_calibration_from_scalar_mb(
+                    gdir, settings_filesuffix=sfx,
+                    observations_filesuffix=sfx, overwrite_gdir=True,
+                    ref_mb=mbdf.mean(), ref_mb_period=ref_mb_period,
+                    mb_model_class=cls, **kwargs))
+            for k in params:
+                assert_allclose(out[0][k], out[1][k], rtol=1e-7, atol=1e-9)
+            assert (out[0]['mb_global_params'] ==
+                    out[1]['mb_global_params'])
+        # the calibrated model does not complain
+        massbalance.DailyTIModel(gdir, settings_filesuffix='_daily',
+                                 use_mb_profiles=True)
+
+        # to the annual mass balance of hydrological years. The optimiser
+        # is iterative: round-off differences can change its path
+        for calibrate_params in [('melt_f',), ('melt_f', 'prcp_fac')]:
+            out = [massbalance.mb_calibration_to_rmsd(
+                gdir, settings_filesuffix='_daily', ref_df=mbdf,
+                calibrate_params=calibrate_params, mb_model_class=cls,
+                write_to_gdir=False, optimisation_kwargs={'seed': 42})
+                for _, cls in models]
+            assert_allclose(out[0]['rmsd'], out[1]['rmsd'], rtol=1e-6)
+            for k in params:
+                assert_allclose(out[0][k], out[1][k], rtol=1e-4, atol=1e-6)
+
+        # With and without the cache of the series the optimiser sees the
+        # same numbers: identical results
+        with_cache = partial(massbalance.DailyTIModel, use_mb_profiles=True)
+        no_cache = partial(with_cache, mb_series_cache_size=0)
+        out = [massbalance.mb_calibration_to_rmsd(
+            gdir, settings_filesuffix='_daily', ref_df=mbdf,
+            calibrate_params=('melt_f', 'prcp_fac'), mb_model_class=cls,
+            write_to_gdir=False, optimisation_kwargs={'seed': 42})
+            for cls in (with_cache, no_cache)]
+        for k in params + ['rmsd']:
+            assert out[0][k] == out[1][k]
+
+        # With 2D heights as well, as long as the series are small enough
+        # to be remembered
+        def calibrate_2d(cls):
+            return massbalance.mb_calibration_from_scalar_mb(
+                gdir, settings_filesuffix='_daily',
+                observations_filesuffix='_daily', overwrite_gdir=True,
+                ref_mb=mbdf.mean(), ref_mb_period=ref_mb_period,
+                mb_model_class=cls, use_2d_mb=True, return_mb_model=True)
+
+        df, mod = calibrate_2d(with_cache)
+        assert len(mod._mb_series_cache) > 0
+        df_ref, mod = calibrate_2d(no_cache)
+        assert mod._mb_series_cache == {}
+        gdir.settings_filesuffix = '_daily'
+        gdir.settings['mb_series_cache_max_mb'] = 0.1
+        df_max, mod = calibrate_2d(with_cache)
+        assert mod._mb_series_cache == {}
+        for k in params:
+            assert df[k] == df_ref[k] == df_max[k]
+
+    @pytest.mark.slow
+    def test_runs_and_tasks(self, gdir):
+        without = partial(massbalance.DailyTIModel, use_mb_profiles=False)
+        models = [('_profiles', partial(massbalance.DailyTIModel,
+                                        use_mb_profiles=True)),
+                  ('_days', without)]
+        init_present_time_glacier(gdir)
+        kw = dict(settings_filesuffix='_daily',
+                  climate_input_filesuffix='_daily')
+        gdir.settings_filesuffix = '_daily'
+        gdir.settings['store_model_geometry'] = True
+        # the daily model has another temp_melt than the calibration
+        mbdf = gdir.get_ref_mb_data()['ANNUAL_BALANCE']
+        massbalance.mb_calibration_from_scalar_mb(
+            gdir, settings_filesuffix='_daily',
+            observations_filesuffix='_daily', overwrite_gdir=True,
+            ref_mb=mbdf.mean(),
+            ref_mb_period=f'{mbdf.index[0]}-01-01_{mbdf.index[-1] + 1}-01-01',
+            mb_model_class=massbalance.DailyTIModel)
+        # the settings still ask for the profiles
+        assert gdir.settings['use_mb_profiles'] is True
+
+        def atol(vn):
+            # The mass balance agrees to round-off (see the other tests),
+            # but the dynamical model amplifies round-off: on this glacier,
+            # a relative change of 1e-14 of the mass balance changes the
+            # output by up to 2e4 m3 (volume), 2e3 m2 (area), 2e7 kg (mass),
+            # 1e6 kg (all hydrological fluxes, whatever their size) and
+            # 3e-4 K (temperature on the glacier) within 10 to 40 years.
+            # With the profiles the differences are of the same size. The
+            # tolerances are about ten times these values.
+            if vn.startswith('temp'):
+                return 3e-3
+            if vn.startswith('length'):
+                # no difference found, but it changes by grid points
+                return 200
+            if 'area' in vn:
+                return 2e4
+            if vn.startswith('mass'):
+                return 2e8
+            if vn.startswith(('volume', 'calving')):
+                return 2e5
+            return 1e7
+
+        def compare(filename, output_filesuffix):
+            out = []
+            for sfx, _ in models:
+                fp = gdir.get_filepath(filename,
+                                       filesuffix=output_filesuffix + sfx)
+                with xr.open_dataset(fp) as ds:
+                    out.append(ds.load())
+            assert len(out[0].data_vars) > 3
+            for vn in out[0].data_vars:
+                if out[0][vn].dtype.kind != 'f':
+                    continue
+                v0, v1 = out[0][vn].values, out[1][vn].values
+                if np.all(np.isnan(v1)):
+                    assert np.all(np.isnan(v0)), vn
+                    continue
+                assert_allclose(v0, v1, rtol=0, atol=atol(vn), err_msg=vn)
+
+        # dynamic runs, with annual and monthly mass balance updates
+        for sfx, cls in models:
+            tasks.run_from_climate_data(gdir, mb_model_class=cls,
+                                        ys=1980, ye=2020,
+                                        output_filesuffix='_annual' + sfx,
+                                        **kw)
+            tasks.run_from_climate_data(gdir, mb_model_class=cls,
+                                        ys=2000, ye=2010,
+                                        mb_elev_feedback='monthly',
+                                        store_monthly_step=True,
+                                        output_filesuffix='_monthly' + sfx,
+                                        **kw)
+            tasks.run_with_hydro(gdir, run_task=run_from_climate_data,
+                                 mb_model_class=cls, ys=2000, ye=2010,
+                                 store_monthly_hydro=True,
+                                 output_filesuffix='_hydro' + sfx, **kw)
+        compare('model_diagnostics', '_annual')
+        compare('model_diagnostics', '_monthly')
+        compare('model_diagnostics', '_hydro')
+
+        # the mass balance tasks, also with multiprocessing
+        out = [massbalance.fixed_geometry_mass_balance(
+            gdir, mb_model_class=cls, **kw) for _, cls in models]
+        assert_allclose(out[0], out[1], rtol=1e-9, atol=1e-6)
+        ela = [massbalance.compute_ela(
+            gdir, mb_model_class=cls, ys=1990, ye=2000, **kw)
+            for _, cls in models]
+        assert_allclose(ela[0], ela[1], atol=1e-3)
+
+        cfg.PARAMS['use_multiprocessing'] = True
+        cfg.PARAMS['mp_processes'] = 2
+        workflow.execute_entity_task(tasks.process_mb_profiles, [gdir])
+        out_mp = workflow.execute_entity_task(
+            tasks.fixed_geometry_mass_balance, [gdir],
+            mb_model_class=massbalance.DailyTIModel, **kw)[0]
+        cfg.PARAMS['use_multiprocessing'] = False
+        assert_allclose(out_mp, out[0], rtol=1e-12)
+
+
+@pytest.mark.test_env("models_mb")
+class TestLocalMBFactors:
+    """The local factors of the flowlines (solid precipitation and melt
+    factor) and their use by the temperature index models."""
+
+    names = centerlines.LOCAL_FACTOR_NAMES
+    # settings with both factors switched on
+    sfx = '_local'
+    yr = 1990
+
+    @pytest.fixture(scope='class')
+    def gdir(self, hef_elev_gdir):
+        """The class copy with dummy factors in gridded_data (there is no
+        such data in the shop yet), binned to the elevation band flowline.
+        Adds the daily climate data and the settings of the tests."""
+        gdir = hef_elev_gdir
+
+        # Without data there are no factors
+        for fl in (gdir.read_store('inversion_flowlines') +
+                   gdir.read_store('model_flowlines')):
+            assert fl.local_prcp_factors is None
+            assert fl.local_melt_f_factors is None
+
+        with gdir.open_group('gridded_data') as ds:
+            topo = ds['topo_smoothed'].values
+            mask = ds['glacier_mask'].values == 1
+        zmin, zmax = topo[mask].min(), topo[mask].max()
+        x = (topo - zmin) / (zmax - zmin)
+        dims = ('y', 'x')
+        factors = xr.Dataset({
+            # more snow at the top (avalanches): 0.8 to 1.6
+            self.names[0]: (dims, (0.8 + 0.8 * x).astype('f4')),
+            # less melt at the tongue (debris), nothing known at the top
+            self.names[1]: (dims, np.where(x < 0.5, 0.4 + x,
+                                           np.nan).astype('f4')),
+        })
+        gdir.write_group(factors, 'gridded_data')
+
+        # The total of a factor is never preserved (the default here)
+        tasks.elevation_band_flowline(gdir, bin_variables=list(self.names))
+        # No bin_variables here: the standard names are found in the table
+        tasks.fixed_dx_elevation_band_flowline(gdir)
+        tasks.init_present_time_glacier(gdir)
+
+        tasks.process_gswp3_w5e5_data(gdir, daily=True)
+        gdir.create_new_settings(self.sfx, parent_filesuffix='',
+                                 data={'use_local_prcp_factors': True,
+                                       'use_local_melt_f_factors': True})
+        return gdir
+
+    @staticmethod
+    def _model(cl, gdir, sfx='', **kwargs):
+        """The model (not checked against the calibration) and the model
+        flowlines."""
+        mb = cl(gdir, settings_filesuffix=sfx, check_calib_params=False,
+                **kwargs)
+        return mb, gdir.read_store('model_flowlines')
+
+    def test_flowlines(self, gdir):
+        df = pd.read_csv(gdir.get_filepath('elevation_band_flowline'),
+                         index_col=0)
+        fl = gdir.read_store('inversion_flowlines')[0]
+        for name in self.names:
+            fac = getattr(fl, name)
+            assert fac.shape == (fl.nx,)
+            assert np.all(np.isfinite(fac))
+            # Same area weighted mean as on the bands, which is the mean of
+            # the pixels of the glacier with 1 where there is no data
+            # (their total is not preserved, whatever is asked for)
+            assert df[name].notnull().all()
+            with gdir.open_group('gridded_data') as ds:
+                mask = ds['glacier_mask'].values == 1
+                pix = ds[name].values.astype(float)[mask]
+            pix = np.where(np.isfinite(pix), pix, 1)
+            assert_allclose(np.average(df[name], weights=df['area']),
+                            pix.mean())
+            assert_allclose(np.average(fac, weights=fl.widths), pix.mean())
+        assert_allclose(fl.local_prcp_factors[[0, -1]], [1.6, 0.8], atol=0.05)
+        assert fl.local_prcp_factors[0] > fl.local_prcp_factors[-1]
+        # (the melt factor has no data on the upper half of the glacier)
+        assert (pix == 1).sum() > 100
+        assert_allclose(fl.local_melt_f_factors[0], 1, atol=0.01)
+        assert_allclose(fl.local_melt_f_factors[-1], 0.4, atol=0.05)
+
+        # A constant factor stays what it is, although the area of the
+        # flowline (RGI) is not the one of the bands
+        dfc = df.copy()
+        dfc[self.names[0]] = 1.3
+        dis = centerlines._fixed_dx_points(dfc, fl.dx_meter)
+        out = centerlines._local_factors_on_fixed_dx(dfc, dis, fl.widths_m)
+        assert_allclose(out[self.names[0]], 1.3)
+        dfc[self.names[0]] = -1
+        with pytest.raises(InvalidParamsError, match='not negative'):
+            centerlines._local_factors_on_fixed_dx(dfc, dis, fl.widths_m)
+
+        # The model flowlines carry them, with 1 on the downstream line
+        mfl = gdir.read_store('model_flowlines')[0]
+        assert mfl.nx > fl.nx
+        for name in self.names:
+            assert_allclose(getattr(mfl, name)[:fl.nx], getattr(fl, name))
+            assert np.all(getattr(mfl, name)[fl.nx:] == 1)
+
+        # And so do the geometry files of the runs
+        ds = mfl.to_geometry_dataset()
+        mfl_back = flowline_from_dataset(ds)
+        for name in self.names:
+            assert_allclose(getattr(mfl_back, name), getattr(mfl, name))
+        mfl.local_melt_f_factors = None
+        ds = mfl.to_geometry_dataset()
+        assert self.names[1] not in ds
+        mfl_back = flowline_from_dataset(ds)
+        assert mfl_back.local_melt_f_factors is None
+        assert_allclose(mfl_back.local_prcp_factors, mfl.local_prcp_factors)
+
+        # Factors binned after the flowline was computed (e.g. add-ons to
+        # the pre-processed directories): the same, and nothing else changes
+        fls_none = gdir.read_store('inversion_flowlines')
+        ref_mb = fls_none[0].apparent_mb
+        for name in self.names:
+            setattr(fls_none[0], name, None)
+        gdir.write_store(fls_none, 'inversion_flowlines')
+        tasks.bin_gridded_variables(gdir, bin_variables=list(self.names))
+        assert gdir.read_store('inversion_flowlines')[0].local_prcp_factors is None
+        tasks.local_factors_to_flowlines(gdir)
+        fl_new = gdir.read_store('inversion_flowlines')[0]
+        odf = pd.read_csv(gdir.get_filepath('elevation_band_flowline',
+                                            filesuffix='_fixed_dx'),
+                          index_col=0)
+        for name in self.names:
+            assert_allclose(getattr(fl_new, name), getattr(fl, name))
+            # the table of the fixed dx flowline has the same values
+            assert_allclose(odf[name], getattr(fl, name))
+        assert_allclose(fl_new.widths, fl.widths)
+        if ref_mb is None:
+            assert fl_new.apparent_mb is None
+        else:
+            assert_allclose(fl_new.apparent_mb, ref_mb)
+
+        # Stores written before the factors existed can be read
+        from oggm.utils import transcoder
+        assert transcoder._OPTIONAL_ATTRS == self.names
+        assert (list(massbalance.LOCAL_FACTOR_SWITCHES) ==
+                ['use_local_prcp_factors', 'use_local_melt_f_factors'])
+        arrays, meta = transcoder.encode_npz([fl], 'inversion_flowlines')
+        for name in self.names:
+            del meta['root']['items'][0]['fields'][name]
+        fl_old = transcoder.decode_npz(arrays, meta, 'inversion_flowlines')[0]
+        assert fl_old.local_prcp_factors is None
+        assert fl_old.local_melt_f_factors is None
+
+    @pytest.mark.parametrize("cl", [massbalance.MonthlyTIModel,
+                                    massbalance.DailyTIModel])
+    @pytest.mark.parametrize("gradients", [False, True])
+    def test_mb(self, gdir, cl, gradients):
+        kwargs = {}
+        if gradients:
+            # together with the precipitation and temperature gradients
+            kwargs = dict(prcp_default_gradient=3e-4,
+                          temp_default_gradient=-0.005)
+        ref, fls = self._model(cl, gdir, **kwargs)
+        mb, _ = self._model(cl, gdir, sfx=self.sfx, **kwargs)
+        assert not ref.use_local_prcp_factors
+        assert not ref.use_local_melt_f_factors
+        assert mb.use_local_prcp_factors and mb.use_local_melt_f_factors
+        fl = fls[0]
+        h = fl.surface_h
+        f_p, f_m = fl.local_prcp_factors, fl.local_melt_f_factors
+        kw = dict(fl_id=0, fls=fls)
+
+        methods = [('get_annual_mb', self.yr, mb.sec_in_year(self.yr), 1),
+                   ('get_monthly_mb', self.yr + 6.5 / 12,
+                    mb.sec_in_month(self.yr + 6.5 / 12), 12)]
+        if is_daily_model(cl):
+            methods.append(('get_daily_mb', self.yr + 0.5, cfg.SEC_IN_DAY,
+                            mb.days_in_year(self.yr)))
+        for name, yr, seconds, nbias in methods:
+            # Switched off: the flowlines change nothing
+            out_ref = getattr(ref, name)(h, year=yr, add_climate=True)
+            out = getattr(ref, name)(h, year=yr, add_climate=True, **kw)
+            for a, b in zip(out, out_ref):
+                np.testing.assert_array_equal(a, b)
+
+            # Switched on, but heights only: no factors either
+            out = getattr(mb, name)(h, year=yr, add_climate=True)
+            for a, b in zip(out, out_ref):
+                np.testing.assert_array_equal(a, b)
+
+            # With the flowlines: the equation with the two factors
+            _, t, tmelt, prcp, prcpsol = out_ref
+            out = getattr(mb, name)(h, year=yr, add_climate=True, **kw)
+            expected = (f_p * prcpsol - f_m * mb.melt_f * tmelt -
+                        mb.bias / nbias) / seconds / mb.ice_density
+            assert_allclose(out[0], expected, rtol=1e-10, atol=1e-18)
+            assert_allclose(getattr(mb, name)(h, year=yr, **kw), out[0])
+            assert np.abs(out[0] - out_ref[0]).max() > 1e-9
+            # The climate: the snow which the mass balance gets, the same
+            # rain and the same temperatures
+            np.testing.assert_array_equal(out[1], t)
+            np.testing.assert_array_equal(out[2], tmelt)
+            assert_allclose(out[4], f_p * prcpsol, rtol=1e-12)
+            assert_allclose(out[3] - out[4], prcp - prcpsol, atol=1e-9)
+
+        # The series and the specific mass balance
+        years = np.arange(self.yr, self.yr + 3)
+        loop = np.stack([mb.get_annual_mb(h, year=y, **kw) for y in years],
+                        axis=-1)
+        assert_allclose(mb.get_annual_mb_series(h, years, **kw), loop,
+                        rtol=1e-10, atol=1e-18)
+        months = self.yr + (np.arange(24) + 0.5) / 12
+        loop = np.stack([mb.get_monthly_mb(h, year=y, **kw) for y in months],
+                        axis=-1)
+        assert_allclose(mb.get_monthly_mb_series(h, months, **kw), loop,
+                        rtol=1e-10, atol=1e-18)
+        smb = mb.get_specific_mb(fls=fls, year=years)
+        w = np.where(fl.thick > 0, fl.widths, 0)
+        expected = [np.average(mb.get_annual_mb(h, year=y, **kw), weights=w) *
+                    mb.sec_in_year(y) * mb.ice_density for y in years]
+        assert_allclose(smb, expected, rtol=1e-10)
+        smb_ref = ref.get_specific_mb(fls=fls, year=years)
+        assert np.abs(smb - smb_ref).min() > 1
+        assert_allclose(mb.get_specific_mb(h, w, year=years), smb_ref)
+
+        # The heights have to be the grid points of the flowline
+        with pytest.raises(InvalidParamsError, match='grid points'):
+            mb.get_annual_mb(h[:-1], year=self.yr, **kw)
+
+        # A flowline without factors, or with one of them only
+        fls_one = copy.deepcopy(fls)
+        fls_one[0].local_prcp_factors = None
+        out = mb.get_annual_mb(h, year=self.yr, add_climate=True,
+                               fl_id=0, fls=fls_one)
+        _, t, tmelt, prcp, prcpsol = ref.get_annual_mb(h, year=self.yr,
+                                                       add_climate=True)
+        expected = ((prcpsol - f_m * mb.melt_f * tmelt - mb.bias) /
+                    mb.sec_in_year(self.yr) / mb.ice_density)
+        assert_allclose(out[0], expected, rtol=1e-10, atol=1e-18)
+        np.testing.assert_array_equal(out[4], prcpsol)
+        fls_one[0].local_melt_f_factors = None
+        np.testing.assert_array_equal(
+            mb.get_annual_mb(h, year=self.yr, fl_id=0, fls=fls_one),
+            ref.get_annual_mb(h, year=self.yr))
+
+    def test_switches(self, gdir):
+        # One switch only, as argument of the settings
+        gdir.create_new_settings('_local_prcp', parent_filesuffix='',
+                                 data={'use_local_prcp_factors': True})
+        cl = massbalance.MonthlyTIModel
+        ref, fls = self._model(cl, gdir)
+        mb, _ = self._model(cl, gdir, sfx='_local_prcp')
+        assert mb.use_local_prcp_factors and not mb.use_local_melt_f_factors
+        fl = fls[0]
+        h = fl.surface_h
+        _, _, tmelt, _, prcpsol = ref.get_annual_mb(h, year=self.yr,
+                                                    add_climate=True)
+        expected = ((fl.local_prcp_factors * prcpsol - mb.melt_f * tmelt -
+                     mb.bias) / mb.sec_in_year(self.yr) / mb.ice_density)
+        assert_allclose(mb.get_annual_mb(h, year=self.yr, fl_id=0, fls=fls),
+                        expected, rtol=1e-10, atol=1e-18)
+
+        # The global switch
+        cfg.PARAMS['use_local_melt_f_factors'] = True
+        try:
+            mb, _ = self._model(cl, gdir)
+            assert mb.use_local_melt_f_factors
+            assert not mb.use_local_prcp_factors
+        finally:
+            cfg.PARAMS['use_local_melt_f_factors'] = False
+
+        # They are part of the calibration: the default settings were
+        # calibrated without factors
+        with pytest.raises(InvalidWorkflowError, match='use_local_prcp_fac'):
+            cl(gdir, settings_filesuffix=self.sfx)
+        assert 'use_local_prcp_factors: True' in repr(mb.__class__(
+            gdir, settings_filesuffix=self.sfx, check_calib_params=False))
+
+    def test_wrappers(self, gdir):
+        cl = massbalance.MonthlyTIModel
+        mb, fls = self._model(cl, gdir, sfx=self.sfx)
+        ref, _ = self._model(cl, gdir)
+        fl = fls[0]
+        h = fl.surface_h
+        kw = dict(fl_id=0, fls=fls)
+        expected = mb.get_annual_mb(h, year=self.yr, **kw)
+
+        # One model per flowline: the flowline of the call is passed on
+        mmb = massbalance.MultipleFlowlineMassBalance(
+            gdir, fls=fls, settings_filesuffix=self.sfx,
+            check_calib_params=False)
+        assert_allclose(mmb.get_annual_mb(h, year=self.yr, **kw), expected)
+        assert_allclose(mmb.get_annual_mb_on_flowlines(year=self.yr)[2],
+                        expected)
+        years = np.arange(self.yr, self.yr + 3)
+        assert_allclose(mmb.get_specific_mb(year=years),
+                        mb.get_specific_mb(fls=fls, year=years))
+        # The ELA is the one of the climatic mass balance
+        mmb_ref = massbalance.MultipleFlowlineMassBalance(
+            gdir, fls=fls, check_calib_params=False)
+        assert_allclose(mmb.get_ela(year=years), mmb_ref.get_ela(year=years))
+        assert_allclose(mb.get_ela(year=self.yr, **kw),
+                        ref.get_ela(year=self.yr))
+
+        # The 2D calibration has no flowlines: not with the factors
+        assert 'heights' in massbalance._calibration_geometry(gdir, cl, True)
+        gdir.settings_filesuffix = self.sfx
+        try:
+            with pytest.raises(InvalidWorkflowError, match='use_2d_mb'):
+                massbalance._calibration_geometry(gdir, cl, True)
+            assert 'fls' in massbalance._calibration_geometry(gdir, cl, False)
+        finally:
+            gdir.settings_filesuffix = ''
+
+        # Random climate: the model of the year
+        rmb = massbalance.RandomMassBalance(
+            gdir, y0=self.yr, halfsize=5, seed=1,
+            settings_filesuffix=self.sfx, check_calib_params=False)
+        ryr = rmb.get_state_yr(0)
+        assert_allclose(rmb.get_annual_mb(h, year=0, **kw),
+                        mb.get_annual_mb(h, year=ryr, **kw))
+
+        # Constant climate: the factors come after the interpolation
+        halfsize = 5
+        years = np.arange(self.yr - halfsize, self.yr + halfsize + 1)
+        cmb = massbalance.ConstantMassBalance(
+            gdir, y0=self.yr, halfsize=halfsize,
+            settings_filesuffix=self.sfx, check_calib_params=False)
+        cmb_ref = massbalance.ConstantMassBalance(
+            gdir, y0=self.yr, halfsize=halfsize, check_calib_params=False)
+        np.testing.assert_array_equal(cmb.get_annual_mb(h),
+                                      cmb_ref.get_annual_mb(h))
+        # the ELA of the wrappers ignores the flowlines as well
+        assert_allclose(cmb.get_ela(**kw), cmb_ref.get_ela())
+        assert_allclose(rmb.get_ela(year=0, **kw), mb.get_ela(year=ryr))
+        expected = np.mean([mb.get_annual_mb(h, year=y, **kw)
+                            for y in years], axis=0)
+        out = cmb.get_annual_mb(h, **kw)
+        scale = np.abs(expected).max()
+        assert_allclose(out, expected, atol=scale * 2e-3)
+        assert np.abs(out - cmb_ref.get_annual_mb(h)).max() > scale * 0.05
+        mo = self.yr + 6.5 / 12
+        expected = np.mean([mb.get_monthly_mb(h, year=y + 6.5 / 12, **kw)
+                            for y in years], axis=0)
+        assert_allclose(cmb.get_monthly_mb(h, year=mo, **kw), expected,
+                        atol=np.abs(expected).max() * 2e-3)
+        # ... also for the climate, and again after a change of the model
+        out = cmb.get_annual_mb(h, add_climate=True, **kw)
+        out_ref = cmb.get_annual_mb(h, add_climate=True)
+        assert_allclose(out[4], fl.local_prcp_factors * out_ref[4])
+        assert_allclose(out[3] - out[4], out_ref[3] - out_ref[4], atol=1e-9)
+        cmb.temp_bias = cmb.temp_bias + 1
+        mb.temp_bias = mb.temp_bias + 1
+        expected = np.mean([mb.get_annual_mb(h, year=y, **kw)
+                            for y in years], axis=0)
+        assert_allclose(cmb.get_annual_mb(h, **kw), expected,
+                        atol=scale * 2e-3)
+
+    def test_sfc_type(self, gdir, caplog):
+        """The buckets belong to the grid points, and so do the factors:
+        they are the ones of the flowline of the model, for all calls."""
+        mb, fls = self._model(massbalance.MonthlyTIModel, gdir, sfx=self.sfx)
+        fl = fls[0]
+        h = fl.surface_h
+        kw = dict(fl_id=0, fls=fls)
+
+        def sfc_model(sfx=self.sfx, fl=fl, **kwargs):
+            return massbalance.SfcTypeTIModel(
+                gdir, fl=fl, settings_filesuffix=sfx,
+                check_calib_params=False, **kwargs)
+
+        sfc = sfc_model()
+        assert_allclose(sfc.local_prcp_factors, fl.local_prcp_factors)
+        assert_allclose(sfc.local_melt_f_factors, fl.local_melt_f_factors)
+
+        # The factor of the snow, without surface type distinction: the
+        # temperature index model
+        fl_p = copy.deepcopy(fl)
+        fl_p.local_melt_f_factors = None
+        kw_p = dict(fl_id=0, fls=[fl_p])
+        sfc = sfc_model(fl=fl_p, melt_f_ratio=1)
+        assert sfc.local_melt_f_factors is None
+        expected = mb.get_annual_mb(h, year=self.yr, add_climate=True, **kw_p)
+        # with heights only as well: they are the ones of the grid points
+        out = sfc.get_annual_mb(h, year=self.yr, add_climate=True)
+        for a, b in zip(out, expected):
+            assert_allclose(a, b, rtol=1e-6, atol=1e-13)
+        mo = utils.date_to_floatyear(self.yr + 1, 7)
+        assert_allclose(sfc.get_monthly_mb(h, year=mo, **kw_p),
+                        mb.get_monthly_mb(h, year=mo, **kw_p),
+                        rtol=1e-6, atol=1e-13)
+
+        # The factor of the melt is the one of the ice (e.g. debris): snow
+        # and firn melt as without it
+        sfc_p = sfc_model(fl=fl_p)
+        sfc = sfc_model()
+        out_p = sfc_p.get_annual_mb(h, year=self.yr)
+        out = sfc.get_annual_mb(h, year=self.yr)
+        snow_p, firn_p, ice_p = sfc_p.get_annual_melt(self.yr)
+        snow, firn, ice = sfc.get_annual_melt(self.yr)
+        assert ice_p.max() > 100
+        assert_allclose(snow, snow_p)
+        assert_allclose(firn, firn_p)
+        assert_allclose(ice, fl.local_melt_f_factors * ice_p)
+        assert_allclose(sfc.mb_buckets.values, sfc_p.mb_buckets.values)
+        assert_allclose((out - out_p) * sfc.sec_in_year(self.yr) *
+                        sfc.ice_density, ice_p - ice, atol=1e-6)
+
+        # Switched off, or a flowline without factors: none
+        ref = sfc_model(sfx='', melt_f_ratio=1)
+        assert ref.local_prcp_factors is None
+        assert ref.local_melt_f_factors is None
+        out_ref = ref.get_annual_mb(h, year=self.yr)
+        assert np.abs(expected[0] - out_ref).max() > 1e-9
+        fl_none = copy.deepcopy(fl)
+        fl_none.local_prcp_factors = None
+        fl_none.local_melt_f_factors = None
+        assert_allclose(sfc_model(fl=fl_none, melt_f_ratio=1).get_annual_mb(
+            h, year=self.yr), out_ref)
+
+        # No snow at all is no accumulation
+        fl_mod = copy.deepcopy(fl)
+        fl_mod.local_prcp_factors = np.zeros(fl.nx)
+        sfc = sfc_model(fl=fl_mod)
+        out = sfc.get_annual_mb(h, year=self.yr, add_climate=True)
+        assert np.all(out[0] <= 0)
+        assert np.all(out[4] == 0)
+        assert np.all(sfc.mb_buckets.values == 0)
+        snow, firn, ice = sfc.get_annual_melt(self.yr)
+        assert np.all(snow == 0) and np.all(firn == 0)
+        assert_allclose(-out[0] * sfc.sec_in_year(self.yr) * sfc.ice_density,
+                        ice, atol=1e-6)
+
+        # The state of the model has the factors
+        sfc = sfc_model()
+        sfc.get_annual_mb(h, year=self.yr)
+        sfc.save_to_file(filesuffix='_local_factors')
+        sfc_l = massbalance.SfcTypeTIModel.load_from_file(
+            gdir, filesuffix='_local_factors')
+        assert_allclose(sfc_l.local_prcp_factors, fl.local_prcp_factors)
+        assert_allclose(sfc_l.local_melt_f_factors, fl.local_melt_f_factors)
+        assert_allclose(sfc_l.get_annual_mb(h, year=self.yr + 1),
+                        sfc.get_annual_mb(h, year=self.yr + 1))
+        ref = sfc_model(sfx='')
+        ref.get_annual_mb(h, year=self.yr)
+        ref.save_to_file(filesuffix='_local_factors')
+        ref_l = massbalance.SfcTypeTIModel.load_from_file(
+            gdir, filesuffix='_local_factors')
+        assert ref_l.local_prcp_factors is None
+        assert ref_l.local_melt_f_factors is None
+
+        # On the height bins of a constant climate there are no grid
+        # points: the factors of the flowline are mapped to the heights
+        ckw = dict(mb_model_class=massbalance.SfcTypeTIModel, y0=self.yr,
+                   halfsize=2, settings_filesuffix=self.sfx,
+                   check_calib_params=False)
+        years = np.arange(self.yr - 2, self.yr + 3)
+        cmb = massbalance.ConstantMassBalance(gdir, fl=fl, **ckw)
+        assert np.all(np.diff(h) <= 0)
+        for name in self.names:
+            fac = getattr(cmb.mbmod, name)
+            assert fac.shape == cmb.hbins.shape
+            # (but for the step to 1 at the end of the glacier, which the
+            # bins smooth for the two points around it)
+            diff = np.abs(np.interp(h[::-1], cmb.hbins, fac) -
+                          getattr(fl, name)[::-1])
+            assert (diff > 0.02).sum() <= 2
+            assert diff.max() < 0.15
+            # outside of the flowline: the factor of its end points
+            assert fac[0] == getattr(fl, name)[-1]
+            assert fac[-1] == getattr(fl, name)[0]
+        # For this geometry it is the model on the flowline
+        sfc = sfc_model()
+        expected = np.mean([sfc.get_annual_mb(h, year=y) for y in years],
+                           axis=0)
+        scale = np.abs(expected).max()
+        # (again but for the two points around the end of the glacier)
+        diff = np.abs(cmb.get_annual_mb(h, **kw) - expected)
+        assert (diff > scale * 0.02).sum() <= 2
+        assert diff.max() < scale * 0.15
+        # Without the flowline: no factors (with a warning)
+        assert 'needs the flowline' not in caplog.text
+        cmb_no = massbalance.ConstantMassBalance(gdir, **ckw)
+        assert 'needs the flowline' in caplog.text
+        assert cmb_no.mbmod.local_prcp_factors is None
+        assert cmb_no.mbmod.local_melt_f_factors is None
+        assert np.abs(cmb_no.get_annual_mb(h) -
+                      expected).max() > scale * 0.1
+        # One model per flowline (e.g. the dynamic spinup): each gets its
+        # flowline
+        mmb = massbalance.MultipleFlowlineMassBalance(
+            gdir, fls=fls, mb_model_class=partial(
+                massbalance.ConstantMassBalance,
+                mb_model_class=massbalance.SfcTypeTIModel),
+            y0=self.yr, halfsize=2, settings_filesuffix=self.sfx,
+            check_calib_params=False)
+        assert_allclose(mmb.flowline_mb_models[0].mbmod.local_prcp_factors,
+                        cmb.mbmod.local_prcp_factors)
+        assert_allclose(mmb.get_annual_mb(h, year=0, **kw),
+                        cmb.get_annual_mb(h, **kw))
+
+        # One model per flowline: each gets its flowline
+        mmb = massbalance.MultipleFlowlineMassBalance(
+            gdir, fls=fls, mb_model_class=massbalance.SfcTypeTIModel,
+            settings_filesuffix=self.sfx, check_calib_params=False)
+        assert_allclose(mmb.flowline_mb_models[0].local_prcp_factors,
+                        fl.local_prcp_factors)
+        assert_allclose(mmb.get_annual_mb(h, year=self.yr, **kw),
+                        sfc_model().get_annual_mb(h, year=self.yr))
+
+    def test_sfc_type_dynamic_spinup(self, gdir, caplog):
+        """A dynamic spinup with the surface type model and the factors: the
+        constant climate of its spinup phase gets them as well."""
+        import logging
+        sfx = '_local_spinup'
+        sfc_class = massbalance.SfcTypeTIModel
+        gdir.create_new_settings(sfx, parent_filesuffix=self.sfx)
+        tasks.mb_calibration_from_scalar_mb(
+            gdir, settings_filesuffix=sfx, observations_filesuffix=sfx,
+            ref_mb=-400., ref_mb_period='1990-01-01_2000-01-01',
+            overwrite_gdir=True, mb_model_class=sfc_class)
+        tasks.init_present_time_glacier(gdir, settings_filesuffix=sfx,
+                                        input_filesuffix='')
+        mfl = gdir.read_store('model_flowlines', filesuffix=sfx)[0]
+        assert mfl.local_prcp_factors is not None
+
+        # The spinup phase: one constant climate model per flowline, with
+        # the factors of the flowline on its height bins
+        mb_spinup = massbalance.MultipleFlowlineMassBalance(
+            gdir, settings_filesuffix=sfx, flowlines_filesuffix=sfx,
+            mb_model_class=partial(massbalance.ConstantMassBalance,
+                                   mb_model_class=sfc_class),
+            y0=1990, halfsize=2)
+        for name in self.names:
+            fac = getattr(mb_spinup.flowline_mb_models[0].mbmod, name)
+            assert fac.min() < 0.9 or fac.max() > 1.1
+
+        precision_percent = 10
+        # the climate data of the tests ends in 2002
+        target_yr = 2002
+        with caplog.at_level(logging.WARNING):
+            model = run_dynamic_spinup(
+                gdir, settings_filesuffix=sfx, observations_filesuffix=sfx,
+                target_yr=target_yr, target_value=mfl.area_km2,
+                model_flowlines_filesuffix=sfx, mb_model_class=sfc_class,
+                minimise_for='area', precision_percent=precision_percent,
+                precision_absolute=1, output_filesuffix=sfx)
+        # no model of the task was left without its flowline
+        assert 'needs the flowline' not in caplog.text
+        assert model.yr == target_yr
+        assert_allclose(model.area_km2, mfl.area_km2,
+                        rtol=precision_percent / 100)
+        # The run starts before the target year and its flowlines have the
+        # factors
+        fmod = FileModel(gdir.get_filepath('model_geometry', filesuffix=sfx))
+        assert fmod.y0 < target_yr - 5
+        for name in self.names:
+            assert_allclose(getattr(fmod.fls[0], name), getattr(mfl, name))
+            assert_allclose(getattr(model.fls[0], name), getattr(mfl, name))
+
+    def test_workflow(self, gdir):
+        """Calibration, inversion and a run with the factors."""
+        sfx = '_local_run'
+        gdir.create_new_settings(sfx, parent_filesuffix=self.sfx)
+        ref_mb = -400.
+        ref_mb_period = '1980-01-01_2000-01-01'
+        years = np.arange(1980, 2000)
+        melt_f_ref = gdir.settings['melt_f']
+        tasks.mb_calibration_from_scalar_mb(
+            gdir, settings_filesuffix=sfx, observations_filesuffix=sfx,
+            ref_mb=ref_mb, ref_mb_period=ref_mb_period, overwrite_gdir=True)
+        gdir.settings_filesuffix = sfx
+        melt_f = gdir.settings['melt_f']
+        assert gdir.settings['mb_global_params']['use_local_prcp_factors']
+        assert gdir.settings['mb_global_params']['use_local_melt_f_factors']
+        gdir.settings_filesuffix = ''
+        assert melt_f != melt_f_ref
+
+        # The calibrated model gives the reference, with the factors only
+        fls = gdir.read_store('inversion_flowlines')
+        mb = massbalance.MonthlyTIModel(gdir, settings_filesuffix=sfx)
+        smb = mb.get_specific_mb(fls=fls, year=years)
+        assert_allclose(smb.mean(), ref_mb, atol=1e-3)
+        smb = mb.get_specific_mb(fls[0].surface_h, fls[0].widths,
+                                 year=years)
+        assert np.abs(smb.mean() - ref_mb) > 10
+
+        # A dynamical run, with the hydrological output
+        cfg.PARAMS['store_diagnostic_variables'] = ALL_DIAGS
+        cfg.PARAMS['store_model_geometry'] = True
+        tasks.init_present_time_glacier(gdir, settings_filesuffix=sfx,
+                                        input_filesuffix='')
+        tasks.run_with_hydro(gdir, run_task=tasks.run_from_climate_data,
+                             settings_filesuffix=sfx, ys=1980, ye=2000,
+                             output_filesuffix=sfx)
+        tasks.run_from_climate_data(gdir, ys=1980, ye=2000,
+                                    output_filesuffix='_nolocal')
+        with xr.open_dataset(gdir.get_filepath('model_diagnostics',
+                                               filesuffix=sfx)) as ds:
+            odf = ds[['volume_m3', 'model_mb', 'residual_mb',
+                      'melt_on_glacier']].to_dataframe().iloc[:-1]
+        with xr.open_dataset(gdir.get_filepath('model_diagnostics',
+                                               filesuffix='_nolocal')) as ds:
+            assert np.abs(ds.volume_m3.values[-1] /
+                          odf['volume_m3'].iloc[-1] - 1) > 0.01
+        # The mass balance of the hydrological output is the one of the
+        # run: the residual of its reconstruction is small (it would be
+        # large without the factors)
+        reconstructed_vol = (odf['model_mb'].cumsum() /
+                             cfg.PARAMS['ice_density'] +
+                             odf['volume_m3'].iloc[0])
+        assert_allclose(odf['volume_m3'].iloc[1:], reconstructed_vol.iloc[:-1])
+        assert_allclose(odf['residual_mb'] / odf['melt_on_glacier'], 0,
+                        atol=0.025)
+        # The climatic mb of the flowline diagnostics is the one of the run,
+        # whatever the elevation feedback (which changes little in a year)
+        cmbs = {}
+        for feedback in ['annual', 'monthly']:
+            tasks.run_from_climate_data(
+                gdir, settings_filesuffix=sfx, ys=1980, ye=1982,
+                mb_elev_feedback=feedback, store_fl_diagnostics=True,
+                output_filesuffix=sfx + '_' + feedback)
+            fp = gdir.get_filepath('fl_diagnostics',
+                                   filesuffix=sfx + '_' + feedback)
+            with xr.open_dataset(fp, group='fl_0') as ds:
+                cmbs[feedback] = ds.climatic_mb.isel(time=1).values
+        # (it is only stored where there is ice)
+        ice = (cmbs['annual'] != 0) & (cmbs['monthly'] != 0)
+        assert ice.sum() > 30
+        assert np.abs(cmbs['annual'][ice]).max() > 1
+        assert_allclose(cmbs['annual'][ice], cmbs['monthly'][ice], atol=0.3)
+
+        # The geometry file has the factors, for the runs starting from it
+        fmod = FileModel(gdir.get_filepath('model_geometry', filesuffix=sfx))
+        mfl = gdir.read_store('model_flowlines', filesuffix=sfx)[0]
+        for name in self.names:
+            assert_allclose(getattr(fmod.fls[0], name), getattr(mfl, name))
+
+
 @pytest.mark.test_env("models_mb")
 class TestMassBalanceModels:
     def test_past_mb_model(self, hef_gdir):
@@ -662,6 +3018,14 @@ class TestMassBalanceModels:
             - temp_all_liq: 2.0
             - temp_melt: -1.0
             - temp_default_gradient: -0.0065
+            - temp_use_lapserates_clim: False
+            - prcp_default_gradient: 0.0
+            - prcp_gradient_min_fac: 0.8
+            - prcp_top_reduction_zfrac: 0.75
+            - prcp_top_reduction_fac: 0.875
+            - prcp_top_reduction_min_zrange: 1000.0
+            - use_local_prcp_factors: False
+            - use_local_melt_f_factors: False
             - repeat: False
             - ref_hgt: 3160.0
             - ys: 1802
@@ -672,10 +3036,9 @@ class TestMassBalanceModels:
         mb_mod = massbalance.MonthlyTIModel(hef_gdir, bias=0)
         assert mb_mod.__repr__() == expected
 
+    @pytest.mark.usefixtures('hef_daily_data')
     def test_repr_daily_and_sfc_type(self, hef_gdir):
         from textwrap import dedent
-
-        tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
 
         expected = dedent(f"""\
         <oggm.MassBalanceModel>
@@ -688,6 +3051,8 @@ class TestMassBalanceModels:
             - temp_bias: 0.00
             - bias: 0.00
             - settings_filesuffix: _daily
+            - use_mb_profiles: False
+            - mb_series_cache_size: 32
             - ice_density: 900.0
             - use_leap_years: True
             - filename: climate_historical
@@ -696,6 +3061,14 @@ class TestMassBalanceModels:
             - temp_all_liq: 2.0
             - temp_melt: 0.0
             - temp_default_gradient: -0.0065
+            - temp_use_lapserates_clim: False
+            - prcp_default_gradient: 0.0
+            - prcp_gradient_min_fac: 0.8
+            - prcp_top_reduction_zfrac: 0.75
+            - prcp_top_reduction_fac: 0.875
+            - prcp_top_reduction_min_zrange: 1000.0
+            - use_local_prcp_factors: False
+            - use_local_melt_f_factors: False
             - repeat: False
             - ref_hgt: 2252.0
             - ys: 1901
@@ -704,7 +3077,6 @@ class TestMassBalanceModels:
             - ye_float: 2019.9972602739726
         """
                           )
-        ModelSettings(hef_gdir, filesuffix='_daily', parent_filesuffix='')
         mb_mod = massbalance.DailyTIModel(hef_gdir,
                                           settings_filesuffix='_daily', bias=0,
                                           check_calib_params=False)
@@ -740,6 +3112,58 @@ class TestMassBalanceModels:
                                             settings_filesuffix='_daily',
                                             check_calib_params=False)
         assert mb_mod.__repr__() == expected
+
+    def test_time_axis(self, hef_gdir, case_dir):
+        # The dates of the models must be the ones cftime decodes from the
+        # climate file, for the monthly, the daily and a GCM file
+        import cftime
+
+        # an own copy: the files added here are not for the rest of the class
+        gdir = tasks.copy_to_basedir(hef_gdir, base_dir=case_dir, setup='all')
+
+        f = get_demo_file('cesm.TREFHT.160001-200512.selection.nc')
+        cfg.PATHS['cesm_temp_file'] = f
+        f = get_demo_file('cesm.PRECC.160001-200512.selection.nc')
+        cfg.PATHS['cesm_precc_file'] = f
+        f = get_demo_file('cesm.PRECL.160001-200512.selection.nc')
+        cfg.PATHS['cesm_precl_file'] = f
+        gcm_climate.process_cesm_data(gdir)
+        tasks.process_gswp3_w5e5_data(gdir, daily=True)
+
+        ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
+        models = [
+            (massbalance.MonthlyTIModel, 'climate_historical', '', 'standard',
+             dict()),
+            (massbalance.DailyTIModel, 'climate_historical', '_daily',
+             'standard',
+             dict(settings_filesuffix='_daily', check_calib_params=False)),
+            (massbalance.MonthlyTIModel, 'gcm_data', '', 'noleap',
+             dict(filename='gcm_data')),
+        ]
+        for mb_model_class, filename, suffix, cal, kwargs in models:
+            with gdir.open_group(filename, filesuffix=suffix,
+                                 decode_times=False) as ds:
+                time = ds['time']
+                assert time.attrs['calendar'] == cal
+                ref = cftime.num2date(time.values, time.attrs['units'],
+                                      calendar=time.attrs['calendar'])
+            ref_y = np.array([t.year for t in ref])
+            ref_m = np.array([t.month for t in ref])
+            ref_d = np.array([t.day for t in ref])
+
+            mb_mod = mb_model_class(gdir, **kwargs)
+            np.testing.assert_array_equal(mb_mod.years, ref_y)
+            np.testing.assert_array_equal(mb_mod.months, ref_m)
+            np.testing.assert_array_equal(mb_mod.days, ref_d)
+
+            # a selection of years
+            ys, ye = ref_y[0] + 10, ref_y[-1] - 10
+            pok = (ref_y >= ys) & (ref_y <= ye)
+            mb_mod = mb_model_class(gdir, ys=ys, ye=ye, **kwargs)
+            np.testing.assert_array_equal(mb_mod.years, ref_y[pok])
+            np.testing.assert_array_equal(mb_mod.months, ref_m[pok])
+            np.testing.assert_array_equal(mb_mod.days, ref_d[pok])
+            assert (mb_mod.ys, mb_mod.ye) == (ys, ye)
 
     def test_check_calib_params_climate_source(self, hef_gdir):
         # The baseline climate source check should fire when the baseline
@@ -779,6 +3203,7 @@ class TestMassBalanceModels:
         finally:
             os.remove(gcm_path)
 
+    @pytest.mark.usefixtures('hef_daily_data')
     @pytest.mark.parametrize("cl", [massbalance.MonthlyTIModel,
                                     massbalance.DailyTIModel,],)
     def test_prcp_fac_temp_bias_update(self, hef_gdir, cl):
@@ -787,9 +3212,7 @@ class TestMassBalanceModels:
         init_present_time_glacier(gdir)
 
         if is_daily_model(cl):
-            tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
             check_calib_params = False
-            ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
             settings_filesuffix = '_daily'
         else:
             check_calib_params = True
@@ -841,6 +3264,7 @@ class TestMassBalanceModels:
         with pytest.raises(InvalidParamsError):
             mb_mod.prcp_fac = -100
 
+    @pytest.mark.usefixtures('hef_daily_data')
     @pytest.mark.parametrize("cl", [massbalance.MonthlyTIModel,
                                     massbalance.DailyTIModel,
                                     massbalance.ConstantMassBalance,
@@ -852,12 +3276,10 @@ class TestMassBalanceModels:
         check_calib_params = True
         settings_filesuffix = ''
         if is_daily_model(cl):
-            tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
             start_year = 1979
             eval_year = 2000
             yrs = np.arange(39) + start_year  # data until 2019
             check_calib_params = False
-            ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
             settings_filesuffix = '_daily'
         else:
             start_year = 1901
@@ -1051,10 +3473,12 @@ class TestMassBalanceModels:
         assert_allclose(mymod.get_monthly_mb_series(h, months),
                         2 * mod.get_monthly_mb_series(h, months),
                         rtol=1e-10, atol=1e-16)
-        daily = massbalance.DailyTIModel.__new__(massbalance.DailyTIModel)
+        tasks.process_gswp3_w5e5_data(gdir, daily=True)
+        daily = massbalance.DailyTIModel(gdir, check_calib_params=False)
         assert not daily.has_fast_mb_series('annual')
         assert not daily.has_fast_mb_series('monthly')
 
+    @pytest.mark.usefixtures('hef_daily_data')
     @pytest.mark.parametrize("model", [massbalance.MonthlyTIModel,
                                        massbalance.DailyTIModel,
                                        massbalance.SfcTypeTIModel,
@@ -1064,9 +3488,7 @@ class TestMassBalanceModels:
         check_calib_params = True
         settings_filesuffix = ''
         if is_daily_model(model):
-            tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
             check_calib_params = False
-            ModelSettings(hef_gdir, filesuffix='_daily', parent_filesuffix='')
             settings_filesuffix = '_daily'
 
         gdir = hef_gdir
@@ -1173,6 +3595,7 @@ class TestMassBalanceModels:
                 assert isinstance(smb_daily_single, float)
                 assert smb_daily_single == smb_daily[0]
 
+    @pytest.mark.usefixtures('hef_daily_data')
     @pytest.mark.parametrize("model", [massbalance.MonthlyTIModel,
                                        massbalance.DailyTIModel])
     def test_get_ela(self, hef_gdir, model):
@@ -1180,9 +3603,7 @@ class TestMassBalanceModels:
         check_calib_params = True
         settings_filesuffix = ''
         if is_daily_model(model):
-            tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
             check_calib_params = False
-            ModelSettings(hef_gdir, filesuffix='_daily', parent_filesuffix='')
             settings_filesuffix = '_daily'
         gdir = hef_gdir
         init_present_time_glacier(gdir)
@@ -1213,11 +3634,11 @@ class TestMassBalanceModels:
                       mb_mod.flowline_mb_models[-1].sec_in_year(yr) * mb_mod.ice_density)
             assert_allclose(totest[0], 0, atol=1)
 
+    @pytest.mark.usefixtures('hef_daily_data')
     def test_daily_mb_model(self, hef_gdir):
 
-        # add daily and monthly w5e5 for 'fair' comparisons of MonthlyTIModel to
-        # DailyTIModel later in the tests
-        tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
+        # add monthly w5e5 (daily is there) for 'fair' comparisons of
+        # MonthlyTIModel to DailyTIModel later in the tests
         tasks.process_gswp3_w5e5_data(hef_gdir, output_filesuffix='_monthly')
 
         gdir = hef_gdir
@@ -1229,9 +3650,7 @@ class TestMassBalanceModels:
 
         # for the daily model we use an own settings file because of tmelt = 0
         # and we use the other parameters as for monthly by using
-        # parent_filesuffix=''
-        ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
-
+        # parent_filesuffix='' (see the fixture hef_daily_data)
         mb_mod_daily = massbalance.DailyTIModel(gdir,
                                                 settings_filesuffix='_daily',
                                                 check_calib_params=False)
@@ -1530,13 +3949,13 @@ class TestMassBalanceModels:
         np.testing.assert_allclose(ds_daily.volume[-1], ds_monthly.volume[-1],
                                    atol=3e7)
 
+    @pytest.mark.usefixtures('hef_daily_data')
     def test_temp_melt_not_persisted_by_ctor(self, hef_gdir):
         """Constructing model with explicit default temp_melt shouldn't
         write to gdir settings file, and calib params check should catch
         the mismatch.
         """
 
-        tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
         gdir = hef_gdir
 
         stored_before = gdir.get_stored_settings()
@@ -1562,12 +3981,150 @@ class TestMassBalanceModels:
         mb_mod = massbalance.MonthlyTIModel(gdir)
         assert mb_mod.temp_melt == gdir.settings["temp_melt"]
 
+    @pytest.mark.usefixtures('hef_daily_data')
+    def test_prcp_gradient(self, hef_gdir, monkeypatch):
+
+        gdir = hef_gdir
+        heights = np.linspace(1000, 4500, 71)
+        fls = gdir.read_store('inversion_flowlines')
+        zmin = np.min([fl.surface_h.min() for fl in fls])
+        zmax = np.max([fl.surface_h.max() for fl in fls])
+        assert zmax - zmin > 1000
+
+        # Off by default
+        ref = massbalance.MonthlyTIModel(gdir)
+        assert ref.prcp_default_gradient == 0
+        assert ref._get_prcp_height_factor(heights) is None
+
+        # The calibration stored the global params
+        g = 1.5e-4
+        with pytest.raises(InvalidWorkflowError,
+                           match='prcp_default_gradient'):
+            massbalance.MonthlyTIModel(gdir, prcp_default_gradient=g)
+
+        mb = massbalance.MonthlyTIModel(gdir, prcp_default_gradient=g,
+                                        check_calib_params=False)
+        assert mb.prcp_top_reduction_zrange == (zmin, zmax)
+        fac = mb._get_prcp_height_factor(heights)
+
+        z_thr = zmin + 0.75 * (zmax - zmin)
+        f_thr = 1 + g * (z_thr - mb.ref_hgt)
+        lin = 1 + g * (heights - mb.ref_hgt)
+        # linear between the floor and the top reduction
+        ok = (heights <= z_thr) & (lin >= 0.8)
+        assert ok.sum() > 10
+        assert_allclose(fac[ok], lin[ok])
+        # floor below the reference height
+        low = lin < 0.8
+        assert low.sum() > 5
+        assert_allclose(fac[low], 0.8)
+        # GloGEM reduction at the top: down to 87.5% of the value at the
+        # threshold, constant above zmax
+        top = heights >= zmax
+        assert top.sum() > 5
+        assert_allclose(fac[top], 0.875 * f_thr)
+        mid = (heights > z_thr) & (heights < zmax)
+        assert mid.sum() > 3
+        assert np.all(np.diff(fac[mid]) < 0)
+        assert np.all((fac[mid] < f_thr) & (fac[mid] > 0.875 * f_thr))
+
+        # Applied to the model precipitation, 1D and 2D paths
+        _, _, p0, ps0 = ref.get_monthly_climate(heights, year=2000)
+        _, _, p1, ps1 = mb.get_monthly_climate(heights, year=2000)
+        assert_allclose(p1, p0 * fac)
+        assert_allclose(ps1, ps0 * fac)
+        _, _, p0, ps0 = ref.get_annual_climate(heights, year=2000)
+        _, _, p1, ps1 = mb.get_annual_climate(heights, year=2000)
+        assert_allclose(p1, p0 * fac)
+        assert_allclose(ps1, ps0 * fac)
+        dmb = (mb.get_annual_mb(heights, year=2000) -
+               ref.get_annual_mb(heights, year=2000))
+        ok = (ps0 > 0) & (np.abs(fac - 1) > 1e-3)
+        assert ok.sum() > 50
+        assert_allclose(np.sign(dmb[ok]), np.sign(fac[ok] - 1))
+
+        # Fast series and per-year methods agree
+        years = np.arange(1990, 2000)
+        loop = np.stack([mb.get_annual_mb(heights, year=y) for y in years],
+                        axis=1)
+        assert_allclose(mb.get_annual_mb_series(heights, years), loop)
+        myears = utils.date_to_floatyear(np.repeat(1999, 12), np.arange(1, 13))
+        loop = np.stack([mb.get_monthly_mb(heights, year=y) for y in myears],
+                        axis=1)
+        assert_allclose(mb.get_monthly_mb_series(heights, myears), loop)
+
+        # The parameters can be changed after instantiation
+        mb.prcp_top_reduction_fac = 1
+        assert_allclose(mb._get_prcp_height_factor(heights),
+                        np.clip(lin, 0.8, None))
+        mb.prcp_top_reduction_fac = 0.875
+        mb.prcp_top_reduction_zrange = (3000, 3900)  # range < 1000 m
+        assert_allclose(mb._get_prcp_height_factor(heights),
+                        np.clip(lin, 0.8, None))
+        # unless the min range is 0
+        mb.prcp_top_reduction_min_zrange = 0
+        fac_small = mb._get_prcp_height_factor(heights)
+        z_thr = 3000 + 0.75 * 900
+        assert_allclose(fac_small[heights <= z_thr],
+                        np.clip(lin, 0.8, None)[heights <= z_thr])
+        assert_allclose(fac_small[heights >= 3900],
+                        0.875 * (1 + g * (z_thr - mb.ref_hgt)))
+        mb.prcp_top_reduction_min_zrange = 1000
+        mb.prcp_top_reduction_zrange = (zmin, zmax)
+        # without the floor (and without the top reduction)
+        mb.prcp_top_reduction_fac = 1
+        mb.prcp_gradient_min_fac = 0
+        assert_allclose(mb._get_prcp_height_factor(heights),
+                        np.clip(lin, 0, None))
+        mb.prcp_default_gradient = 0
+        _, _, p1, _ = mb.get_annual_climate(heights, year=2000)
+        assert_allclose(p1, p0)
+
+        # Elevation range from the DEM without inversion flowlines. The
+        # gridded data is read through open_group, so it is found even
+        # without a local file (e.g. a streamed group)
+        monkeypatch.setattr(gdir, 'has_file', lambda f, **kw: False)
+        mb = massbalance.MonthlyTIModel(gdir, prcp_default_gradient=g,
+                                        check_calib_params=False)
+        dzmin, dzmax = mb.prcp_top_reduction_zrange
+        assert dzmin < zmin < dzmin + 100
+        assert dzmax - 100 < zmax < dzmax
+
+        def no_group(*args, **kwargs):
+            raise FileNotFoundError('no group')
+
+        mb = massbalance.MonthlyTIModel(gdir, prcp_default_gradient=g,
+                                        check_calib_params=False)
+        with monkeypatch.context() as m:
+            # no gridded data either: the range is read lazily
+            m.setattr(gdir, 'open_group', no_group)
+            with pytest.raises(InvalidWorkflowError, match='zrange'):
+                mb.get_annual_mb(heights, year=2000)
+        mb = massbalance.MonthlyTIModel(gdir, prcp_default_gradient=g,
+                                        prcp_top_reduction_zrange=(zmin, zmax),
+                                        check_calib_params=False)
+        _, _, p1, _ = mb.get_annual_climate(heights, year=2000)
+        assert_allclose(p1, p0 * fac)
+        monkeypatch.undo()
+
+        # Daily and surface type models
+        kw = dict(check_calib_params=False)
+        ref = massbalance.DailyTIModel(gdir, **kw)
+        mb = massbalance.DailyTIModel(gdir, prcp_default_gradient=g, **kw)
+        fac = mb._get_prcp_height_factor(heights)
+        _, _, p0, _ = ref.get_daily_climate(heights, year=2000)
+        _, _, p1, _ = mb.get_daily_climate(heights, year=2000)
+        assert_allclose(p1, p0 * fac)
+        sfc = massbalance.SfcTypeTIModel(gdir, prcp_default_gradient=g, **kw)
+        assert sfc.mbmod.prcp_default_gradient == g
+        assert sfc.mbmod.prcp_top_reduction_zrange == (zmin, zmax)
+
     @pytest.mark.slow
+    @pytest.mark.usefixtures('hef_daily_data')
     def test_sfc_type_mb_model(self, hef_gdir):
 
-        # add daily and monthly w5e5 for 'fair' comparisons of MonthlyTIModel to
-        # DailyTIModel later in the tests
-        tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
+        # add monthly w5e5 (daily is there) for 'fair' comparisons of
+        # MonthlyTIModel to DailyTIModel later in the tests
         tasks.process_gswp3_w5e5_data(hef_gdir, output_filesuffix='_monthly')
 
         gdir = hef_gdir
@@ -1576,8 +4133,6 @@ class TestMassBalanceModels:
         # only use main flowline for tests
         inv_fl = gdir.read_store('inversion_flowlines')[-1]
         h = inv_fl.surface_h
-
-        ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
 
         # test different combinations of climate resolution and aging
         clim_res_aging_pairs = [('daa', ('daily_timodel', 'annual', 'annual')),
@@ -2182,7 +4737,7 @@ class TestMassBalanceModels:
 
         # Helper: only the state is stored in the file, no history
         def assert_file_state_only(filesuffix, group=None):
-            fp = gdir.get_filepath('mb_diagnostics', filesuffix=filesuffix)
+            fp = gdir.get_filepath('mb_model_state', filesuffix=filesuffix)
             with xr.open_dataset(fp, group=group) as ds:
                 assert 'time' not in ds.dims
                 assert 'current_index' not in ds.attrs
@@ -2436,7 +4991,7 @@ class TestMassBalanceModels:
                 ys=1990,),
             ys=1990, ye=1993,
             mb_elev_feedback='monthly',
-            save_mb_diagnostics_filesuffix='continues_run',
+            save_mb_model_state_filesuffix='continues_run',
         )
 
         part1_run = tasks.run_from_climate_data(
@@ -2447,16 +5002,16 @@ class TestMassBalanceModels:
                 ys=1990, ),
             ys=1990, ye=1991,
             mb_elev_feedback='monthly',
-            save_mb_diagnostics_filesuffix='part1_run',
+            save_mb_model_state_filesuffix='part1_run',
         )
         # pass part1_run.fls for glacier geometry
         part2_run = tasks.run_from_climate_data(
             gdir,
-            mb_diagnostics_filesuffix='part1_run',
+            mb_model_state_filesuffix='part1_run',
             ys=1991, ye=1993,
             init_model_fls=part1_run.fls,
             mb_elev_feedback='monthly',
-            save_mb_diagnostics_filesuffix='part2_run',
+            save_mb_model_state_filesuffix='part2_run',
         )
 
         np.testing.assert_allclose(continues_run.volume_m3, part2_run.volume_m3,
@@ -2478,18 +5033,18 @@ class TestMassBalanceModels:
                 part2_mb.flowline_mb_models[i].mb_buckets_np,
                 atol=1e-2)
 
-    def test_sfc_type_restart_selects_mb_diagnostics(self, hef_gdir, caplog):
+    def test_sfc_type_restart_selects_mb_model_state(self, hef_gdir, caplog):
         """A restart with init_model_filesuffix uses the bucket state of the
         previous run automatically, if there is one for the restart date."""
         import logging
-        from oggm.core.flowline import _select_mb_diagnostics_filesuffix
+        from oggm.core.flowline import _select_mb_model_state_filesuffix
 
         gdir = hef_gdir
         init_present_time_glacier(gdir)
 
         sfc_class = partial(massbalance.SfcTypeTIModel,
                             mb_model_class=massbalance.MonthlyTIModel)
-        msg_loaded = 'is loaded from the mb_diagnostics file'
+        msg_loaded = 'is loaded from the mb_model_state file'
         msg_rebuild = 'rebuilt with a fresh spinup'
 
         def restart(**kwargs):
@@ -2508,13 +5063,13 @@ class TestMassBalanceModels:
             gdir, mb_model_class=sfc_class, ys=1990, ye=1993,
             mb_elev_feedback='monthly', store_model_geometry=True,
             output_filesuffix='_part1',
-            save_mb_diagnostics_filesuffix='_part1')
+            save_mb_model_state_filesuffix='_part1')
         tasks.run_from_climate_data(
             gdir, mb_model_class=sfc_class, ys=1990, ye=1993,
             mb_elev_feedback='monthly', store_model_geometry=True,
             output_filesuffix='_part1_no_state')
-        assert gdir.has_file('mb_diagnostics', filesuffix='_part1')
-        assert not gdir.has_file('mb_diagnostics',
+        assert gdir.has_file('mb_model_state', filesuffix='_part1')
+        assert not gdir.has_file('mb_model_state',
                                  filesuffix='_part1_no_state')
 
         # (a) the file is selected automatically: same as the reference
@@ -2533,7 +5088,7 @@ class TestMassBalanceModels:
         # and it is the same as giving the file explicitly
         explicit_run = restart(mb_model_class=sfc_class,
                                init_model_filesuffix='_part1',
-                               mb_diagnostics_filesuffix='_part1')
+                               mb_model_state_filesuffix='_part1')
         assert msg_loaded not in caplog.text
         assert msg_rebuild not in caplog.text
         np.testing.assert_allclose(auto_run.volume_m3,
@@ -2579,7 +5134,7 @@ class TestMassBalanceModels:
         # spinup before the restart, which are stored per default)
         fresh_run = restart(mb_model_class=sfc_class,
                             init_model_filesuffix='_part1',
-                            mb_diagnostics_filesuffix=False)
+                            mb_model_state_filesuffix=False)
         assert msg_loaded not in caplog.text
         fresh_mb = fresh_run.mb_model.flowline_mb_models[-1]
         auto_mb = auto_run.mb_model.flowline_mb_models[-1]
@@ -2606,7 +5161,7 @@ class TestMassBalanceModels:
                                init_model_filesuffix='_part1_no_state')
         assert msg_loaded not in caplog.text
         assert msg_rebuild in caplog.text
-        assert 'no mb_diagnostics file' in caplog.text
+        assert 'no mb_model_state file' in caplog.text
         np.testing.assert_allclose(no_state_run.volume_m3,
                                    fresh_run.volume_m3)
 
@@ -2621,13 +5176,13 @@ class TestMassBalanceModels:
         kwargs = dict(ys=1993, init_model_yr=1993)
         for mb_class in [massbalance.SfcTypeTIModel, sfc_class,
                          partial(sfc_class, spinup_years=3)]:
-            assert _select_mb_diagnostics_filesuffix(
+            assert _select_mb_model_state_filesuffix(
                 gdir, '_part1', mb_model_class=mb_class, **kwargs) == '_part1'
         for mb_class in [massbalance.MonthlyTIModel,
                          partial(massbalance.DailyTIModel, bias=0)]:
-            assert _select_mb_diagnostics_filesuffix(
+            assert _select_mb_model_state_filesuffix(
                 gdir, '_part1', mb_model_class=mb_class, **kwargs) is None
-        assert _select_mb_diagnostics_filesuffix(
+        assert _select_mb_model_state_filesuffix(
             gdir, '_part1_no_state', mb_model_class=sfc_class,
             **kwargs) is None
         # (g) no stale state: when a run replaces the geometry of a previous
@@ -2636,26 +5191,26 @@ class TestMassBalanceModels:
             tasks.run_from_climate_data(
                 gdir, mb_model_class=sfc_class, ys=1990, ye=1993,
                 mb_elev_feedback='monthly', output_filesuffix=filesuffix,
-                save_mb_diagnostics_filesuffix=filesuffix if save else None,
+                save_mb_model_state_filesuffix=filesuffix if save else None,
                 **kwargs)
 
         first_part('_stale', store_model_geometry=True)
-        assert gdir.has_file('mb_diagnostics', filesuffix='_stale')
+        assert gdir.has_file('mb_model_state', filesuffix='_stale')
         # a run which does not write a new geometry keeps the pair of files
         first_part('_stale', save=False, store_model_geometry=False)
         assert gdir.has_file('model_geometry', filesuffix='_stale')
-        assert gdir.has_file('mb_diagnostics', filesuffix='_stale')
+        assert gdir.has_file('mb_model_state', filesuffix='_stale')
         # a run which writes a new geometry but no state deletes the old one
         first_part('_stale', save=False, store_model_geometry=True)
         assert gdir.has_file('model_geometry', filesuffix='_stale')
-        assert not gdir.has_file('mb_diagnostics', filesuffix='_stale')
+        assert not gdir.has_file('mb_model_state', filesuffix='_stale')
         stale_run = restart(mb_model_class=sfc_class,
                             init_model_filesuffix='_stale')
         assert msg_loaded not in caplog.text
-        assert 'no mb_diagnostics file' in caplog.text
+        assert 'no mb_model_state file' in caplog.text
         np.testing.assert_allclose(stale_run.volume_m3, fresh_run.volume_m3)
         # other files are not concerned
-        assert gdir.has_file('mb_diagnostics', filesuffix='_part1')
+        assert gdir.has_file('mb_model_state', filesuffix='_part1')
 
         # a run can continue "in place": the state is read before the files
         # are replaced, and a new one is written
@@ -2664,7 +5219,7 @@ class TestMassBalanceModels:
                               init_model_filesuffix='_inplace',
                               output_filesuffix='_inplace',
                               store_model_geometry=True,
-                              save_mb_diagnostics_filesuffix='_inplace')
+                              save_mb_model_state_filesuffix='_inplace')
         assert msg_loaded in caplog.text
         np.testing.assert_allclose(inplace_run.volume_m3, auto_run.volume_m3)
         mb_inplace = massbalance.MultipleFlowlineMassBalance.load_from_file(
@@ -2678,12 +5233,12 @@ class TestMassBalanceModels:
             check_calib_params=False)
         mb_single.save_to_file(filesuffix='_single')
         caplog.clear()
-        assert _select_mb_diagnostics_filesuffix(
+        assert _select_mb_model_state_filesuffix(
             gdir, '_single', mb_model_class=sfc_class, **kwargs) is None
         assert 'not saved by a MultipleFlowlineMassBalance' in caplog.text
         # run start different from the state or from the geometry
         for ys, init_model_yr in [(1994, 1994), (1993, 1992), (1994, 1993)]:
-            assert _select_mb_diagnostics_filesuffix(
+            assert _select_mb_model_state_filesuffix(
                 gdir, '_part1', mb_model_class=sfc_class, ys=ys,
                 init_model_yr=init_model_yr) is None
 
@@ -2708,7 +5263,7 @@ class TestMassBalanceModels:
         hist_run = tasks.run_from_climate_data(
             gdir, mb_model_class=sfc_class, ys=1990, ye=1993,
             store_model_geometry=True, output_filesuffix='_hist',
-            save_mb_diagnostics_filesuffix='_hist')
+            save_mb_model_state_filesuffix='_hist')
         hist_mb = hist_run.mb_model
 
         # --- load_from_file
@@ -2763,7 +5318,7 @@ class TestMassBalanceModels:
         # the same with the file given explicitly ...
         sens_run_explicit = tasks.run_from_climate_data(
             gdir, settings_filesuffix='_sens', init_model_filesuffix='_hist',
-            mb_diagnostics_filesuffix='_hist', ye=1997,
+            mb_model_state_filesuffix='_hist', ye=1997,
             output_filesuffix='_proj_sens_explicit')
         np.testing.assert_allclose(sens_run_explicit.volume_m3,
                                    sens_run.volume_m3)
@@ -2781,7 +5336,7 @@ class TestMassBalanceModels:
             gdir, mb_model_class=sfc_class, ys=1990, ye=1993,
             temperature_bias=0.5, store_model_geometry=True,
             output_filesuffix='_hist_tb',
-            save_mb_diagnostics_filesuffix='_hist_tb')
+            save_mb_model_state_filesuffix='_hist_tb')
         # (the file stores the parameters the first run has used)
         for m in load(gdir, filesuffix='_hist_tb').flowline_mb_models:
             np.testing.assert_allclose(m.temp_bias, temp_bias + 0.5)
@@ -2852,7 +5407,7 @@ class TestMassBalanceModels:
                              output_filesuffix='_ref', **all_outputs)
         tasks.run_with_hydro(gdir, mb_model_class=sfc_class, ys=ys, ye=ym,
                              output_filesuffix='_hist',
-                             save_mb_diagnostics_filesuffix='_hist',
+                             save_mb_model_state_filesuffix='_hist',
                              **all_outputs)
         # the state of the buckets is selected automatically
         tasks.run_with_hydro(gdir, init_model_filesuffix='_hist',
@@ -2923,7 +5478,7 @@ class TestMassBalanceModels:
         tasks.run_from_climate_data(
             gdir, mb_model_class=sfc_class, ys=ys, ye=ym,
             mb_elev_feedback='monthly', output_filesuffix='_hist_fb',
-            save_mb_diagnostics_filesuffix='_hist_fb')
+            save_mb_model_state_filesuffix='_hist_fb')
         proj_fb = tasks.run_from_climate_data(
             gdir, init_model_filesuffix='_hist_fb',
             mb_elev_feedback='monthly', store_fl_diagnostics=True,
@@ -3159,16 +5714,16 @@ class TestMassBalanceModels:
         np.testing.assert_allclose(
             ds_daily_sfc_firn.volume_ice + ds_daily_sfc_firn.volume_firn,
             ds_daily_sfc_firn.volume)
-        # fl_diagnostics
+        # fl_diagnostics (float32 on disk)
         np.testing.assert_allclose(
             ds_fl_sfc_firn.mass_ice_kg + ds_fl_sfc_firn.mass_firn_kg,
-            ds_fl_sfc_firn.mass_kg)
+            ds_fl_sfc_firn.mass_kg, rtol=1e-6)
         np.testing.assert_allclose(
             ds_fl_sfc_firn.volume_ice_m3 + ds_fl_sfc_firn.volume_firn_m3,
-            ds_fl_sfc_firn.volume_m3)
+            ds_fl_sfc_firn.volume_m3, rtol=1e-6)
         np.testing.assert_allclose(
             ds_fl_sfc_firn.thickness_ice_m + ds_fl_sfc_firn.thickness_firn_m,
-            ds_fl_sfc_firn.thickness_m)
+            ds_fl_sfc_firn.thickness_m, rtol=1e-6)
 
         # check firn density always larger then fresh snow
         snow_density = dyn_model_firn.mb_model.flowline_mb_models[0].snow_density
@@ -3198,11 +5753,13 @@ class TestMassBalanceModels:
             dyn_model_firn.ice_density)
         # fl_diagnostics
         fl_ice_density = ds_fl_sfc_firn.mass_ice_kg / ds_fl_sfc_firn.volume_ice_m3
+        # The file is float32: tiny volumes (practically zero) are subnormal
+        # numbers with a few significant digits only, or zero.
+        is_vol = ds_fl_sfc_firn.volume_ice_m3 > np.finfo(np.float32).tiny
         np.testing.assert_allclose(
-            # deal with nan values
-            np.where(np.isnan(fl_ice_density),
-                     dyn_model_firn.ice_density, fl_ice_density),
-            dyn_model_firn.ice_density)
+            # deal with nan values and tiny volumes
+            np.where(is_vol, fl_ice_density, dyn_model_firn.ice_density),
+            dyn_model_firn.ice_density, rtol=1e-6)
 
         # current implementation: if firn output is not included set the total
         # to the ice values
@@ -3211,7 +5768,7 @@ class TestMassBalanceModels:
         np.testing.assert_allclose(ds_daily_sfc.mass_kg,
                                    ds_daily_sfc_firn.mass_ice_kg)
 
-        # test save_mb_diagnostics_filesuffix and mb_diagnostics_filesuffix
+        # test save_mb_model_state_filesuffix and mb_model_state_filesuffix
 
         # (a) Run historical period to 2010, saving MB state at the end
         dyn_model_hist = tasks.run_from_climate_data(
@@ -3225,11 +5782,11 @@ class TestMassBalanceModels:
             store_model_geometry=True,
             mb_elev_feedback='monthly',
             output_filesuffix='_daily_sfc_hist',
-            save_mb_diagnostics_filesuffix='_hist_checkpoint')
+            save_mb_model_state_filesuffix='_hist_checkpoint')
 
         # saved file must exist
         assert gdir.has_file(
-            'mb_diagnostics', filesuffix='_hist_checkpoint')
+            'mb_model_state', filesuffix='_hist_checkpoint')
 
         # (b) Load the saved MultipleFlowlineMassBalance and verify bucket state
         mb_loaded = massbalance.MultipleFlowlineMassBalance.load_from_file(
@@ -3243,7 +5800,7 @@ class TestMassBalanceModels:
         assert hist_mb_mod._current_index > 0
         assert loaded_mb_mod._current_index == 0
 
-        # (c) Projection from the saved state using mb_diagnostics_filesuffix.
+        # (c) Projection from the saved state using mb_model_state_filesuffix.
         # The bucket state is kept, there is no MB history, and the output
         # arrays are sized for 2010 to 2020.
         dyn_model_proj = tasks.run_from_climate_data(
@@ -3253,7 +5810,7 @@ class TestMassBalanceModels:
             mb_elev_feedback='monthly',
             init_model_filesuffix='_daily_sfc_hist',
             output_filesuffix='_daily_sfc_proj',
-            mb_diagnostics_filesuffix='_hist_checkpoint')
+            mb_model_state_filesuffix='_hist_checkpoint')
 
         # projection MB model starts from the saved state, without history
         proj_mb_mod = dyn_model_proj.mb_model.flowline_mb_models[0]
@@ -3274,7 +5831,7 @@ class TestMassBalanceModels:
             mb_elev_feedback='monthly',
             init_model_filesuffix='_daily_sfc_hist',
             output_filesuffix='_daily_sfc_proj2',
-            mb_diagnostics_filesuffix='_hist_checkpoint')
+            mb_model_state_filesuffix='_hist_checkpoint')
 
         ds_proj = utils.compile_run_output(
             gdir, input_filesuffix='_daily_sfc_proj')
@@ -3295,7 +5852,7 @@ class TestMassBalanceModels:
             store_model_geometry=True,
             mb_elev_feedback='monthly',
             output_filesuffix='_daily_sfc_continues_run',
-            save_mb_diagnostics_filesuffix='_hist_continues_run')
+            save_mb_model_state_filesuffix='_hist_continues_run')
 
         # a continues run should end up at the same volume at the end
         np.testing.assert_allclose(dyn_model_hist.volume_m3,
@@ -3424,7 +5981,7 @@ class TestMassBalanceModels:
             ref_mb_err_scaling_factor=0.2,
             maxiter=5,
             mb_model_class=massbalance.SfcTypeTIModel,
-            save_mb_diagnostics_filesuffix='_spinup_historical',
+            save_mb_model_state_filesuffix='_spinup_historical',
             kwargs_run_function={'maxiter': 5},
             output_filesuffix='_spinup_historical',
         )
@@ -3437,8 +5994,8 @@ class TestMassBalanceModels:
             # 'dynamic spinup only',
         ]
 
-        # check that mb diagnostics were saved
-        assert gdir.has_file('mb_diagnostics', filesuffix='_spinup_historical')
+        # check that the mb model state was saved
+        assert gdir.has_file('mb_model_state', filesuffix='_spinup_historical')
         mb_model = (massbalance.MultipleFlowlineMassBalance.load_from_file(
             gdir,
             filesuffix='_spinup_historical', ))
@@ -3906,11 +6463,11 @@ class TestMassBalanceModels:
         )
         assert isinstance(t_01, float)
 
+    @pytest.mark.usefixtures('hef_daily_data')
     def test_mb_performance(self, hef_gdir):
 
         gdir = hef_gdir
         init_present_time_glacier(gdir)
-        tasks.process_gswp3_w5e5_data(hef_gdir, daily=True)
 
         # models
         y0 = 2002 - 15
@@ -4726,28 +7283,29 @@ class TestIO():
 
         np.testing.assert_allclose(ds.ts_section.isel(time=-1),
                                    secfortest)
+        # The flowline diagnostics are float32 on disk
         np.testing.assert_allclose(ds_fl.thickness_m.isel(time=-1),
-                                   hfortest)
+                                   hfortest, **F32_TOL)
 
         np.testing.assert_allclose(ds_diag.volume_m3, vol_diag)
         np.testing.assert_allclose(ds_diag.area_m2, a_diag)
         np.testing.assert_allclose(ds_diag.length_m, l_diag)
 
         np.testing.assert_allclose(ds_fl.volume_m3.sum(dim='dis_along_flowline'),
-                                   vol_ref)
+                                   vol_ref, rtol=1e-6)
         np.testing.assert_allclose(ds_fl.volume_bwl_m3.sum(dim='dis_along_flowline'),
                                    0)
         np.testing.assert_allclose(ds_fl.volume_bsl_m3.sum(dim='dis_along_flowline'),
                                    0)
         np.testing.assert_allclose(ds_fl.area_m2.sum(dim='dis_along_flowline'),
-                                   a_ref)
+                                   a_ref, rtol=1e-6)
 
         np.testing.assert_allclose(dhdt_ref,
-                                   ds_fl.dhdt[1:])  # first step is nan
+                                   ds_fl.dhdt[1:], **F32_TOL)  # first step is nan
         np.testing.assert_allclose(climatic_mb_ref,
-                                   ds_fl.climatic_mb[1:])
+                                   ds_fl.climatic_mb[1:], **F32_TOL)
         np.testing.assert_allclose(flux_divergence_ref,
-                                   ds_fl.flux_divergence[1:])
+                                   ds_fl.flux_divergence[1:], **F32_TOL)
 
         # Physical check of the flux divergence sign, independent of the
         # formula used above (Cogley et al., 2011: climatic_mb = dhdt +
@@ -4759,7 +7317,7 @@ class TestIO():
         fdiv_end = ds_fl.flux_divergence.isel(time=-1).values
         cmb_end = ds_fl.climatic_mb.isel(time=-1).values
         dhdt_end = ds_fl.dhdt.isel(time=-1).values
-        np.testing.assert_allclose(cmb_end, dhdt_end + fdiv_end, atol=1e-9)
+        np.testing.assert_allclose(cmb_end, dhdt_end + fdiv_end, **F32_TOL)
         assert np.all(fdiv_end[cmb_end > 0] > 0)
         assert np.all(fdiv_end[cmb_end < 0] < 0)
 
@@ -4796,13 +7354,13 @@ class TestIO():
         # Test new fl diags
         with xr.open_dataset(fl_diag_path, group='fl_0') as ds_fl:
             assert_allclose(ds_fl.volume_m3.sum(dim='dis_along_flowline'),
-                            vol_ref)
+                            vol_ref, rtol=1e-6)
             assert_allclose(ds_fl.volume_bwl_m3.sum(dim='dis_along_flowline'),
                             0)
             assert_allclose(ds_fl.volume_bsl_m3.sum(dim='dis_along_flowline'),
                             0)
             assert_allclose(ds_fl.area_m2.sum(dim='dis_along_flowline'),
-                            a_ref)
+                            a_ref, rtol=1e-6)
 
         # Test restart files
         with pytest.warns(FutureWarning):
@@ -5029,6 +7587,23 @@ class TestIO():
         init_present_time_glacier(new_gdir)
         run_constant_climate(new_gdir, nyears=10, bias=0, y0=1985)
         shutil.rmtree(new_dir)
+
+        # run/spinup also keeps the past runs and the mass balance model
+        # state needed to restart from them (dummy files are enough here)
+        src_dir = tmpdir.join('tmp_testcopy_src')
+        src_gdir = tasks.copy_to_basedir(hef_gdir, base_dir=src_dir,
+                                         setup='all')
+        bns = ['model_geometry', 'model_diagnostics', 'mb_model_state']
+        for bn in bns:
+            open(src_gdir.get_filepath(bn, filesuffix='_spinup'), 'w').close()
+        new_gdir = tasks.copy_to_basedir(src_gdir, base_dir=new_dir,
+                                         setup='run/spinup')
+        for bn in bns:
+            assert os.path.exists(new_gdir.get_filepath(bn,
+                                                        filesuffix='_spinup'))
+        assert new_gdir.grid
+        shutil.rmtree(new_dir)
+        shutil.rmtree(src_dir)
 
     def test_hef(self, class_case_dir, hef_gdir):
 
@@ -5336,7 +7911,7 @@ class TestMBOfStoragePeriod:
                     pok = ~np.isclose(dhdt, 0.)
                     has_ref = has_ref or pok.sum() > 10
                     cmb = ds.climatic_mb.data[i]
-                    assert_allclose(cmb[pok], ref[pok], atol=1e-10)
+                    assert_allclose(cmb[pok], ref[pok], **F32_TOL)
                     assert_allclose(cmb[~pok], 0)
 
                     # mb = dhdt + flux divergence, which is damped where
@@ -5345,7 +7920,7 @@ class TestMBOfStoragePeriod:
                     fac = np.where(np.isclose(fmod.fls[0].thick, 0.) &
                                    (dhdt < 0.), 0.1, 1.)
                     assert_allclose(ds.flux_divergence.data[i],
-                                    (cmb - dhdt) * fac, atol=1e-10)
+                                    (cmb - dhdt) * fac, **F32_TOL)
                 # we did test something
                 assert has_ref
 
@@ -5396,7 +7971,7 @@ class TestMBOfStoragePeriod:
                     ref[j] += (mb_mod.get_monthly_mb(
                         h, year=yr_mo, climatic_mb_or_ice_mb='ice_mb') *
                                mb_mod.sec_in_month(yr_mo))
-            assert_allclose(cmb[pok], ref[pok], atol=1e-10)
+            assert_allclose(cmb[pok], ref[pok], **F32_TOL)
             assert_allclose(cmb[~pok], 0)
 
             # Reference 2: the monthly diagnostics of the same run with
@@ -5406,7 +7981,7 @@ class TestMBOfStoragePeriod:
             dhdt_m = ds_m.dhdt.data[1:].reshape(ye - ys, 12, -1)
             pok_m = pok & np.all(~np.isclose(dhdt_m, 0.), axis=1)
             assert pok_m.sum() > 100
-            assert_allclose(cmb[pok_m], cmb_m.sum(axis=1)[pok_m], atol=1e-10)
+            assert_allclose(cmb[pok_m], cmb_m.sum(axis=1)[pok_m], **F32_TOL)
 
             # mb = dhdt + flux divergence, where the glacier did not become
             # ice free (there the flux divergence is damped). dhdt is the
@@ -5414,7 +7989,7 @@ class TestMBOfStoragePeriod:
             thick = ds.thickness_ice_m.data[1:]
             pfd = ~(np.isclose(thick, 0.) & (dhdt < 0.))
             assert_allclose(ds.flux_divergence.data[1:][pfd],
-                            (cmb - dhdt)[pfd], atol=1e-10)
+                            (cmb - dhdt)[pfd], **F32_TOL)
 
     @pytest.mark.slow
     def test_fixed_geometry_spinup(self, hef_elev_gdir):
@@ -6842,18 +9417,22 @@ class TestHEF:
                 var_min = var_stack.min(dim='runs')
                 var_max = var_stack.max(dim='runs')
 
+                # The quantile files are float32: compare with float32
+                # tolerances (atol for the values at the float32 limit)
+                tol = dict(rtol=1e-6, atol=1e-6)
                 var_median = ds_median[var]
-                np.testing.assert_allclose(var_median, var_stack.median(dim="runs"))
+                np.testing.assert_allclose(var_median,
+                                           var_stack.median(dim="runs"), **tol)
                 assert (var_min <= var_median).all()
                 assert (var_median <= var_max).all()
 
                 var_5th = ds_iqr.loc[{"quantile": 0.05}][var]
                 var_95th = ds_iqr.loc[{"quantile": 0.95}][var]
                 np.testing.assert_allclose(
-                    var_5th, var_stack.quantile(0.05, dim="runs")
+                    var_5th, var_stack.quantile(0.05, dim="runs"), **tol
                 )
                 np.testing.assert_allclose(
-                    var_95th, var_stack.quantile(0.95, dim="runs")
+                    var_95th, var_stack.quantile(0.95, dim="runs"), **tol
                 )
 
                 # median should be larger/smaller than 5th/95th quantile
@@ -10050,7 +12629,8 @@ class TestDistribute2D:
                     ds_run.loc[{'time': yr,
                                 'rgi_id': gdir.rgi_id}].volume.values *
                     1e-9)
-                assert_allclose(volume_run_single, volume_sim)
+                # gridded_simulation is float32
+                assert_allclose(volume_run_single, volume_sim, atol=5e-7)
 
             # now compare merged gridded data
             volume_run = ds_run.loc[{'time': yr}].volume.sum().values * 1e-9

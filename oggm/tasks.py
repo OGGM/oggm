@@ -26,6 +26,7 @@ from oggm.core.centerlines import terminus_width_correction
 from oggm.core.centerlines import elevation_band_flowline
 from oggm.core.centerlines import fixed_dx_elevation_band_flowline
 from oggm.core.centerlines import bin_gridded_variables
+from oggm.core.centerlines import local_factors_to_flowlines
 from oggm.core.climate import process_climate_data
 from oggm.core.climate import process_custom_climate_data
 from oggm.core.climate import historical_delta_method
@@ -35,6 +36,7 @@ from oggm.core.massbalance import mb_calibration_from_wgms_mb
 from oggm.core.massbalance import apparent_mb_from_linear_mb
 from oggm.core.massbalance import apparent_mb_from_any_mb
 from oggm.core.massbalance import perturbate_mb_params
+from oggm.core.massbalance import process_mb_profiles
 from oggm.core.massbalance import fixed_geometry_mass_balance
 from oggm.core.massbalance import compute_ela
 from oggm.shop.w5e5 import process_w5e5_data
@@ -43,6 +45,7 @@ from oggm.shop.cru import process_cru_data
 from oggm.shop.cru import process_dummy_cru_file
 from oggm.shop.histalp import process_histalp_data
 from oggm.shop.ecmwf import process_ecmwf_data
+from oggm.shop.ecmwf import process_lapserates_clim
 from oggm.shop.gcm_climate import process_gcm_data
 from oggm.shop.gcm_climate import process_cesm_data
 from oggm.shop.gcm_climate import process_monthly_isimip_data

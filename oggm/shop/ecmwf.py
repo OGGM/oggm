@@ -26,7 +26,8 @@ BASENAMES = {
     'ERA5': {
         'inv': 'era5/monthly/v1.2/flattened/era5_glacier_invariant_flat_v2026.01.14.nc',
         'pre': 'era5/monthly/v1.2/flattened/era5_tp_global_monthly_1940_2025_flat_glaciers_v2026.01.14.nc',
-        'tmp': 'era5/monthly/v1.2/flattened/era5_t2m_global_monthly_1940_2025_flat_glaciers_v2026.01.14.nc'
+        'tmp': 'era5/monthly/v1.2/flattened/era5_t2m_global_monthly_1940_2025_flat_glaciers_v2026.01.14.nc',
+        'lapserates_clim': 'era5/monthly/vdr/era5_lapserates_monthly_clim_1979-2018_v2026.12.nc',
     },
     'ERA5L': {
         'inv': 'era5-land/monthly/v1.0/era5_land_invariant_flat.nc',
@@ -82,6 +83,7 @@ def get_ecmwf_file(dataset='ERA5', var=None):
         'inv' for invariant
         'tmp' for temperature
         'pre' for precipitation
+        'lapserates_clim' for the monthly lapse rate climatology (ERA5)
 
     Returns
     -------
@@ -234,3 +236,33 @@ def process_ecmwf_data(gdir, settings_filesuffix='', dataset=None, ensemble_memb
                             filesuffix=output_filesuffix,
                             temp_std=temp_std,
                             source=dataset)
+
+
+@entity_task(log, writes=['settings'])
+def process_lapserates_clim(gdir, settings_filesuffix='', dataset='ERA5'):
+    """Stores the monthly lapse rate climatology for this glacier.
+
+    The 12 values (January to December, unit: K m-1) of the nearest grid
+    point are written to ``gdir.settings['temp_lapserates_clim']``. The mass
+    balance models use them instead of ``temp_default_gradient`` when
+    ``temp_use_lapserates_clim`` is set, whatever the climate data.
+
+    Parameters
+    ----------
+    gdir : :py:class:`oggm.GlacierDirectory`
+        the glacier directory to process
+    settings_filesuffix: str
+        You can use a different set of settings by providing a filesuffix. This
+        is useful for sensitivity experiments. Code-wise the settings_filesuffix
+        is set in the @entity-task decorater.
+    dataset : str
+        the dataset to take the climatology from (only 'ERA5' for now)
+    """
+    with xr.open_dataset(get_ecmwf_file(dataset, 'lapserates_clim')) as ds:
+        info = _check_ds_validity(ds)
+        # Longitude correction - we take the grid boundary, not the grid point center
+        lon = gdir.cenlon + 360 if gdir.cenlon < info['lon_bounds'][0] else gdir.cenlon
+        ds = ds.sel(longitude=lon, latitude=gdir.cenlat, method='nearest')
+        clim = ds['lapserate'].sel(month=np.arange(1, 13)).data
+
+    gdir.settings['temp_lapserates_clim'] = [float(v) for v in clim]

@@ -38,7 +38,8 @@ from oggm.core.massbalance import (MultipleFlowlineMassBalance,
                                    MonthlyTIModel,
                                    RandomMassBalance,
                                    SfcTypeTIModel)
-from oggm.core.centerlines import Centerline, line_order
+from oggm.core.centerlines import (Centerline, line_order,
+                                   LOCAL_FACTOR_NAMES)
 from oggm.core.inversion import (find_sia_flux_from_thickness,
                                  get_inversion_lambdas)
 
@@ -57,6 +58,20 @@ log = logging.getLogger(__name__)
 # `run_*` tasks (incl. dynamic spinup), which do not all forward kwargs to
 # `flowline_model_run`. OGGM runs one glacier per process, so this is safe.
 _RETURN_MODEL_ON_ERROR = False
+
+
+def _fl_diag_encoding(ds):
+    """netCDF encoding of the flowline diagnostics: float32 and compressed.
+
+    These are model outputs, for which float32 is precise enough. The
+    coordinates (e.g. time) are not concerned and stay as they are.
+    """
+    encode = {}
+    for v in ds.data_vars:
+        encode[v] = {'zlib': True, 'complevel': 5}
+        if np.issubdtype(ds[v].dtype, np.floating):
+            encode[v]['dtype'] = 'float32'
+    return encode
 
 
 class Flowline(Centerline):
@@ -313,6 +328,11 @@ class Flowline(Centerline):
             pass
         ds['surface_h'] = (['x'], h)
         ds['bed_h'] = (['x'], self.bed_h)
+        # The local factors of the mass balance, when there are some
+        for name in LOCAL_FACTOR_NAMES:
+            fac = getattr(self, name, None)
+            if fac is not None:
+                ds[name] = (['x'], fac)
         ds.attrs['class'] = type(self).__name__
         ds.attrs['map_dx'] = self.map_dx
         ds.attrs['dx'] = self.dx
@@ -1802,6 +1822,7 @@ class FlowlineModel(object):
                             val = self._get_mb_of_period(
                                 surface_h_previous[fl_id],
                                 monthly_time[i-1], fl_id=fl_id,
+                                fls=self.fls,
                                 monthly_period=store_monthly_step,
                                 past_period=True)
                             # only save climatic mb where dhdt is non zero,
@@ -1968,9 +1989,7 @@ class FlowlineModel(object):
 
             # Write out?
             if fl_diag_path not in [True, None]:
-                encode = {}
-                for v in fl_diag_dss[0]:
-                    encode[v] = {'zlib': True, 'complevel': 5}
+                encode = _fl_diag_encoding(fl_diag_dss[0])
 
                 # Welcome ds
                 ds = xr.Dataset()
@@ -2781,6 +2800,7 @@ class SemiImplicitModel(FlowlineModel):
         # convert pure RectangularBedFlowline to TrapezoidalBedFlowline with
         # lambda = 0
         if isinstance(self.fls[0], RectangularBedFlowline):
+            rect_fl = self.fls[0]
             self.fls[0] = TrapezoidalBedFlowline(
                 line=self.fls[-1].line, dx=self.fls[-1].dx,
                 map_dx=self.fls[-1].map_dx, surface_h=self.fls[-1].surface_h,
@@ -2789,6 +2809,8 @@ class SemiImplicitModel(FlowlineModel):
                 water_level=self.fls[-1].water_level, gdir=None,
                 settings_filesuffix=settings_filesuffix,
             )
+            for name in LOCAL_FACTOR_NAMES:
+                setattr(self.fls[0], name, getattr(rect_fl, name, None))
 
         if isinstance(self.fls[0], MixedBedFlowline):
             if ~np.all(self.fls[0].is_trapezoid):
@@ -3686,13 +3708,19 @@ def flowline_from_dataset(ds):
     have = {'c', 'x', 'surface_h', 'linecoords', 'bed_h', 'z', 'p', 'n',
             'time', 'month', 'year', 'ts_width_m', 'ts_section',
             'ts_calving_bucket_m3'}
+    # Not arguments of the flowline classes: set after the instantiation
+    have.update(LOCAL_FACTOR_NAMES)
     missing_vars = set(ds.variables.keys()).difference(have)
     for k in missing_vars:
         data = ds[k].values
         if ds[k].dims[0] == 'z':
             data = data[0]
         args[k] = data
-    return cl(**args)
+    fl = cl(**args)
+    for name in LOCAL_FACTOR_NAMES:
+        if name in ds.variables:
+            setattr(fl, name, ds[name].values)
+    return fl
 
 
 def glacier_from_netcdf(path):
@@ -3944,6 +3972,15 @@ def init_present_time_glacier(gdir, settings_filesuffix='',
                                gdir=gdir,
                                settings_filesuffix=settings_filesuffix,)
 
+        # The local factors of the mass balance stay at their grid points.
+        # Where the flowline was extended (downstream line, calving front)
+        # nothing is known: the factor is 1
+        for name in LOCAL_FACTOR_NAMES:
+            fac = getattr(cl, name, None)
+            if fac is not None:
+                fac = np.append(fac, np.ones(nfl.nx - len(fac)))
+            setattr(nfl, name, fac)
+
         # Update attrs
         if cl.flows_to:
             flows_to_ids.append(cls.index(cl.flows_to))
@@ -4132,12 +4169,12 @@ def flowline_model_run(gdir, settings_filesuffix='',
         geom_path = gdir.get_filepath('model_geometry',
                                       filesuffix=output_filesuffix,
                                       delete=True)
-        # A mb_diagnostics file with the same suffix is the mass balance
+        # A mb_model_state file with the same suffix is the mass balance
         # model state of the run which wrote the geometry we just deleted:
         # it must not be used to restart from the new one (see
         # run_from_climate_data, which writes a new file after the run if
         # asked to)
-        gdir.get_filepath('mb_diagnostics', filesuffix=output_filesuffix,
+        gdir.get_filepath('mb_model_state', filesuffix=output_filesuffix,
                           delete=True)
     else:
         geom_path = False
@@ -4481,14 +4518,14 @@ def run_constant_climate(gdir, settings_filesuffix='',
                               **kwargs)
 
 
-def _select_mb_diagnostics_filesuffix(gdir, init_model_filesuffix, ys=None,
+def _select_mb_model_state_filesuffix(gdir, init_model_filesuffix, ys=None,
                                       init_model_yr=None, mb_model_class=None):
-    """Decides if the mb_diagnostics file of a previous run can be used.
+    """Decides if the mb_model_state file of a previous run can be used.
 
     This is for a restart of a run with a ``SfcTypeTIModel``: the snow and
     firn buckets of the previous run are needed at the restart date. They are
-    in ``mb_diagnostics{init_model_filesuffix}.nc``, if the previous run was
-    asked to save them (``save_mb_diagnostics_filesuffix``), and only for the
+    in ``mb_model_state{init_model_filesuffix}.nc``, if the previous run was
+    asked to save them (``save_mb_model_state_filesuffix``), and only for the
     date when they were saved (usually the end of the run).
 
     Returns
@@ -4510,19 +4547,19 @@ def _select_mb_diagnostics_filesuffix(gdir, init_model_filesuffix, ys=None,
                    'spinup, the run is not an exact continuation of the '
                    f'run `{init_model_filesuffix}`.')
 
-    if not gdir.has_file('mb_diagnostics', filesuffix=init_model_filesuffix):
+    if not gdir.has_file('mb_model_state', filesuffix=init_model_filesuffix):
         log.warning(f'({gdir.rgi_id}) run_from_climate_data: no '
-                    f'mb_diagnostics file for `{init_model_filesuffix}`. '
+                    f'mb_model_state file for `{init_model_filesuffix}`. '
                     + msg_rebuild)
         return None
 
-    fp = gdir.get_filepath('mb_diagnostics', filesuffix=init_model_filesuffix)
+    fp = gdir.get_filepath('mb_model_state', filesuffix=init_model_filesuffix)
     with xr.open_dataset(fp) as ds:
         is_multi_fl_file = 'n_flowlines' in ds.attrs
     if not is_multi_fl_file:
         # written by SfcTypeTIModel.save_to_file for a single model
         log.warning(f'({gdir.rgi_id}) run_from_climate_data: the '
-                    f'mb_diagnostics file of `{init_model_filesuffix}` was '
+                    f'mb_model_state file of `{init_model_filesuffix}` was '
                     'not saved by a MultipleFlowlineMassBalance. '
                     + msg_rebuild)
         return None
@@ -4531,13 +4568,13 @@ def _select_mb_diagnostics_filesuffix(gdir, init_model_filesuffix, ys=None,
 
     if state_yr != ys or init_model_yr != ys:
         log.warning(f'({gdir.rgi_id}) run_from_climate_data: the buckets in '
-                    f'the mb_diagnostics file of `{init_model_filesuffix}` '
+                    f'the mb_model_state file of `{init_model_filesuffix}` '
                     f'are valid for {state_yr}, but the run starts in {ys} '
                     f'(init_model_yr={init_model_yr}). ' + msg_rebuild)
         return None
 
     log.info(f'({gdir.rgi_id}) run_from_climate_data: the mass balance '
-             'model is loaded from the mb_diagnostics file of '
+             'model is loaded from the mb_model_state file of '
              f'`{init_model_filesuffix}`.')
     return init_model_filesuffix
 
@@ -4557,8 +4594,8 @@ def run_from_climate_data(gdir, settings_filesuffix='',
                           init_model_fls=None, zero_initial_glacier=False,
                           bias=0, temperature_bias=None,
                           precipitation_factor=None,
-                          mb_diagnostics_filesuffix=None,
-                          save_mb_diagnostics_filesuffix=None,
+                          mb_model_state_filesuffix=None,
+                          save_mb_model_state_filesuffix=None,
                           **kwargs):
     """ Runs a glacier with climate input from e.g. CRU or a GCM.
 
@@ -4637,9 +4674,9 @@ def run_from_climate_data(gdir, settings_filesuffix='',
         starting from the chosen year. The only output affected are the
         glacier wide diagnostic files - all other outputs are set
         to constants during "spinup"
-    mb_diagnostics_filesuffix : str or False, optional
+    mb_model_state_filesuffix : str or False, optional
         if provided, the mass balance model is loaded from a previously saved
-        ``mb_diagnostics{mb_diagnostics_filesuffix}.nc`` file via
+        ``mb_model_state{mb_model_state_filesuffix}.nc`` file via
         :meth:`MultipleFlowlineMassBalance.load_from_file` instead of being
         constructed from scratch.  ``climate_filename`` and
         ``climate_input_filesuffix`` are forwarded so you can branch from a
@@ -4654,15 +4691,15 @@ def run_from_climate_data(gdir, settings_filesuffix='',
         Default (None) is to select the file automatically when restarting
         a ``SfcTypeTIModel`` run from a previous one: if
         ``init_model_filesuffix`` is set, ``mb_model_class`` is a
-        ``SfcTypeTIModel`` and ``mb_diagnostics{init_model_filesuffix}.nc``
+        ``SfcTypeTIModel`` and ``mb_model_state{init_model_filesuffix}.nc``
         exists, it is used if its bucket state is valid for the start year
         of the run. The model options are then the ones stored in the file
         (kwargs given with ``mb_model_class`` are ignored). Otherwise
         the buckets are rebuilt with a fresh spinup, and a warning is logged.
         Set to False to never load the mass balance model from a file.
-    save_mb_diagnostics_filesuffix : str, optional
+    save_mb_model_state_filesuffix : str, optional
         if provided, the mass balance model state is saved to
-        ``mb_diagnostics{save_mb_diagnostics_filesuffix}.nc`` after the run
+        ``mb_model_state{save_mb_model_state_filesuffix}.nc`` after the run
         completes, via :meth:`MultipleFlowlineMassBalance.save_to_file`.
         Useful for saving a historical run before branching into multiple
         projection scenarios.
@@ -4706,13 +4743,13 @@ def run_from_climate_data(gdir, settings_filesuffix='',
         ys = ys if ys < max_ys else max_ys
 
     if mb_model is None:
-        if mb_diagnostics_filesuffix is None and init_model_filesuffix is not None:
+        if mb_model_state_filesuffix is None and init_model_filesuffix is not None:
             # restart from a previous run: use its bucket state if we can
-            mb_diagnostics_filesuffix = _select_mb_diagnostics_filesuffix(
+            mb_model_state_filesuffix = _select_mb_model_state_filesuffix(
                 gdir, init_model_filesuffix, ys=ys,
                 init_model_yr=init_model_yr, mb_model_class=mb_model_class)
 
-        if mb_diagnostics_filesuffix not in [None, False]:
+        if mb_model_state_filesuffix not in [None, False]:
             # Only forward climate params when explicitly changed from defaults
             _branch_fn = (climate_filename
                           if climate_filename != 'climate_historical' else None)
@@ -4720,7 +4757,7 @@ def run_from_climate_data(gdir, settings_filesuffix='',
                             if climate_input_filesuffix != '' else None)
             mb_model = MultipleFlowlineMassBalance.load_from_file(
                 gdir,
-                filesuffix=mb_diagnostics_filesuffix,
+                filesuffix=mb_model_state_filesuffix,
                 climate_filename=_branch_fn,
                 climate_input_filesuffix=_branch_isuf,
                 # the state is from the file, the parameters from this run
@@ -4756,8 +4793,8 @@ def run_from_climate_data(gdir, settings_filesuffix='',
                              fixed_geometry_spinup_yr=fixed_geometry_spinup_yr,
                              **kwargs)
 
-    if save_mb_diagnostics_filesuffix is not None:
-        out.mb_model.save_to_file(filesuffix=save_mb_diagnostics_filesuffix)
+    if save_mb_model_state_filesuffix is not None:
+        out.mb_model.save_to_file(filesuffix=save_mb_model_state_filesuffix)
 
     return out
 
@@ -5136,12 +5173,14 @@ def run_with_hydro(gdir, settings_filesuffix='',
                         flt_yr = utils.date_to_floatyear(int(yr), m)
                         mb_out = mb_mod.get_monthly_mb(bin_elev, fl_id=fl_id,
                                                        year=flt_yr,
+                                                       fls=fmod.fls,
                                                        add_climate=True)
                         mb, temp, _, prcp, prcpsol = mb_out
                         seconds = mb_mod.sec_in_month(flt_yr)
                     else:
                         mb_out = mb_mod.get_annual_mb(bin_elev, fl_id=fl_id,
-                                                      year=yr, add_climate=True)
+                                                      year=yr, fls=fmod.fls,
+                                                      add_climate=True)
                         mb, temp, _, prcp, prcpsol = mb_out
                         seconds = mb_mod.sec_in_year(yr)
                 except ValueError as e:
@@ -5412,9 +5451,13 @@ def run_with_hydro(gdir, settings_filesuffix='',
                     v = 'kg month-1'
                 ods[varname + '_monthly'].attrs[k] = v
 
-    # Append the output to the existing diagnostics
+    # Append the output to the existing diagnostics. The monthly variables
+    # are compressed: compressing the 1D annual ones (chunked storage) would
+    # make the file bigger for runs shorter than a century or so.
     fpath = gdir.get_filepath('model_diagnostics', filesuffix=suffix)
-    ods.to_netcdf(fpath, mode='a')
+    encoding = {v: {'zlib': True, 'complevel': 5} for v in ods.data_vars
+                if v.endswith('_monthly')}
+    ods.to_netcdf(fpath, mode='a', encoding=encoding)
 
     if run_error is not None:
         # The (truncated) output now also has the hydro diagnostics - the run
@@ -5903,9 +5946,7 @@ def compute_fl_diagnostics_quantiles(gdir,
     # for writing into the nice output structure
     output_filepath = gdir.get_filepath('fl_diagnostics',
                                         filesuffix=output_filesuffix)
-    encode = {}
-    for v in fl_diag_dss[0]:
-        encode[v] = {'zlib': True, 'complevel': 5}
+    encode = _fl_diag_encoding(fl_diag_dss[0])
 
     ds_base.to_netcdf(output_filepath, 'w')
     for fl_id, ds in zip(fl_ids, fl_diag_dss):
