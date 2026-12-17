@@ -919,6 +919,26 @@ class TestMBProfilesTask:
     def _fpath(gdir, name='climate_historical_daily'):
         return os.path.join(gdir.dir, f'mb_profiles_{name}.nc')
 
+    def test_reads_climate_through_group_api(self, gdir, monkeypatch):
+        # Dataset groups may be streamed: never read them by path
+        calls = []
+        open_group = gdir.open_group
+
+        def spy(filename, filesuffix='', **kwargs):
+            calls.append((filename, filesuffix))
+            return open_group(filename, filesuffix=filesuffix, **kwargs)
+
+        monkeypatch.setattr(gdir, 'open_group', spy)
+        tasks.process_mb_profiles(gdir)
+        assert ('climate_historical', '_daily') in calls
+
+        def no_group(*args, **kwargs):
+            raise FileNotFoundError('no group')
+
+        monkeypatch.setattr(gdir, 'open_group', no_group)
+        with pytest.raises(InvalidWorkflowError, match='does not exist'):
+            tasks.process_mb_profiles(gdir)
+
     def test_profiles(self, gdir):
         # one file, named after the climate file
         assert glob.glob(os.path.join(gdir.dir, 'mb_profiles*')) == [
@@ -935,9 +955,9 @@ class TestMBProfilesTask:
         assert len(profiles.monthly.key) == 119 * 12
         assert profiles.annual.n_days.sum() == 43464
         attrs = profiles.attrs
-        with utils.ncDataset(fp_clim) as nc:
-            assert attrs['ref_hgt'] == nc.ref_hgt
-            assert attrs['climate_source'] == nc.climate_source
+        with gdir.open_group('climate_historical', filesuffix='_daily') as ds:
+            assert attrs['ref_hgt'] == ds.attrs['ref_hgt']
+            assert attrs['climate_source'] == ds.attrs['climate_source']
         assert attrs['climate_source'] == 'GSWP3_W5E5_daily'
         assert attrs['climate_filename'] == 'climate_historical'
         assert attrs['climate_input_filesuffix'] == '_daily'
@@ -1048,10 +1068,12 @@ class TestMBProfilesTask:
 
         # another file
         fp_clim = gdir.get_filepath('gcm_data', filesuffix='_fake_daily')
-        shutil.copyfile(gdir.get_filepath('climate_historical',
-                                          filesuffix='_daily_short'), fp_clim)
-        with utils.ncDataset(fp_clim, 'a') as nc:
-            nc.climate_source = 'FAKE-GCM_ssp585'
+        # raw time axis, so that the copy keeps it as it is
+        with gdir.open_group('climate_historical', filesuffix='_daily_short',
+                             decode_times=False) as ds:
+            ds = ds.load()
+        ds.attrs['climate_source'] = 'FAKE-GCM_ssp585'
+        gdir.write_group(ds, 'gcm_data', filesuffix='_fake_daily', mode='w')
         tasks.process_mb_profiles(gdir, filename='gcm_data',
                                   input_filesuffix='_fake_daily')
         fp = self._fpath(gdir, 'gcm_data_fake_daily')
@@ -1095,6 +1117,8 @@ class TestMBProfilesTask:
             massbalance.MBProfiles.from_netcdf(self._fpath(new_gdir)).attrs,
             new_gdir.get_filepath('climate_historical', filesuffix='_daily'))
 
+        # The stamp is the size and mtime of the local file (os.stat): it
+        # does not work for streamed groups (see the MB profile stamp issue)
         # The time of the file only has to fit within two seconds
         mtime = os.path.getmtime(fp_clim)
         os.utime(fp_clim, (mtime + 1.5, mtime + 1.5))
@@ -1125,13 +1149,12 @@ class TestMBProfilesTask:
         assert not fit(attrs, fp_clim)
 
         # No climate file, or profiles which know nothing about it
-        os.remove(fp_clim)
+        gdir.delete_group('climate_historical', filesuffix='_daily')
         assert not fit(new_attrs, fp_clim)
         assert not fit({}, self._fpath(gdir))
         assert not fit({'climate_file_size': 1}, self._fpath(gdir))
 
     def test_wrong_climate_files(self, gdir):
-        from oggm.utils import ncDataset
 
         # no file
         with pytest.raises(InvalidWorkflowError, match='does not exist'):
@@ -1144,8 +1167,7 @@ class TestMBProfilesTask:
             tasks.process_mb_profiles(gdir, use_leap_years=False)
 
         # not full years
-        fp_clim = gdir.get_filepath('climate_historical', filesuffix='_daily')
-        with xr.open_dataset(fp_clim) as ds:
+        with gdir.open_group('climate_historical', filesuffix='_daily') as ds:
             ds = ds.isel(time=slice(0, -10)).load()
         gdir.write_climate_file(ds.time.values, ds.prcp.values, ds.temp.values,
                                 ds.ref_hgt, ds.ref_pix_lon, ds.ref_pix_lat,
@@ -1175,11 +1197,12 @@ class TestMBProfilesTask:
         for vn, value, match in [('temp', np.nan, 'invalid'),
                                  ('prcp', np.nan, 'invalid'),
                                  ('prcp', -1., 'negative')]:
-            fp_bad = gdir.get_filepath('climate_historical',
-                                       filesuffix='_daily_bad')
-            shutil.copyfile(fp_clim, fp_bad)
-            with ncDataset(fp_bad, 'a') as nc:
-                nc.variables[vn][1000] = value
+            with gdir.open_group('climate_historical', filesuffix='_daily',
+                                 decode_times=False) as ds:
+                ds = ds.load()
+            ds[vn].values[1000] = value
+            gdir.write_group(ds, 'climate_historical',
+                             filesuffix='_daily_bad', mode='w')
             with pytest.raises(InvalidParamsError, match=match):
                 tasks.process_mb_profiles(gdir, input_filesuffix='_daily_bad')
         # the failed calls have written nothing
@@ -1448,8 +1471,8 @@ class TestDailyTIModelWithProfiles:
         if case == 'both':
             # a climate file without the last 45 days: the last year has
             # no December
-            with xr.open_dataset(gdir.get_filepath(
-                    'climate_historical', filesuffix='_daily')) as ds:
+            with gdir.open_group('climate_historical',
+                                 filesuffix='_daily') as ds:
                 ds = ds.sel(time=slice('2015', None))
                 ds = ds.isel(time=slice(0, -45)).load()
             gdir.write_climate_file(ds.time.values, ds.prcp.values,
@@ -1578,8 +1601,12 @@ class TestDailyTIModelWithProfiles:
         read_climate_file = massbalance.DailyTIModel._read_climate_file
 
         def count(self, *args):
+            # count the reads which succeed: without file, the read
+            # attempt raises (the group may be streamed, so it is not
+            # checked on disk first)
+            out = read_climate_file(self, *args)
             reads.append(1)
-            return read_climate_file(self, *args)
+            return out
 
         monkeypatch.setattr(massbalance.DailyTIModel, '_read_climate_file',
                             count)
@@ -1630,8 +1657,7 @@ class TestDailyTIModelWithProfiles:
 
         # Without daily climate file the profiles are enough for monthly
         # and annual values
-        os.remove(gdir.get_filepath('climate_historical',
-                                    filesuffix='_daily'))
+        gdir.delete_group('climate_historical', filesuffix='_daily')
         mod = massbalance.DailyTIModel(gdir, temp_bias=-1.2, prcp_fac=2.2,
                                        **self.kw_model)
         assert_allclose(mod.get_annual_mb(heights, year=2000), exp,
@@ -1676,6 +1702,8 @@ class TestDailyTIModelWithProfiles:
         with pytest.raises(InvalidWorkflowError, match='temp_melt'):
             DailyTIModel(gdir, **kw)
 
+        # The stamp is the size and mtime of the local file (os.stat): it
+        # does not work for streamed groups (see the MB profile stamp issue)
         # The climate file has changed since
         mtime = os.path.getmtime(fp_clim)
         os.utime(fp_clim, (mtime + 60, mtime + 60))
@@ -1719,11 +1747,12 @@ class TestDailyTIModelWithProfiles:
             mod.get_annual_mb(heights, year=1999)
 
         # another file, e.g. of a GCM
-        fp_clim = gdir.get_filepath('gcm_data', filesuffix='_fake_daily')
-        shutil.copyfile(gdir.get_filepath('climate_historical',
-                                          filesuffix='_daily_short'), fp_clim)
-        with utils.ncDataset(fp_clim, 'a') as nc:
-            nc.climate_source = 'FAKE-GCM_ssp585'
+        # raw time axis, so that the copy keeps it as it is
+        with gdir.open_group('climate_historical', filesuffix='_daily_short',
+                             decode_times=False) as ds:
+            ds = ds.load()
+        ds.attrs['climate_source'] = 'FAKE-GCM_ssp585'
+        gdir.write_group(ds, 'gcm_data', filesuffix='_fake_daily', mode='w')
         with pytest.raises(InvalidWorkflowError, match='do not exist'):
             self._models(gdir, filename='gcm_data',
                          input_filesuffix='_fake_daily')
@@ -1735,8 +1764,8 @@ class TestDailyTIModelWithProfiles:
         self._check(mod, ref, heights, [2000, 2009, 2031])
 
         # a climate file with an incomplete last year
-        with xr.open_dataset(gdir.get_filepath(
-                'climate_historical', filesuffix='_daily_short')) as ds:
+        with gdir.open_group('climate_historical',
+                             filesuffix='_daily_short') as ds:
             ds = ds.isel(time=slice(0, -10)).load()
         gdir.write_climate_file(ds.time.values, ds.prcp.values, ds.temp.values,
                                 ds.ref_hgt, ds.ref_pix_lon, ds.ref_pix_lat,
@@ -2217,17 +2246,20 @@ class TestLocalMBFactors:
             assert fl.local_prcp_factors is None
             assert fl.local_melt_f_factors is None
 
-        with utils.ncDataset(gdir.get_filepath('gridded_data'), 'a') as nc:
-            topo = nc.variables['topo_smoothed'][:]
-            mask = nc.variables['glacier_mask'][:] == 1
-            zmin, zmax = topo[mask].min(), topo[mask].max()
-            x = (topo - zmin) / (zmax - zmin)
+        with gdir.open_group('gridded_data') as ds:
+            topo = ds['topo_smoothed'].values
+            mask = ds['glacier_mask'].values == 1
+        zmin, zmax = topo[mask].min(), topo[mask].max()
+        x = (topo - zmin) / (zmax - zmin)
+        dims = ('y', 'x')
+        factors = xr.Dataset({
             # more snow at the top (avalanches): 0.8 to 1.6
-            v = nc.createVariable(self.names[0], 'f4', ('y', 'x'))
-            v[:] = 0.8 + 0.8 * x
+            self.names[0]: (dims, (0.8 + 0.8 * x).astype('f4')),
             # less melt at the tongue (debris), nothing known at the top
-            v = nc.createVariable(self.names[1], 'f4', ('y', 'x'))
-            v[:] = np.where(x < 0.5, 0.4 + x, np.nan)
+            self.names[1]: (dims, np.where(x < 0.5, 0.4 + x,
+                                           np.nan).astype('f4')),
+        })
+        gdir.write_group(factors, 'gridded_data')
 
         # The total of a factor is never preserved (the default here)
         tasks.elevation_band_flowline(gdir, bin_variables=list(self.names))
@@ -2261,10 +2293,9 @@ class TestLocalMBFactors:
             # the pixels of the glacier with 1 where there is no data
             # (their total is not preserved, whatever is asked for)
             assert df[name].notnull().all()
-            with utils.ncDataset(gdir.get_filepath('gridded_data')) as nc:
-                mask = nc.variables['glacier_mask'][:] == 1
-                pix = np.ma.filled(nc.variables[name][:].astype(float),
-                                   np.nan)[mask]
+            with gdir.open_group('gridded_data') as ds:
+                mask = ds['glacier_mask'].values == 1
+                pix = ds[name].values.astype(float)[mask]
             pix = np.where(np.isfinite(pix), pix, 1)
             assert_allclose(np.average(df[name], weights=df['area']),
                             pix.mean())
@@ -3086,7 +3117,6 @@ class TestMassBalanceModels:
         # The dates of the models must be the ones cftime decodes from the
         # climate file, for the monthly, the daily and a GCM file
         import cftime
-        from oggm.utils import ncDataset
 
         # an own copy: the files added here are not for the rest of the class
         gdir = tasks.copy_to_basedir(hef_gdir, base_dir=case_dir, setup='all')
@@ -3111,12 +3141,12 @@ class TestMassBalanceModels:
              dict(filename='gcm_data')),
         ]
         for mb_model_class, filename, suffix, cal, kwargs in models:
-            fpath = gdir.get_filepath(filename, filesuffix=suffix)
-            with ncDataset(fpath) as nc:
-                time = nc.variables['time']
-                assert time.calendar == cal
-                ref = cftime.num2date(time[:], time.units,
-                                      calendar=time.calendar)
+            with gdir.open_group(filename, filesuffix=suffix,
+                                 decode_times=False) as ds:
+                time = ds['time']
+                assert time.attrs['calendar'] == cal
+                ref = cftime.num2date(time.values, time.attrs['units'],
+                                      calendar=time.attrs['calendar'])
             ref_y = np.array([t.year for t in ref])
             ref_m = np.array([t.month for t in ref])
             ref_d = np.array([t.day for t in ref])
@@ -4050,19 +4080,26 @@ class TestMassBalanceModels:
         _, _, p1, _ = mb.get_annual_climate(heights, year=2000)
         assert_allclose(p1, p0)
 
-        # Elevation range from the DEM without inversion flowlines
-        monkeypatch.setattr(gdir, 'has_file',
-                            lambda f, **kw: f == 'gridded_data')
+        # Elevation range from the DEM without inversion flowlines. The
+        # gridded data is read through open_group, so it is found even
+        # without a local file (e.g. a streamed group)
+        monkeypatch.setattr(gdir, 'has_file', lambda f, **kw: False)
         mb = massbalance.MonthlyTIModel(gdir, prcp_default_gradient=g,
                                         check_calib_params=False)
         dzmin, dzmax = mb.prcp_top_reduction_zrange
         assert dzmin < zmin < dzmin + 100
         assert dzmax - 100 < zmax < dzmax
-        monkeypatch.setattr(gdir, 'has_file', lambda f, **kw: False)
+
+        def no_group(*args, **kwargs):
+            raise FileNotFoundError('no group')
+
         mb = massbalance.MonthlyTIModel(gdir, prcp_default_gradient=g,
                                         check_calib_params=False)
-        with pytest.raises(InvalidWorkflowError, match='zrange'):
-            mb.get_annual_mb(heights, year=2000)
+        with monkeypatch.context() as m:
+            # no gridded data either: the range is read lazily
+            m.setattr(gdir, 'open_group', no_group)
+            with pytest.raises(InvalidWorkflowError, match='zrange'):
+                mb.get_annual_mb(heights, year=2000)
         mb = massbalance.MonthlyTIModel(gdir, prcp_default_gradient=g,
                                         prcp_top_reduction_zrange=(zmin, zmax),
                                         check_calib_params=False)
@@ -9189,7 +9226,10 @@ class TestHEF:
             cftime_kwargs = {'decode_times': decode_times}
         except AttributeError:
             cftime_kwargs = {'use_cftime': True}
-        with xr.open_dataset(fh) as hist, xr.open_dataset(fcesm, **cftime_kwargs) as cesm:
+        with (
+            gdir.open_group('climate_historical') as hist,
+            gdir.open_group('gcm_data', **cftime_kwargs) as cesm,
+        ):
             # Let's do some basic checks
             shist = hist.sel(time=slice('1961', '1990'))
             scesm = cesm.sel(time=slice('1961', '1990'))
@@ -12452,8 +12492,7 @@ class TestDistribute2D:
         with xr.open_dataset(fp) as ds:
             thick = ds.simulated_thickness.load()
 
-        fp = hef_elev_gdir.get_filepath('gridded_data')
-        with xr.open_dataset(fp) as ds:
+        with hef_elev_gdir.open_group('gridded_data') as ds:
             ds = ds.load()
         dx2 = hef_elev_gdir.grid.dx ** 2
 

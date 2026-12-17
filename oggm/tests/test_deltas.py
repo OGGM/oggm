@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tarfile
+import zipfile
 from types import SimpleNamespace
 
 import shutil
@@ -178,7 +179,8 @@ def test_write_level_manifest_schema(tmp_path):
 
     state = utils.snapshot_gdir_state(gdir_dir)
     # this needs to be updated whenever the schema changes
-    assert manifest["schema_version"] == "1.1"
+    assert manifest["schema_version"] == "2.0"
+    assert "format_version" not in manifest  # the schema major says so
     assert manifest["kind"] == "delta"
     assert manifest["rgi_id"] == "RGI60-11.00897"
     assert manifest["label"] == "L3"
@@ -549,6 +551,63 @@ class TestLayeredGdir:
         np.testing.assert_allclose(gdir.read_npz("delta_check"), np.ones(4))
         assert gdir.read_store("inversion_flowlines") is not None
 
+    def test_gdir_from_tar_local_zip_tree(self, tmp_path, hef_gdir):
+        """A local tree of zip level bundles, as prepro_levels writes it."""
+        rid = hef_gdir.rgi_id
+        srcbase = str(tmp_path / "src")
+        workdir = os.path.join(srcbase, rid[:-6], rid[:-3], rid)
+        shutil.copytree(hef_gdir.dir, workdir)
+        tree = tmp_path / "tree"
+
+        def publish(label, include=None):
+            level_dir = str(tree / label)
+            utils.gdir_to_archive.unwrapped(
+                _FakeGdir(workdir, srcbase),
+                base_dir=level_dir,
+                delete=False,
+                include=include,
+            )
+            utils.base_dir_to_bundles(level_dir)
+
+        # L1 root, then an L2 delta of only the changed files
+        utils.write_level_manifest(workdir, "L1", {}, kind="standalone", **_DS)
+        publish("L1")
+        prev = utils.snapshot_gdir_state(workdir)
+        with open(os.path.join(workdir, "mb_calib.json"), "w") as f:
+            json.dump({"melt_f": 6.0}, f)
+        _, changed = utils.write_level_manifest(
+            workdir, "L2", prev, parent="L1", **_DS
+        )
+        publish("L2", include=changed)
+        bundle = f"{rid[:-6]}.{rid[-5:-2]}.zip"
+        assert (tree / "L2" / rid[:-6] / bundle).is_file()
+
+        cfg.PATHS["working_dir"] = str(tmp_path / "wd")
+        gdir = workflow.gdir_from_tar(rid, str(tree / "L2"))
+
+        assert Path(gdir.dir, "L1.manifest.json").is_file()
+        assert Path(gdir.dir, "L2.manifest.json").is_file()
+        assert gdir.grid.nx > 0
+        mb_calib = json.loads(Path(gdir.dir, "mb_calib.json").read_text())
+        assert mb_calib["melt_f"] == 6.0
+
+    def test_zip_archive_strips_fetched_from(self, tmp_path):
+        gdir_dir = _make_fake_gdir(tmp_path / "base" / "RGI60-11.00897")
+        utils.write_level_manifest(gdir_dir, "L1", {}, kind="standalone", **_DS)
+        m = _manifest(gdir_dir / "L1.manifest.json")
+        m["fetched_from"] = "/local/tree"
+        with open(gdir_dir / "L1.manifest.json", "w") as f:
+            json.dump(m, f)
+        fake = _FakeGdir(str(gdir_dir), str(tmp_path / "base"))
+
+        for keep in (False, True):
+            zpath = utils.gdir_to_archive.unwrapped(
+                fake, delete=False, keep_fetched_from=keep
+            )
+            with zipfile.ZipFile(zpath) as zf:
+                got = json.loads(zf.read("RGI60-11.00897/L1.manifest.json"))
+            assert ("fetched_from" in got) is keep
+
     @pytest.mark.parametrize("arg_delete", [True, False])
     def test_convert_pickles_to_npz(self, tmp_path, hef_gdir, arg_delete):
         """Pickles are rewritten into the npz store and then removed,
@@ -699,9 +758,13 @@ class TestDeltaServer:
         calls = []
 
         def fake_file_downloader(www_path, **kwargs):
-            calls.append(www_path)
             local = os.path.join(server, www_path.replace(self.BASE_URL, ""))
-            return local if os.path.isfile(local) else None
+            if not os.path.isfile(local):
+                # probe misses (e.g. the .zip probe on a tar-only server)
+                # are not fetches, so don't count them
+                return None
+            calls.append(www_path)
+            return local
 
         monkeypatch.setattr(_downloads, "file_downloader", fake_file_downloader)
         monkeypatch.setattr(_downloads, "_prepro_bundle_format", {})
@@ -850,15 +913,18 @@ class TestParentChain:
             return src / name / rid[:-6] / rid[:-3] / rid
 
         def publish(tree, label, wdir, include):
+            # v2 bundles, as prepro_levels writes them: a STORED zip of
+            # STORED per-glacier zips
             fake = _FakeGdir(str(wdir), str(wdir.parents[2]))
-            member = utils.gdir_to_tar.unwrapped(
-                fake, delete=False, include=include
+            member = utils.gdir_to_archive.unwrapped(
+                fake, delete=False, include=include, fmt="zip"
             )
             bundle = f"{rid[:-6]}.{rid[-5:-2]}"
             dest = server / tree / "RGI62" / "b_080" / label / rid[:-6]
             dest.mkdir(parents=True, exist_ok=True)
-            with tarfile.open(str(dest / f"{bundle}.tar"), "w") as tf:
-                tf.add(member, arcname=f"{bundle}/{rid}.tar.gz")
+            with zipfile.ZipFile(dest / f"{bundle}.zip", "w",
+                                 zipfile.ZIP_STORED) as zf:
+                zf.write(member, arcname=f"{bundle}/{rid}.zip")
             os.remove(member)
 
         def level(wdir, label, parent=None, url=None, write=None, rm=(),
@@ -955,9 +1021,11 @@ class TestParentChain:
         calls = []
 
         def fake_file_downloader(www_path, **kwargs):
-            calls.append(www_path)
             local = server / www_path.replace(self.HOST, "")
-            return str(local) if local.is_file() else None
+            if not local.is_file():
+                return None  # probe misses are not fetches
+            calls.append(www_path)
+            return str(local)
 
         monkeypatch.setattr(_downloads, "file_downloader", fake_file_downloader)
         monkeypatch.setattr(_downloads, "_prepro_bundle_format", {})
@@ -1038,12 +1106,12 @@ class TestParentChain:
         server = chain.server
         bundle = f"{rid[:-6]}.{rid[-5:-2]}"
         for label in ("L3", "L4"):
-            tar_fp = (server / "grid" / "RGI62" / "b_080" / label /
-                      rid[:-6] / f"{bundle}.tar")
-            with tarfile.open(tar_fp) as outer:
-                inner = outer.extractfile(f"{bundle}/{rid}.tar.gz")
-                with tarfile.open(fileobj=inner, mode="r:gz") as tar:
-                    names = {os.path.basename(n) for n in tar.getnames()}
+            zip_fp = (server / "grid" / "RGI62" / "b_080" / label /
+                      rid[:-6] / f"{bundle}.zip")
+            with zipfile.ZipFile(zip_fp) as outer:
+                with outer.open(f"{bundle}/{rid}.zip") as inner:
+                    with zipfile.ZipFile(inner) as zf:
+                        names = {os.path.basename(n) for n in zf.namelist()}
             assert f"gridded_data.{label}.patch.nc" in names
             assert "gridded_data.nc" not in names
 
@@ -1064,13 +1132,13 @@ class TestParentChain:
         gdir = self.load(chain, "grid", 4)
         _assert_matches_build(gdir.dir, built)
         assert not list(Path(gdir.dir).glob("*.patch.nc"))
-        with xr.open_dataset(gdir.get_filepath("gridded_data")) as ds:
+        with gdir.open_group("gridded_data") as ds:
             assert "itslive_v" not in ds
             assert (ds.millan_v == 2).all()
             assert (ds.glacier_ext == 0).all()
             assert ds.attrs["patched_by"] == "test"
         gdir = self.load(chain, "grid", 3)
-        with xr.open_dataset(gdir.get_filepath("gridded_data")) as ds:
+        with gdir.open_group("gridded_data") as ds:
             assert (ds.itslive_v == 3.5).all()
             assert "millan_v" not in ds
 
@@ -1182,7 +1250,7 @@ def test_level_consistency_mismatch(tmp_path):
 def _raw_manifest(gdir_dir, **overrides):
     """Writes a manifest as is, without `write_level_manifest` checks."""
     m = {
-        "schema_version": "1.0",
+        "schema_version": "2.0",
         "kind": "delta",
         "rgi_id": "RGI60-11.00897",
         "label": "L2",
@@ -1212,13 +1280,40 @@ def test_finalize_rejects_two_chains(tmp_path):
         utils._workflow._finalize_merged_dir(str(gdir_dir))
 
 
-@pytest.mark.parametrize("version", ["2.0", 2])
+@pytest.mark.parametrize("version", ["3.0", 3])
 def test_finalize_rejects_newer_major(tmp_path, version):
     gdir_dir = _make_fake_gdir(tmp_path / "RGI60-11.00897")
     utils.write_level_manifest(gdir_dir, "L1", {}, kind="standalone", **_DS)
     _raw_manifest(gdir_dir, schema_version=version)
-    with pytest.raises(InvalidWorkflowError, match="schema 2"):
+    with pytest.raises(InvalidWorkflowError, match="schema 3"):
         utils._workflow._finalize_merged_dir(str(gdir_dir))
+
+
+def test_finalize_rejects_mixed_majors(tmp_path):
+    """A schema 1 (v1 tar layout) root can't carry a schema 2 delta."""
+    gdir_dir = _make_fake_gdir(tmp_path / "RGI60-11.00897")
+    utils.write_level_manifest(gdir_dir, "L1", {}, kind="standalone", **_DS)
+    # the id leaves the schema out, so the chain itself stays valid
+    m = _manifest(gdir_dir / "L1.manifest.json")
+    m["schema_version"] = "1.0"
+    with open(gdir_dir / "L1.manifest.json", "w") as f:
+        json.dump(m, f)
+    utils.write_level_manifest(gdir_dir, "L2", {}, parent="L1", **_DS)
+    with pytest.raises(InvalidWorkflowError, match="schemas 1 and 2"):
+        utils._workflow._finalize_merged_dir(str(gdir_dir))
+
+
+def test_finalize_accepts_schema_1_chain(tmp_path):
+    """Trees published before schema 2 still layer."""
+    gdir_dir = _make_fake_gdir(tmp_path / "RGI60-11.00897")
+    utils.write_level_manifest(gdir_dir, "L1", {}, kind="standalone", **_DS)
+    utils.write_level_manifest(gdir_dir, "L2", {}, parent="L1", **_DS)
+    for label in ("L1", "L2"):
+        m = _manifest(gdir_dir / f"{label}.manifest.json")
+        m["schema_version"] = "1.0"
+        with open(gdir_dir / f"{label}.manifest.json", "w") as f:
+            json.dump(m, f)
+    utils._workflow._finalize_merged_dir(str(gdir_dir))
 
 
 class TestNcPatch:
@@ -1385,10 +1480,10 @@ class TestAddons:
         utils.write_level_manifest(
             gdir_dir, "L1", {}, kind="standalone", **_DS
         )
-        l1 = utils.gdir_to_tar.unwrapped(
-            _FakeGdir(str(gdir_dir), base), delete=False
+        l1 = utils.gdir_to_archive.unwrapped(
+            _FakeGdir(str(gdir_dir), base), delete=False, fmt="zip"
         )
-        l1 = shutil.move(l1, str(tmp_path / "l1.tar.gz"))
+        l1 = shutil.move(l1, str(tmp_path / "l1.zip"))
 
         prev = utils.snapshot_gdir_state(gdir_dir)
         os.remove(gdir_dir / "log.txt")
@@ -1398,10 +1493,11 @@ class TestAddons:
         utils.write_level_manifest(
             gdir_dir, "itslive", {}, kind="addon", grid_id="g", **_DS
         )
-        l2 = utils.gdir_to_tar.unwrapped(
+        l2 = utils.gdir_to_archive.unwrapped(
             _FakeGdir(str(gdir_dir), base),
             delete=False,
             include=changed + ["itslive.manifest.json"],
+            fmt="zip",
         )
 
         layered = tmp_path / "layered" / rid
@@ -1443,8 +1539,23 @@ class TestAddons:
     def test_write_addon(self, addon, tmp_path):
         rid = addon.src.rgi_id
         tree = addon.out / addon.keys
-        tar_fp = tree / rid[:-6] / f"{rid[:-6]}.{rid[-5:-2]}.tar"
-        assert tar_fp.is_file()
+        bundle = f"{rid[:-6]}.{rid[-5:-2]}"
+        zip_fp = tree / rid[:-6] / f"{bundle}.zip"
+        assert zip_fp.is_file()
+        # STORED at both levels, so a glacier streams out over HTTP ranges
+        with zipfile.ZipFile(zip_fp) as outer:
+            assert all(i.compress_type == zipfile.ZIP_STORED
+                       for i in outer.infolist())
+            with outer.open(f"{bundle}/{rid}.zip") as fobj:
+                with zipfile.ZipFile(fobj) as inner:
+                    assert all(i.compress_type == zipfile.ZIP_STORED
+                               for i in inner.infolist())
+                    assert f"{rid}/itslive.nc" in inner.namelist()
+                    m = json.loads(inner.read(f"{rid}/itslive.manifest.json"))
+        assert m["schema_version"] == utils._workflow._MANIFEST_SCHEMA == "2.0"
+        assert m["kind"] == "addon"
+        assert m["parent"] is None
+        assert m["grid_id"] == utils.grid_id(addon.src.grid)
         index = pd.read_csv(tree / "index" / f"{rid[:-6]}.csv",
                             keep_default_na=False)
         assert list(index.rgi_id) == [rid]
@@ -1498,22 +1609,20 @@ class TestAddons:
                              output_dir=str(out),
                              variables=["millan_ice_thickness"],
                              source="test", version="1")
-        assert not out.exists() or not any(out.rglob("*.tar*"))
+        assert not out.exists() or not any(out.rglob("*.zip"))
 
     def test_write_addon_rounds(self, addon, tmp_path):
         """`least_significant_digit` rounds the variables it names, and
         keeps their NaNs."""
         src, dst = addon.src, addon.dst
-        fp = src.get_filepath("gridded_data")
-        _add_nc_var(fp, "noisy_v", 0.)
-        _add_nc_var(fp, "noisy_w", 0.)
-        with utils.ncDataset(fp, "a") as nc:
-            shape = nc.variables["noisy_v"].shape
-            ref = np.random.default_rng(0).normal(scale=100, size=shape)
-            ref = ref.astype(np.float32)
-            ref[0, :] = np.nan
-            nc.variables["noisy_v"][:] = ref
-            nc.variables["noisy_w"][:] = ref
+        with src.open_group("gridded_data") as ds:
+            dims, shape = ds["topo"].dims, ds["topo"].shape
+        ref = np.random.default_rng(0).normal(scale=100, size=shape)
+        ref = ref.astype(np.float32)
+        ref[0, :] = np.nan
+        noisy = xr.Dataset({v: (dims, ref, {"units": "m yr-1"})
+                            for v in ["noisy_v", "noisy_w"]})
+        src.write_group(noisy, "gridded_data")
 
         def written(label, lsd):
             out = tmp_path / label
@@ -1523,9 +1632,8 @@ class TestAddons:
                               least_significant_digit=lsd)
             utils.bundle_addon(str(out))
             utils.apply_addon(dst, addon=label, base_url=str(out))
-            with utils.ncDataset(dst.get_filepath("gridded_data")) as nc:
-                return {v: (np.ma.filled(nc.variables[v][:], np.nan),
-                            nc.variables[v].ncattrs())
+            with dst.open_group("gridded_data") as ds:
+                return {v: (ds[v].values, ds[v].attrs)
                         for v in ["noisy_v", "noisy_w"]}
 
         # 1 decimal for one variable: a 1/16 step
@@ -1569,26 +1677,85 @@ class TestAddons:
                               "preserve_totals": {"itslive_v": True}}
         assert m["fetched_from"] == str(addon.out)
 
-    def test_apply_addon_from_url(self, addon, monkeypatch):
-        host = "https://addons.invalid/"
-        calls = []
+        rid = addon.dst.rgi_id
+        opath = utils.gdir_to_archive.unwrapped(addon.dst, delete=False,
+                                                fmt="zip")
+        with zipfile.ZipFile(opath) as zf:
+            m = json.loads(zf.read(f"{rid}/itslive.manifest.json"))
+        assert "fetched_from" not in m
+
+    HOST = "https://addons.invalid/"
+
+    @pytest.fixture
+    def served(self, addon, monkeypatch):
+        """The add-on tree behind a fake host: `file_downloader` serves
+        whole files, `_HTTPRangeFile` serves ranges (a local file)."""
+        calls, streamed = [], []
+
+        def local(url):
+            return addon.root / url.replace(self.HOST, "")
 
         def fake_file_downloader(www_path, **kwargs):
             calls.append(www_path)
-            local = addon.root / www_path.replace(host, "")
-            return str(local) if local.is_file() else None
+            fp = local(www_path)
+            return str(fp) if fp.is_file() else None
+
+        class FakeRangeFile(io.FileIO):
+            def __init__(self, url, block_size=8192):
+                streamed.append(url)
+                super().__init__(local(url))
 
         monkeypatch.setattr(_downloads, "file_downloader", fake_file_downloader)
+        monkeypatch.setattr(_downloads, "_HTTPRangeFile", FakeRangeFile)
+        monkeypatch.setitem(cfg.PARAMS, "download_url_allowlist", [self.HOST])
+        monkeypatch.setitem(cfg.PARAMS, "has_internet", True)
+        tree = self.HOST + f"itslive/{addon.keys}"
+        return SimpleNamespace(calls=calls, streamed=streamed, tree=tree,
+                               index=tree + "/index/RGI50-11.csv",
+                               bundle=tree + "/RGI50-11/RGI50-11.008.zip")
+
+    def test_apply_addon_from_url_streams(self, addon, served):
+        """Only the glacier's member is read out of the bundle, which is
+        never downloaded whole."""
         utils.apply_addon(addon.dst, addon="itslive",
-                          base_url=host + "itslive")
-        tree = host + f"itslive/{addon.keys}"
-        assert calls == [tree + "/index/RGI50-11.csv",
-                         tree + "/RGI50-11/RGI50-11.008.tar"]
-        with xr.open_dataset(addon.dst.get_filepath("gridded_data")) as ds:
-            assert "itslive_v" in ds
+                          base_url=self.HOST + "itslive")
+        assert served.calls == [served.index]
+        assert served.streamed == [served.bundle]
+        with addon.dst.open_group("gridded_data") as ds:
+            np.testing.assert_array_equal(ds["itslive_v"], 3.5)
+        m = _manifest(Path(addon.dst.dir) / "itslive.manifest.json")
+        assert m["fetched_from"] == self.HOST + "itslive"
 
         with pytest.raises(InvalidParamsError, match="base_url"):
             utils.apply_addon(addon.dst, addon="unknown")
+
+    @pytest.mark.parametrize("why", ["no_ranges", "offline"])
+    def test_apply_addon_from_url_falls_back(self, addon, served, why,
+                                             monkeypatch):
+        """Without range support, or offline (the download cache may
+        hold the bundle), the bundle is downloaded whole instead."""
+        if why == "no_ranges":
+            def refuse(url, block_size=8192):
+                served.streamed.append(url)
+                raise IOError("server did not honor the range request")
+            monkeypatch.setattr(_downloads, "_HTTPRangeFile", refuse)
+        else:
+            monkeypatch.setitem(cfg.PARAMS, "has_internet", False)
+        utils.apply_addon(addon.dst, addon="itslive",
+                          base_url=self.HOST + "itslive")
+        assert served.calls == [served.index, served.bundle]
+        with addon.dst.open_group("gridded_data") as ds:
+            np.testing.assert_array_equal(ds["itslive_v"], 3.5)
+
+    def test_apply_addon_from_url_allowlist(self, addon, served,
+                                            monkeypatch):
+        """Streaming obeys the download allowlist, as downloads do."""
+        monkeypatch.setitem(cfg.PARAMS, "download_url_allowlist",
+                            ["index/"])
+        with pytest.raises(InvalidParamsError, match="allowlist"):
+            utils.apply_addon(addon.dst, addon="itslive",
+                              base_url=self.HOST + "itslive")
+        assert served.streamed == []
 
     def test_apply_addon_refuses_other_grid(self, addon):
         self.shifted(addon.dst.grid, x0=addon.dst.grid.dx).to_json(
@@ -1655,7 +1822,7 @@ class TestAddons:
         for label, var in [("vel_a", "itslive_v"), ("vel_b", "millan_v")]:
             utils.write_addon(addon.src, label=label, variables=[var],
                               output_dir=str(tmp_path / "skip" / label))
-            assert list((tmp_path / "skip" / label).rglob("*.tar.gz"))
+            assert list((tmp_path / "skip" / label).rglob("*.zip"))
 
     def test_bundle_addon_in_several_runs(self, tmp_path):
         """The index only lists the glaciers which are in the bundles."""
@@ -1665,7 +1832,7 @@ class TestAddons:
             for rid in rids:
                 d = tree / rid[:-6] / rid[:-3]
                 d.mkdir(parents=True, exist_ok=True)
-                with tarfile.open(d / f"{rid}.tar.gz", "w:gz"):
+                with zipfile.ZipFile(d / f"{rid}.zip", "w"):
                     pass
                 (d / f"{rid}.index.json").write_text(json.dumps(
                     {"rgi_id": rid, "grid_id": "g", "variables": "v",
@@ -1673,10 +1840,10 @@ class TestAddons:
             utils.bundle_addon(str(tmp_path))
             index = pd.read_csv(tree / "index" / "RGI60-11.csv")
             members = []
-            for fp in sorted((tree / "RGI60-11").glob("*.tar")):
-                with tarfile.open(fp) as tar:
-                    members += [os.path.basename(n)[:-7]
-                                for n in tar.getnames()]
+            for fp in sorted((tree / "RGI60-11").glob("*.zip")):
+                with zipfile.ZipFile(fp) as zf:
+                    members += [os.path.basename(n)[:-4]
+                                for n in zf.namelist()]
             assert sorted(index.rgi_id) == sorted(members)
             return sorted(members)
 

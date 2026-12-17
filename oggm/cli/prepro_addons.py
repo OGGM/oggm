@@ -128,10 +128,9 @@ def _write_product_addon(gdir, label=None, variables=None, files=None,
     """
     found = []
     if variables:
-        with utils.ncDataset(gdir.get_filepath('gridded_data')) as nc:
-            found = [v for v in variables if v in nc.variables and
-                     np.isfinite(np.ma.filled(nc.variables[v][:],
-                                              np.nan)).any()]
+        with gdir.open_group('gridded_data') as ds:
+            found = [v for v in variables
+                     if v in ds and np.isfinite(ds[v].values).any()]
     found_files = [f for f in files or []
                    if os.path.exists(os.path.join(gdir.dir, f))]
     if not (found or found_files):

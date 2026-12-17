@@ -20,6 +20,7 @@ except ImportError:
     pass
 
 from oggm import utils
+from oggm.core.gis import GriddedNcdfFile
 from oggm.exceptions import InvalidWorkflowError, InvalidParamsError
 from oggm.shop import _raise_if_no_data
 
@@ -102,7 +103,7 @@ def iceboost_to_gdir(gdir, add_error=False, interp='linear',
         ref_vol_km3 = float(src.tags()['volume'])
 
     var_names = ['thickness', 'err'] if add_error else ['thickness']
-    with utils.ncDataset(gdir.get_filepath('gridded_data'), 'a') as nc:
+    with GriddedNcdfFile(gdir) as nc:
         for var in var_names:
             data = dsb.get_vardata(_BANDS[var]).astype(np.float64)
             data[~np.isfinite(data)] = 0 if interp == 'linear' else np.nan

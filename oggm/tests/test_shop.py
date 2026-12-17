@@ -63,7 +63,7 @@ class Test_its_live:
             warnings.filterwarnings("ignore", category=RuntimeWarning)
             its_live.itslive_velocity_to_gdir(gdir)
 
-        with xr.open_dataset(gdir.get_filepath('gridded_data')) as ds:
+        with gdir.open_group('gridded_data') as ds:
             mask = ds.glacier_mask.data.astype(bool)
             vx = ds.itslive_vx.where(mask).data
             vy = ds.itslive_vy.where(mask).data
@@ -183,7 +183,7 @@ class Test_millan22:
 
         millan22.millan_thickness_to_gdir(gdir)
 
-        with xr.open_dataset(gdir.get_filepath('gridded_data')) as ds:
+        with gdir.open_group('gridded_data') as ds:
             mask = ds.glacier_mask.data.astype(bool)
             thick = ds.millan_ice_thickness.where(mask).data
 
@@ -195,7 +195,7 @@ class Test_millan22:
         # Velocity
         millan22.millan_velocity_to_gdir(gdir)
 
-        with xr.open_dataset(gdir.get_filepath('gridded_data')) as ds:
+        with gdir.open_group('gridded_data') as ds:
             mask = ds.glacier_mask.data.astype(bool)
             v = ds.millan_v.where(mask).data
             vx = ds.millan_vx.where(mask).data
@@ -301,7 +301,7 @@ class Test_cook23:
 
         cook23.cook23_to_gdir(gdir)
 
-        with xr.open_dataset(gdir.get_filepath('gridded_data')) as ds:
+        with gdir.open_group('gridded_data') as ds:
             mask = ds.glacier_mask.data.astype(bool)
             thick = ds.cook23_thk.where(mask).data
 
@@ -337,7 +337,7 @@ class Test_iceboost:
 
         iceboost.iceboost_to_gdir(gdir, add_error=True)
 
-        with xr.open_dataset(gdir.get_filepath('gridded_data')) as ds:
+        with gdir.open_group('gridded_data') as ds:
             mask = ds.glacier_mask.data.astype(bool)
             thick = ds.iceboost_ice_thickness.where(mask).data
             err = ds.iceboost_ice_thickness_err.where(mask).data
@@ -356,7 +356,7 @@ class Test_iceboost:
 
         # Without volume matching, the volume differs a bit
         iceboost.iceboost_to_gdir(gdir, match_volume=False)
-        with xr.open_dataset(gdir.get_filepath('gridded_data')) as ds:
+        with gdir.open_group('gridded_data') as ds:
             thick_nm = ds.iceboost_ice_thickness.where(mask).data
             assert ds.iceboost_ice_thickness.volume_correction_factor == 1
         vol_nm = np.nansum(thick_nm) * gdir.grid.dx**2 * 1e-9
@@ -377,7 +377,7 @@ class Test_iceboost:
         for interp in ['linear', 'nearest']:
             iceboost.iceboost_to_gdir(gdir, interp=interp)
 
-            with xr.open_dataset(gdir.get_filepath('gridded_data')) as ds:
+            with gdir.open_group('gridded_data') as ds:
                 mask = ds.glacier_mask.data.astype(bool)
                 thick = ds.iceboost_ice_thickness.where(mask).data
                 assert 'iceboost_ice_thickness_err' not in ds
@@ -424,7 +424,7 @@ class Test_HugonnetMaps:
 
         hugonnet_maps.hugonnet_to_gdir(gdir)
 
-        with xr.open_dataset(gdir.get_filepath('gridded_data')) as ds:
+        with gdir.open_group('gridded_data') as ds:
             mask = ds.glacier_mask.data.astype(bool)
             dhdt = ds.hugonnet_dhdt.where(mask)
             assert ds.hugonnet_dhdt.attrs['units'] == 'm yr-1'
@@ -655,17 +655,13 @@ class Test_w5e5:
                                       filesuffix=filesuffix)
         if not daily:
             assert "daily" not in path_clim
-            assert not os.path.exists(
-                gdir.get_filepath('climate_historical',
-                                  filesuffix='_daily')
-            )
+            assert not gdir.has_file("climate_historical", filesuffix="_daily")
+
         else:
             assert "daily" in path_clim
-            assert os.path.exists(gdir.get_filepath('climate_historical',
-                                                    filesuffix='_daily'))
-        assert os.path.exists(path_clim)
+            assert gdir.has_file('climate_historical', filesuffix='_daily')
 
-        with xr.open_dataset(path_clim) as ds_clim:
+        with gdir.open_group('climate_historical', filesuffix=filesuffix) as ds_clim:
             self.assert_data_bounds(dataset=ds_clim, period=(1979, 2019))
         if daily:
             assert ds_clim.time[0]["time.day"] == 1
@@ -685,7 +681,7 @@ class Test_w5e5:
 
         period = (1901, 2019)
 
-        with xr.open_dataset(path_clim) as ds_clim:
+        with gdir.open_group("climate_historical") as ds_clim:
             self.assert_data_bounds(dataset=ds_clim, period=period)
             ds_clim_monthly = ds_clim
             # temp_std
@@ -783,7 +779,12 @@ class Test_ecmwf:
 
         f_ref = gdir.get_filepath('climate_historical', filesuffix='ERA5')
         f_h = gdir.get_filepath('climate_historical', filesuffix='CERA_alone')
-        with xr.open_dataset(f_ref) as ref, xr.open_dataset(f_h) as his:
+        with (
+            gdir.open_group('climate_historical', filesuffix='ERA5') as ref,
+            gdir.open_group(
+                'climate_historical', filesuffix='CERA_alone'
+            ) as his,
+        ):
 
             # Let's do some basic checks
             assert ref.attrs['ref_hgt'] == his.attrs['ref_hgt']
@@ -830,8 +831,13 @@ class Test_ecmwf:
         f_ref = gdir.get_filepath('climate_historical', filesuffix='ERA5')
         f_h = gdir.get_filepath('climate_historical', filesuffix='CERA_repl')
         f_hr = gdir.get_filepath('climate_historical', filesuffix='CERA')
-        with xr.open_dataset(f_ref) as ref, xr.open_dataset(f_h) as his, \
-                xr.open_dataset(f_hr) as his_ref:
+        with (
+            gdir.open_group('climate_historical', filesuffix='ERA5') as ref,
+            gdir.open_group(
+                'climate_historical', filesuffix='CERA_repl'
+            ) as his,
+            gdir.open_group('climate_historical', filesuffix='CERA') as his_ref,
+        ):
 
             # Let's do some basic checks
             assert ref.attrs['ref_hgt'] == his.attrs['ref_hgt']
@@ -872,10 +878,8 @@ class Test_ecmwf:
         tasks.historical_delta_method(gdir,
                                       ref_filesuffix='ERA5',
                                       hist_filesuffix='CERA')
-        assert not os.path.exists(gdir.get_filepath('climate_historical',
-                                                    filesuffix='ERA5'))
-        assert not os.path.exists(gdir.get_filepath('climate_historical',
-                                                    filesuffix='CERA'))
+        assert not gdir.has_file('climate_historical', filesuffix='ERA5')
+        assert not gdir.has_file('climate_historical', filesuffix='CERA')
 
     def test_ecmwf_lapserates_clim(self, tmp_path, monkeypatch):
         from oggm.shop import ecmwf
@@ -1014,7 +1018,7 @@ class Test_climate_datasets:
             gdir.settings['baseline_climate'] = base
             tasks.process_climate_data(gdir, output_filesuffix=base)
             f = gdir.get_filepath('climate_historical', filesuffix=base)
-            with xr.open_dataset(f) as ds:
+            with gdir.open_group('climate_historical', filesuffix=base) as ds:
                 ref_hgts.append(ds.ref_hgt)
                 assert ds.ref_pix_dis < 30000
                 dft.append(ds.temp.to_series())
@@ -1062,18 +1066,18 @@ class Test_climate_datasets:
         gdir = workflow.init_glacier_directories(gpd.read_file(hef_file))[0]
 
         exps = ['ERA5', 'ERA5dr']
-        files = []
         ref_hgts = []
         for base in exps:
             gdir.settings['baseline_climate'] = base
             tasks.process_climate_data(gdir, output_filesuffix=base)
-            files.append(gdir.get_filepath('climate_historical',
-                                           filesuffix=base))
-            with xr.open_dataset(files[-1]) as ds:
+            with gdir.open_group('climate_historical', filesuffix=base) as ds:
                 ref_hgts.append(ds.ref_hgt)
                 assert ds.ref_pix_dis < 10000
 
-        with xr.open_dataset(files[0]) as d1, xr.open_dataset(files[1]) as d2:
+        with (
+            gdir.open_group('climate_historical', filesuffix=exps[0]) as d1,
+            gdir.open_group('climate_historical', filesuffix=exps[1]) as d2,
+        ):
             # there are some very small differences, likely because of different ERA5 "versions"???
             np.testing.assert_allclose(d1.temp.sel(time=slice('1979', '2018')),
                                        d2.temp.sel(time=slice('1979', '2018')),atol=1e-3)
@@ -1107,8 +1111,8 @@ class Test_bedtopo:
         cfg.add_to_basenames('consensus', 'consensus.tif')
         gis.rasterio_to_gdir(gdir, ft, 'consensus', resampling='bilinear')
 
-        with xr.open_dataset(gdir.get_filepath('gridded_data')) as ds:
-            mine = ds.consensus_ice_thickness.load()
+        with gdir.open_group('gridded_data') as ds:
+            mine = ds.consensus_ice_thickness
 
         with rioxr.open_rasterio(gdir.get_filepath('consensus')) as ds:
             ref = ds.isel(band=0).load()
