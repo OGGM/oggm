@@ -11,7 +11,7 @@ You can report issues or discuss OGGM on the
 `issue tracker <https://github.com/OGGM/oggm/issues>`_.
 
 **Copyright note**: this page is a shorter version of the excellent
-`pandas <https://pandas.pydata.org/pandas-docs/stable/development/contributing.html>`_
+`pandas <https://pandas.pydata.org/docs/development/contributing.html>`_
 documentation.
 
 Automated contributions policy
@@ -36,7 +36,7 @@ own. If you wish to quote the output of a tool, mark it clearly by wrapping it i
 
 Translation and grammar are the only exceptions: you are more than welcome to use
 AI assistance if English is not your first language or you have accessibility
-issues.
+issues. However, you must still disclose this use.
 
 Working with the code
 =====================
@@ -49,17 +49,17 @@ Version control, Git, and GitHub
 
 The code is hosted on `GitHub <https://github.com/OGGM/oggm>`_. To
 contribute you will need to sign up for a `free GitHub account
-<https://github.com/signup/free>`_. We use `Git <http://git-scm.com/>`_ for
+<https://github.com/signup/free>`_. We use `Git <https://git-scm.com/>`_ for
 version control to allow many people to work together on the project.
 
 Some great resources for learning Git:
 
-* the `GitHub help pages <http://help.github.com/>`_.
+* the `Git documentation <https://git-scm.com/doc>`_.
 
 Getting started with Git
 ------------------------
 
-`GitHub has instructions <http://help.github.com/set-up-git-redirect>`__ for
+`GitHub has instructions <https://docs.github.com/en/get-started/quickstart/set-up-git>`__ for
 installing git, setting up your SSH key, and configuring git.
 All these steps need to be completed before you can work seamlessly between
 your local repository and GitHub.
@@ -68,12 +68,13 @@ Forking
 -------
 
 You will need your own fork to work on the code. Go to the `OGGM project
-page <https://github.com/OGGM/oggm>`_ and hit the ``Fork`` button. You will
-want to clone your fork to your machine::
+page <https://github.com/OGGM/oggm>`_ and hit the ``Fork`` button.
+You will want to clone your fork to your machine::
 
     git clone git@github.com:your-GitHub-username/oggm.git oggm-yourname
     cd oggm-yourname
     git remote add upstream https://github.com/OGGM/oggm.git
+    git fetch upstream --tags
 
 This creates the directory `oggm-yourname` and connects your repository to
 the upstream (main project) oggm repository (with the `your-GitHub-username`
@@ -83,30 +84,23 @@ Creating a branch
 -----------------
 
 You want your master branch to reflect only production-ready code, so create a
-feature branch for making your changes. For example::
+feature branch for making your changes. First ensure it's up-to-date::
 
-    git branch shiny-new-feature
-    git checkout shiny-new-feature
+    git checkout master
+    git pull upstream master --ff-only
 
-The above can be simplified to::
+Then, create a feature branch for making your changes::
 
     git checkout -b shiny-new-feature
 
-This changes your working directory to the shiny-new-feature branch. Try to keep
-any changes in this branch specific to one bug or feature.
-You can have many shiny-new-features and switch in between them using the git
-checkout command.
+This changes your working branch from master to the `shiny-new-feature` branch.
+Try to keep any changes in this branch specific to one bug or feature. You can
+have many feature branches and switch in between them using the ``git checkout``
+command.
 
-To update this branch, you need to retrieve the changes from the master branch::
-
-    git fetch upstream
-    git rebase upstream/master
-
-This will replay your commits on top of the latest oggm git master. If this
-leads to merge conflicts, you must resolve these before submitting your pull
-request. If you have uncommitted changes, you will need to ``stash`` them prior
-to updating. This will effectively store your changes and they can be reapplied
-after updating.
+When you want to update the feature branch with changes in master after you
+created the branch, check the section on
+:ref:`updating a pull request <contributing.update-pr>`.
 
 .. _contributing.dev_env:
 
@@ -132,7 +126,7 @@ Test-driven development/code writing
 ------------------------------------
 
 OGGM is serious about testing and strongly encourages contributors to embrace
-`test-driven development (TDD) <http://en.wikipedia.org/wiki/Test-driven_development>`_.
+`test-driven development (TDD) <https://en.wikipedia.org/wiki/Test-driven_development>`_.
 Like many packages, OGGM uses the `pytest testing system
 <http://doc.pytest.org/en/latest/>`_
 and the convenient
@@ -178,8 +172,8 @@ before running the entire suite.
 This is done using one of the following constructs::
 
     pytest oggm/tests/[test-module].py
-    pytest oggm/tests/[test-module].py:[TestClass]
-    pytest oggm/tests/[test-module].py:[TestClass].[test_method]
+    pytest oggm/tests/[test-module].py::[TestClass]
+    pytest oggm/tests/[test-module].py::[TestClass]::[test_method]
 
 With `pytest-xdist <https://pytest-xdist.readthedocs.io>`_ installed, the
 tests can run in parallel on several cores, for example on 4::
@@ -205,9 +199,9 @@ About the documentation
 -----------------------
 
 The documentation is written in **reStructuredText**, which is almost like writing
-in plain English, and built using `Sphinx <https://www.sphinx-doc.org/en/master>`_. The
+in plain English, and built using `Sphinx <https://www.sphinx-doc.org/en/master/>`_. The
 Sphinx documentation has an excellent `introduction to reST
-<https://www.sphinx-doc.org/en/master/usage/restructuredtext/index.html>`_.
+<https://www.sphinx-doc.org/en/master/usage/restructuredtext/basics.html>`_.
 Review the Sphinx docs to perform more
 complex changes to the documentation as well.
 
@@ -230,7 +224,7 @@ Some other important things to know about the docs:
   extend it in a similar manner.
 
 - Some pages make use of the `ipython directive
-  <http://matplotlib.org/sampledoc/ipython_directive.html>`_ sphinx extension.
+  <https://matplotlib.org/sampledoc/ipython_directive.html>`_ sphinx extension.
   This directive lets you put code in the documentation which will be run
   during the doc build.
 
@@ -298,16 +292,15 @@ Once you've made changes, you can see them by typing::
 
     git status
 
-If you have created a new file, it is not being tracked by git. Add it by typing::
+For files you intended to modify or add, run::
 
-    git add path/to/file-to-be-added.py
+    git add path/to/file-to-be-added-or-changed.py
 
-Doing 'git status' again should give something like::
+Running ``git status`` again should display::
 
-    # On branch shiny-new-feature
-    #
-    #       modified:   /relative/path/to/file-you-added.py
-    #
+    On branch shiny-new-feature
+
+         modified:   /relative/path/to/file-to-be-added-or-changed.py
 
 Finally, commit your changes to your local repository with an explanatory message::
 
@@ -340,44 +333,68 @@ like::
 Now your code is on GitHub, but it is not yet a part of the OGGM project.
 For that to happen, a pull request needs to be submitted on GitHub.
 
-Review your code
-----------------
+Making a pull request
+---------------------
 
-When you're ready to ask for a code review, file a pull request. Before you do, once
-again make sure that you have followed all the guidelines outlined in this document
-regarding code style, tests, and documentation. You should also
-double check your branch changes against the branch it was based on:
+Once you have finished your code changes, make sure that you have followed all
+the guidelines outlined in this document regarding code style, tests, and
+documentation.
 
-#. Navigate to your repository on GitHub -- ``github.com/your-GitHub-user-name/oggm``
-#. Click on ``Branches``
-#. Click on the ``Compare`` button for your feature branch
-#. Select the ``base`` and ``compare`` branches, if necessary. This will be ``master`` and
-   ``shiny-new-feature``, respectively.
-
-Finally, make the pull request
-------------------------------
-
-If everything looks good, you are ready to make a pull request.  A pull request is how
-code from a local repository becomes available to the GitHub community and can be looked
-at and eventually merged into the master version.  This pull request and its associated
-changes will eventually be committed to the master branch and available in the next
-release.  To submit a pull request:
+If everything looks good, you are ready to make a pull request. A pull request is how
+code from your local repository becomes available to the GitHub community to review
+and merge into the project to appear in the next release. To submit a pull request:
 
 #. Navigate to your repository on GitHub
-#. Click on the ``Pull Request`` button
+#. Click on the ``Compare & pull request`` button
 #. You can then click on ``Commits`` and ``Files Changed`` to make sure everything looks
    okay one last time
-#. Write a description of your changes in the ``Preview Discussion`` tab
+#. Complete the checklist template in the body of the pull request and write an
+   additional description below the checklist if necessary.
 #. Click ``Send Pull Request``.
 
 This request then goes to the repository maintainers, and they will review
-the code. If you need to make more changes, you can make them in
-your branch, push them to GitHub, and the pull request will be automatically
-updated.  Pushing them to GitHub again is done by::
+the code.
 
-    git push -f origin shiny-new-feature
+.. _contributing.update-pr:
 
-This will automatically update your pull request with the latest code.
+Updating your pull request
+--------------------------
+
+Based on the review you get on your pull request, you will probably need to make
+some changes to the code. You can follow the code committing steps again to
+address any feedback and update your pull request.
+
+It is also important that updates in the OGGM master branch are reflected in your
+pull request. To update your feature branch with changes in the OGGM master
+branch, run::
+
+    git checkout shiny-new-feature
+    git fetch upstream
+    git merge upstream/master
+
+If there are no conflicts (or they could be fixed automatically), a file with a
+default commit message will open, and you can simply save and quit this file.
+
+If there are merge conflicts, you need to solve those conflicts. See for example
+`resolving a merge conflict using the command line
+<https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/addressing-merge-conflicts/resolving-a-merge-conflict-using-the-command-line>`_
+for an explanation on how to do this. Once the conflicts are resolved, run:
+
+#. ``git add -u`` to stage any files you've updated;
+#. ``git commit`` to finish the merge.
+
+If you have uncommitted changes at the moment you want to update the branch with
+master, you will need to ``stash`` them prior to updating (see the
+`stash docs <https://git-scm.com/book/en/v2/Git-Tools-Stashing-and-Cleaning>`__).
+This will effectively store your changes and they can be reapplied after updating.
+
+After the feature branch has been updated locally, you can now update your pull
+request by pushing to the branch on GitHub::
+
+    git push origin shiny-new-feature
+
+Any ``git push`` will automatically update your pull request with your branch's
+changes.
 
 
 Delete your merged branch (optional)
