@@ -1,0 +1,50 @@
+name: Update citation
+
+# Adds new GitHub contributors to the authors of CITATION.cff and opens a PR.
+# Run it from the Actions tab before tagging a release (see HOWTO_RELEASE).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update-citation:
+    name: Update CITATION.cff authors
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+      - name: Install dependencies
+        run: python -m pip install pyyaml cffconvert pytest
+      - name: Test the update script
+        run: python -m pytest -p no:cacheprovider .github/scripts/test_update_citation.py
+      - name: Add new contributors
+        run: python .github/scripts/update_citation.py --repo "$GITHUB_REPOSITORY"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Validate CITATION.cff
+        run: cffconvert --validate -i CITATION.cff
+      - name: Open pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git diff --quiet CITATION.cff; then
+            echo "No new contributors."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -C update-citation
+          git commit -m "Add new contributors to CITATION.cff" CITATION.cff
+          git push --force origin update-citation
+          if [ -z "$(gh pr list --head update-citation --state open --json number --jq '.[]')" ]; then
+            gh pr create --base "$GITHUB_REF_NAME" --head update-citation \
+              --title "Add new contributors to CITATION.cff" \
+              --body "New GitHub contributors found by the *Update citation* workflow. Please check their names before merging: entries are matched by \`alias\` (GitHub login), so edits made here are kept on later runs."
+          fi
