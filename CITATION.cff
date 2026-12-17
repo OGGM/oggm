@@ -1,60 +1,164 @@
 cff-version: 1.2.0
-message: >-
-  If you use OGGM in your work, please cite the OGGM paper below. To refer to
-  a specific version of the software, use the Zenodo DOI of that version.
-title: "OGGM: the Open Global Glacier Model"
+message: If you use OGGM in your work, please cite the OGGM paper below. To refer
+  to a specific version of the software, use the Zenodo DOI of that version.
+title: 'OGGM: the Open Global Glacier Model'
 type: software
 authors:
-  - name: "OGGM Contributors"
-    email: "info@oggm.org"
-    website: "https://oggm.org"
+- given-names: Fabien
+  family-names: Maussion
+  alias: fmaussion
+- given-names: Anton
+  family-names: Butenko
+- given-names: Nicolas
+  family-names: Champollion
+  alias: nchampollion
+- given-names: Matthias
+  family-names: Dusch
+  alias: matthiasdusch
+- given-names: Julia
+  family-names: Eis
+  alias: juliaeis
+- given-names: Kévin
+  family-names: Fourteau
+- given-names: Philipp
+  family-names: Gregor
+  alias: phigre
+- given-names: Alexander H.
+  family-names: Jarosch
+  alias: alexjarosch
+- given-names: Johannes
+  family-names: Landmann
+  alias: jlandmann
+- given-names: Felix
+  family-names: Oesterle
+- given-names: Beatriz
+  family-names: Recinos
+  alias: bearecinos
+- given-names: Timo
+  family-names: Rothenpieler
+  alias: TimoRoth
+- given-names: Anouk
+  family-names: Vlug
+  alias: anoukvlug
+- given-names: Christian T.
+  family-names: Wild
+- given-names: Ben
+  family-names: Marzeion
+  alias: bmarzeion
+- given-names: Patrick
+  family-names: Schmitt
+  alias: pat-schmitt
+- given-names: Nicolas
+  family-names: Gampierakis
+  alias: gampnico
+- given-names: Lilian
+  family-names: Schuster
+  alias: lilianschuster
+- given-names: Fei
+  family-names: Li
+  alias: Keeptg
+- given-names: Alexander
+  family-names: Fischer
+  alias: afisc
+- given-names: Moritz
+  family-names: Oberrauch
+  alias: oberrauch
+- given-names: Sarah
+  family-names: Hanus
+  alias: sarah-hanus
+- given-names: Dan
+  family-names: Goldberg
+  alias: dngoldberg
+- family-names: Bowen
+  alias: bowenbelongstonature
+- given-names: Sadie L.
+  family-names: Bartholomew
+  alias: sadielbartholomew
+- given-names: Matteo
+  family-names: Castellani
+  alias: MatCast
+- given-names: David
+  family-names: Rounce
+  alias: drounce
+- given-names: Rebekka
+  family-names: Neugebauer
+  alias: rebneugebauer
+- family-names: monsterlag
+  alias: monsterlag
+- given-names: Ruitang
+  family-names: Yang
+  alias: Ruitangtang
+- given-names: Marin
+  family-names: Kneib
+  alias: MarinKneib
+- given-names: Daniel
+  family-names: Otto
+  alias: d-otto
+- given-names: Codruț
+  family-names: Diaconu
+  alias: dcodrut
+- given-names: Chris
+  family-names: Merrill
+  alias: C-Merrill
+- given-names: Chloe
+  family-names: Hancock
+  alias: chloe-hancock
+- given-names: Brandon S.
+  family-names: Tober
+  alias: btobers
+- given-names: Louis
+  family-names: Schlegel
+  alias: louisschlegel
+- given-names: Jan
+  family-names: Malles
+  alias: jmalles
 license: BSD-3-Clause
-url: "https://oggm.org"
-repository-code: "https://github.com/OGGM/oggm"
-doi: "10.5281/zenodo.597193"
+url: https://oggm.org
+repository-code: https://github.com/OGGM/oggm
+doi: 10.5281/zenodo.597193
 keywords:
-  - glaciers
-  - glacier model
-  - sea level
-  - hydrology
-  - climate
+- glaciers
+- glacier model
+- sea level
+- hydrology
+- climate
 preferred-citation:
   type: article
   authors:
-    - family-names: "Maussion"
-      given-names: "F."
-    - family-names: "Butenko"
-      given-names: "A."
-    - family-names: "Champollion"
-      given-names: "N."
-    - family-names: "Dusch"
-      given-names: "M."
-    - family-names: "Eis"
-      given-names: "J."
-    - family-names: "Fourteau"
-      given-names: "K."
-    - family-names: "Gregor"
-      given-names: "P."
-    - family-names: "Jarosch"
-      given-names: "A. H."
-    - family-names: "Landmann"
-      given-names: "J."
-    - family-names: "Oesterle"
-      given-names: "F."
-    - family-names: "Recinos"
-      given-names: "B."
-    - family-names: "Rothenpieler"
-      given-names: "T."
-    - family-names: "Vlug"
-      given-names: "A."
-    - family-names: "Wild"
-      given-names: "C. T."
-    - family-names: "Marzeion"
-      given-names: "B."
-  title: "The Open Global Glacier Model (OGGM) v1.1"
-  journal: "Geoscientific Model Development"
+  - family-names: Maussion
+    given-names: F.
+  - family-names: Butenko
+    given-names: A.
+  - family-names: Champollion
+    given-names: N.
+  - family-names: Dusch
+    given-names: M.
+  - family-names: Eis
+    given-names: J.
+  - family-names: Fourteau
+    given-names: K.
+  - family-names: Gregor
+    given-names: P.
+  - family-names: Jarosch
+    given-names: A. H.
+  - family-names: Landmann
+    given-names: J.
+  - family-names: Oesterle
+    given-names: F.
+  - family-names: Recinos
+    given-names: B.
+  - family-names: Rothenpieler
+    given-names: T.
+  - family-names: Vlug
+    given-names: A.
+  - family-names: Wild
+    given-names: C. T.
+  - family-names: Marzeion
+    given-names: B.
+  title: The Open Global Glacier Model (OGGM) v1.1
+  journal: Geoscientific Model Development
   volume: 12
   start: 909
   end: 931
   year: 2019
-  doi: "10.5194/gmd-12-909-2019"
+  doi: 10.5194/gmd-12-909-2019
