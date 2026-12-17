@@ -14,6 +14,30 @@ You can report issues or discuss OGGM on the
 `pandas <https://pandas.pydata.org/pandas-docs/stable/development/contributing.html>`_
 documentation.
 
+Automated contributions policy
+==============================
+
+Our automated contributions policy is heavily based on the `pandas <https://pandas.pydata.org/docs/development/contributing.html#automated-contributions-policy>`_, `LLVM <https://llvm.org/docs/AIToolPolicy.html>`_ and `NumPy <https://numpy.org/devdocs/dev/contributing.html#automated-contributions-policy>`_ policies.
+
+In short:
+
+- You must disclose you used an automated tool in the contribution, and which one.
+- You must fully review and modify the result of the automated tool.
+- You must ensure the contribution fully abides by all of OGGM's contribution
+  guidelines.
+- You must not use AI to speak for you when interacting with the community.
+- You must ensure the contribution does not infringe on any existing copyright.
+
+When using AI, please state the tool, model, version, and thinking effort, when
+applicable. If you used more than one, make this clear.
+
+Do not use an AI to speak on your behalf: your ideas and opinions should be your
+own. If you wish to quote the output of a tool, mark it clearly by wrapping it in triple backticks. 
+
+Translation and grammar are the only exceptions: you are more than welcome to use
+AI assistance if English is not your first language or you have accessibility
+issues.
+
 Working with the code
 =====================
 
