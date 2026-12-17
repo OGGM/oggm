@@ -886,6 +886,8 @@ Breaking changes
 - OGGM no longer uses or requires the ``test_dir`` entry in ``~/.oggm_config``.
   Test helpers marked ``init_*`` in ``oggm.tests.funcs`` now require the keyword argument ``base_dir``, and ``get_test_dir`` has been removed (:pull:`2022`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_
+- Added AI contributions policy (:pull:`2087`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_
 
 
 v1.6.3 (April 13, 2026)
