@@ -1,6 +1,7 @@
 name: Update citation
 
-# Adds new GitHub contributors to the authors of CITATION.cff and opens a PR.
+# Adds new contributors from whats-new.rst and GitHub to the authors of
+# CITATION.cff and opens a PR.
 # Run it from the Actions tab before tagging a release (see HOWTO_RELEASE).
 on:
   workflow_dispatch:
@@ -46,5 +47,5 @@ jobs:
           if [ -z "$(gh pr list --head update-citation --state open --json number --jq '.[]')" ]; then
             gh pr create --base "$GITHUB_REF_NAME" --head update-citation \
               --title "Add new contributors to CITATION.cff" \
-              --body "New GitHub contributors found by the *Update citation* workflow. Please check their names before merging: entries are matched by \`alias\` (GitHub login), so edits made here are kept on later runs."
+              --body "New contributors from whats-new.rst and GitHub, found via the *Update citation* workflow. Please check names before merging: entries are matched by \`alias\` (GitHub login), so edits made here are kept on later runs."
           fi

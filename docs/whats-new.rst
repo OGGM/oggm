@@ -513,7 +513,9 @@ Enhancements
   CI job before (:issue:`2058`, :pull:`2064`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - Adds a ``CITATION.cff`` for Zenodo. Adds an action to automatically update
-  with new contributor names via the `Update citation` workflow. (:pull:`2088`).
+  with new contributor names via the `Update citation` workflow. It reads the
+  contributors credited in this changelog as well as those on GitHub
+  (:pull:`2088`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_
 
 Bug fixes

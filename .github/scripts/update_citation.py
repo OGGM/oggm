@@ -1,13 +1,20 @@
-"""Add new GitHub contributors to the authors of CITATION.cff."""
+"""Add new contributors to the authors of CITATION.cff.
+
+Contributors credited in the changelog come first, so co-authors who never
+committed are included. GitHub contributors follow, bots excluded.
+"""
 
 import argparse
 import json
 import os
+import re
 import urllib.request
 
 import yaml
 
 API = "https://api.github.com"
+# One path segment only, so repository links (github.com/OGGM/oggm-vas) are skipped.
+PERSON_LINK = re.compile(r"`([^`<]+?) <https?://github\.com/([\w-]+)/?>`_")
 
 
 def merge_authors(authors: list[dict], contributors: list) -> list:
@@ -15,7 +22,7 @@ def merge_authors(authors: list[dict], contributors: list) -> list:
     username.
 
     Existing entries are never changed or moved. This means author order
-    is preserved.
+    is preserved. A login listed multiple times is only added once.
 
     TODO: figure out how to handle habitational prefixes (van, van der
     etc.)
@@ -25,7 +32,7 @@ def merge_authors(authors: list[dict], contributors: list) -> list:
     authors : list
         The ``authors`` of CITATION.cff.
     contributors : list
-        GitHub login and profile name of each contributor.
+        GitHub login and name of each contributor.
 
     Returns
     -------
@@ -40,7 +47,24 @@ def merge_authors(authors: list[dict], contributors: list) -> list:
         *given, family = (name or login).strip().rsplit(" ", 1)
         entry = {"given-names": given[0]} if given else {}
         out.append({**entry, "family-names": family, "alias": login})
+        known.add(login.lower())
     return out
+
+
+def changelog_contributors(text: str) -> list:
+    """Get contributors credited in the changelog.
+
+    Parameters
+    ----------
+    text : str
+        The contents of ``docs/whats-new.rst``.
+
+    Returns
+    -------
+    list
+        GitHub username and name of each credited person.
+    """
+    return [(login, name.strip()) for name, login in PERSON_LINK.findall(text)]
 
 
 def _get(url: str, token) -> dict:
@@ -54,8 +78,8 @@ def _get(url: str, token) -> dict:
 def fetch_contributors(repo, token=None, skip=()):
     """GitHub user and profile names of human contributors.
 
-    Profiles are only fetched for usernames not in ``skip``, which keeps an
-    unauthenticated run within the API rate limit.
+    Profiles are only fetched for usernames not in ``skip``, which keeps
+    an unauthenticated run within the API rate limit.
     """
     skip = {s.lower() for s in skip}
     out = []
@@ -81,6 +105,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default="OGGM/oggm")
     parser.add_argument("--file", default="CITATION.cff")
+    parser.add_argument("--changelog", default="docs/whats-new.rst")
     parser.add_argument(
         "--dry-run", action="store_true", help="print new logins, write nothing"
     )
@@ -88,9 +113,13 @@ def main():
 
     with open(args.file, encoding="utf-8") as f:
         cff = yaml.safe_load(f)
-    aliases = [a["alias"] for a in cff["authors"] if "alias" in a]
-    contributors = fetch_contributors(
-        args.repo, os.environ.get("GITHUB_TOKEN"), skip=aliases
+    with open(args.changelog, encoding="utf-8") as f:
+        changelog = changelog_contributors(f.read())
+    # skip previously named contributors to avoid rate limit
+    skip = [a["alias"] for a in cff["authors"] if "alias" in a]
+    skip += [login for login, _ in changelog]
+    contributors = changelog + fetch_contributors(
+        args.repo, os.environ.get("GITHUB_TOKEN"), skip=skip
     )
     authors = merge_authors(cff["authors"], contributors)
     new = authors[len(cff["authors"]) :]

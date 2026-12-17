@@ -1,4 +1,4 @@
-from update_citation import merge_authors
+from update_citation import changelog_contributors, merge_authors
 
 
 def test_new_contributor_is_appended_with_split_name():
@@ -29,4 +29,22 @@ def test_single_word_or_missing_name_becomes_family_name():
     assert out == [
         {"family-names": "Prince", "alias": "jdoe-mononym"},
         {"family-names": "anon-user", "alias": "anon-user"},
+    ]
+
+
+def test_login_listed_twice_is_added_once():
+    out = merge_authors([], [("jdoe", "Jane Doe"), ("JDoe", "Jane Doe")])
+    assert out == [{"given-names": "Jane", "family-names": "Doe", "alias": "jdoe"}]
+
+
+def test_changelog_contributors_reads_person_links_only():
+    text = """
+- New feature (:pull:`1`).
+  By `Jane Doe <https://github.com/jdoe>`_ and
+  `John Smith <http://github.com/jsmith/>`_
+- See the `example repository <https://github.com/OGGM/some-repo>`_.
+"""
+    assert changelog_contributors(text) == [
+        ("jdoe", "Jane Doe"),
+        ("jsmith", "John Smith"),
     ]
