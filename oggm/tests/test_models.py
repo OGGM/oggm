@@ -1771,6 +1771,17 @@ class TestDailyTIModelWithProfiles:
             assert not mod._use_profiles
             assert not mod.has_fast_mb_series('annual')
             assert not mod.has_fast_mb_series('monthly')
+            # each day has the value of its month
+            for m in (mod, ref):
+                np.testing.assert_array_equal(getattr(m, k),
+                                              values[m.months - 1])
+            # e.g. July is as with the single value of July
+            single = massbalance.DailyTIModel(gdir, use_mb_profiles=False,
+                                              **self.kw_model)
+            setattr(single, k, values[6])
+            assert_allclose(ref.get_monthly_mb(heights, year=2000.5),
+                            single.get_monthly_mb(heights, year=2000.5),
+                            **self.kw_mb)
             for yr in yrs:
                 for o, e in zip(
                         mod.get_annual_mb(heights, year=yr, add_climate=True),
