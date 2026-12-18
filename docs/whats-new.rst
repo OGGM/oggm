@@ -540,7 +540,7 @@ Bug fixes
   ``GlacierDirectory.write_yml`` writes atomically as well, and
   ``perturbate_mb_params`` now updates the settings file under the lock
   (keys which are only in the output file are kept)
-  (:issue:`2018`, :pull:`XXXX`).
+  (:issue:`2018`, :pull:`2089`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - With multiprocessing, the worker processes did not share the lock that
   protects the downloads and the extraction of the climate files (CRU,
