@@ -520,6 +520,28 @@ Enhancements
 Bug fixes
 ~~~~~~~~~
 
+- The settings and observations files of a glacier directory
+  (``settings.yml``, ``observations.yml``) can now be written by several
+  processes at the same time. Before, a file was emptied and rewritten in
+  place without a lock: with several tasks running in parallel in one
+  glacier directory (e.g. ensemble members with
+  ``add_parent_values_to_settings=True``), a task could read a half-written
+  file and fail, ``execute_entity_task`` could wait forever for a worker
+  which had died, and values could get lost without an error. The files are
+  now written atomically (a temporary file moved in place) and changed under
+  a file lock (``.yml.lock`` in the glacier directory). The new
+  ``setdefault`` method stores a value only if the key is not in the file
+  yet, and is used when a parent value is added to a settings file. The new
+  ``update`` method stores several values with one write, and is now used
+  by the tasks which store several values at once (mass balance
+  calibration, inversion, dynamic spinup) and by ``write_to_settings``,
+  ``write_to_observations`` and ``create_new_settings``: without
+  ``overwrite``, these now write all keys or none.
+  ``GlacierDirectory.write_yml`` writes atomically as well, and
+  ``perturbate_mb_params`` now updates the settings file under the lock
+  (keys which are only in the output file are kept)
+  (:issue:`2018`, :pull:`2089`).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - With multiprocessing, the worker processes did not share the lock that
   protects the downloads and the extraction of the climate files (CRU,
   HISTALP) - this is now fixed (:pull:`2064`).

@@ -19,6 +19,8 @@ import logging
 import pickle
 import warnings
 import itertools
+import threading
+from contextlib import contextmanager
 from collections import OrderedDict
 from functools import partial, wraps, lru_cache
 from time import gmtime, strftime
@@ -4577,8 +4579,7 @@ class GlacierDirectory(object):
         """
 
         fp = self.get_filepath(filename, filesuffix=filesuffix)
-        with open(fp, 'w') as f:
-            yaml.dump(var, f)
+        _write_yaml_atomic(fp, var)
 
     def get_climate_info(self, filename='climate_historical',
                          input_filesuffix=''):
@@ -5346,18 +5347,9 @@ class GlacierDirectory(object):
         else:
             raise NotImplementedError()
 
-        if not overwrite:
-            existing_data = self._get_stored_settings_and_observations(
-                name=name, filesuffix=filesuffix)
-
-        for k, v in data.items():
-            if not overwrite:
-                if k in existing_data:
-                    raise ValueError(
-                        f"{k} present in {name}{filesuffix}.yml, use "
-                        f"overwrite=True if you want to overwrite.")
-
-            yml_file_handler[k] = v
+        # one write for all keys. The check for existing keys is done under
+        # the lock of the file, and nothing is written if it fails
+        yml_file_handler.update(data, overwrite=overwrite)
 
         return None
 
@@ -7006,6 +6998,29 @@ def base_dir_to_tar(
         shutil.rmtree(dirname)
 
 
+def _write_yaml_atomic(path, data, dump=None):
+    """Write ``data`` to the yaml file ``path``.
+
+    Writes a temporary file in the same directory and moves it in place. The
+    move is atomic, so that another process reading the file at the same time
+    sees the old or the new content, never a half-written file.
+
+    ``dump`` is the yaml function to use, by default ``yaml.dump``.
+    """
+    if dump is None:
+        dump = yaml.dump
+    path = Path(path)
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.'
+                         f'{threading.get_ident()}.tmp')
+    try:
+        with open(tmp, 'w') as f:
+            dump(data, f)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
 class YAMLFileObject(object):
     def __init__(self, path, allow_empty=True, always_reload_data=True):
         self.path = Path(path)
@@ -7022,8 +7037,39 @@ class YAMLFileObject(object):
         return {}
 
     def _save(self):
-        with open(self.path, 'w') as f:
-            yaml.safe_dump(self.data, f)
+        _write_yaml_atomic(self.path, self.data, dump=yaml.safe_dump)
+
+    @contextmanager
+    def _locked(self):
+        """Exclusive access to the yml files of this directory.
+
+        Held during "read the file, change one key, write the file", so that
+        two processes changing different keys of the same file do not lose
+        each other's change. The lock is a file in the same directory and
+        works between processes, whether they come from a multiprocessing
+        pool, MPI or separate scripts. Do not nest: locking twice in the
+        same thread would wait forever.
+        """
+        try:
+            import fcntl
+        except ImportError:
+            # no fcntl on Windows: writes are still atomic, see _save
+            yield
+            return
+        # 'a': creates the file if needed and gives a writable file
+        # descriptor, which network file systems need for a lock
+        with open(self.path.with_name('.yml.lock'), 'a') as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX)
+                locked = True
+            except OSError:
+                # file system without lock support
+                locked = False
+            try:
+                yield
+            finally:
+                if locked:
+                    fcntl.flock(fh, fcntl.LOCK_UN)
 
     def _check_yaml_serializable(self, value):
         try:
@@ -7050,12 +7096,47 @@ class YAMLFileObject(object):
             raise KeyError(f"Key '{key}' not found!")
 
     def set(self, key, value):
-        # to be always synced, if several objects work on the same file
-        self.data = self._load()
+        self.update({key: value})
+
+    def update(self, data, overwrite=True):
+        """Store all keys and values of the dict ``data`` in the file.
+
+        The file is written once. Keys of the file which are not in ``data``
+        are kept, also if another process wrote them in the meantime.
+
+        With ``overwrite=False`` a ValueError is raised if one of the keys
+        is already in the file, and nothing is written.
+        """
+        data = {k: self._to_native_type(v) for k, v in data.items()}
+        for value in data.values():
+            self._check_yaml_serializable(value)
+        with self._locked():
+            # to be always synced, if several objects work on the same file
+            self.data = self._load()
+            if not overwrite:
+                for k in data:
+                    if k in self.data:
+                        raise ValueError(
+                            f"{k} present in {self.path.name}, use "
+                            f"overwrite=True if you want to overwrite.")
+            self.data.update(data)
+            self._save()
+
+    def setdefault(self, key, value):
+        """Store ``value`` under ``key`` if the file has no such key yet.
+
+        Returns the value which is in the file afterwards. If several
+        processes call this at the same time, the first one writes and all
+        of them get its value.
+        """
         value = self._to_native_type(value)
         self._check_yaml_serializable(value)
-        self.data[key] = value
-        self._save()
+        with self._locked():
+            self.data = self._load()
+            if key not in self.data:
+                self.data[key] = value
+                self._save()
+            return self.data[key]
 
     def __getitem__(self, key):
         return self.get(key)
@@ -7084,12 +7165,13 @@ class ModelSettings(YAMLFileObject):
         # this is to inherit parameters from other setting files, the other file
         # is stored with the parent_filesuffix
         if 'parent_filesuffix' not in self.data:
-            if parent_filesuffix is not None:
-                self.set('parent_filesuffix', parent_filesuffix)
-            else:
-                # by default cfg.PARAMS is always the parent
-                self.set('parent_filesuffix', 'cfg.PARAMS')
-        elif isinstance(parent_filesuffix, str):
+            # by default cfg.PARAMS is always the parent. setdefault: if
+            # another process creates the file at the same time, both end
+            # up with the same parent
+            self.setdefault('parent_filesuffix',
+                            'cfg.PARAMS' if parent_filesuffix is None
+                            else parent_filesuffix)
+        if isinstance(parent_filesuffix, str):
             if self['parent_filesuffix'] != parent_filesuffix:
                 if not reset_parent_filesuffix:
                     raise InvalidWorkflowError(
@@ -7112,7 +7194,7 @@ class ModelSettings(YAMLFileObject):
                                           add_parent_values=add_parent_values,
                                           )
         self.gdir = gdir
-        self.add_default_values = add_parent_values
+        self.add_parent_values = add_parent_values
 
     def get(self, key):
         if self.always_reload_data:
@@ -7128,8 +7210,8 @@ class ModelSettings(YAMLFileObject):
                 # this is for backwards compatibility when mb_calib files was used
                 try:
                     value = self.gdir.read_json('mb_calib')[key]
-                    if self.add_default_values:
-                        self.set(key, value)
+                    if self.add_parent_values:
+                        value = self.setdefault(key, value)
                     return value
                 except FileNotFoundError:
                     pass
@@ -7140,8 +7222,8 @@ class ModelSettings(YAMLFileObject):
                 # stored in the diagnostics
                 try:
                     value = self.gdir.get_diagnostics()[key]
-                    if self.add_default_values:
-                        self.set(key, value)
+                    if self.add_parent_values:
+                        value = self.setdefault(key, value)
                     return value
                 except KeyError:
                     pass
@@ -7149,9 +7231,11 @@ class ModelSettings(YAMLFileObject):
         # We try to get the parameter from the parent
         try:
             value = self.defaults[key]
-            # optionally add key from defaults to the settings file
-            if self.add_default_values:
-                self.set(key, value)
+            # optionally add key from defaults to the settings file. Another
+            # process may have added it since we loaded the file: the value
+            # in the file wins, so that all processes use the same one
+            if self.add_parent_values:
+                value = self.setdefault(key, value)
             return value
         except KeyError:
             raise KeyError(f"Key '{key}' not found!")
