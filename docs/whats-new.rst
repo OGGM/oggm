@@ -532,7 +532,11 @@ Bug fixes
   a file lock (``.yml.lock`` in the glacier directory). The new
   ``setdefault`` method stores a value only if the key is not in the file
   yet, and is used when a parent value is added to a settings file. The new
-  ``update`` method stores several values with one write.
+  ``update`` method stores several values with one write, and is now used
+  by the tasks which store several values at once (mass balance
+  calibration, inversion, dynamic spinup) and by ``write_to_settings``,
+  ``write_to_observations`` and ``create_new_settings``: without
+  ``overwrite``, these now write all keys or none.
   ``GlacierDirectory.write_yml`` writes atomically as well, and
   ``perturbate_mb_params`` now updates the settings file under the lock
   (keys which are only in the output file are kept)

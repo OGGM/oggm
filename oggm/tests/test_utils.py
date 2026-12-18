@@ -1547,6 +1547,18 @@ class TestWorkflowTools:
             for k, v in orig_data.items():
                 assert data[k] == v
 
+            # without overwrite: all keys are written or none
+            with pytest.raises(ValueError,
+                               match='key_1 present in settings.yml'):
+                gdir.write_to_settings({'key_3': 3, 'key_1': 0})
+            data = gdir.read_yml('settings')
+            assert 'key_3' not in data
+            assert data['key_1'] == 1
+            gdir.write_to_settings({'key_3': 3, 'key_1': 0}, overwrite=True)
+            data = gdir.read_yml('settings')
+            assert data['key_3'] == 3
+            assert data['key_1'] == 0
+
             # write_yml replaces the whole file
             gdir.write_yml({'only_key': 1}, 'settings', filesuffix='_new')
             assert gdir.read_yml('settings', filesuffix='_new') == {

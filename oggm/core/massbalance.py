@@ -6184,10 +6184,10 @@ def mb_calibration_to_rmsd(gdir, *,
                                        'stored in the settings file. Set '
                                        '`overwrite_gdir` to True if you want to '
                                        'overwrite a previous calibration.')
-        for key in ['rgi_id', 'bias', 'melt_f', 'prcp_fac', 'temp_bias',
-                    'reference_mb', 'reference_period',
-                    'mb_global_params', 'baseline_climate_source']:
-            gdir.settings[key] = df[key]
+        keys = ['rgi_id', 'bias', 'melt_f', 'prcp_fac', 'temp_bias',
+                'reference_mb', 'reference_period',
+                'mb_global_params', 'baseline_climate_source']
+        gdir.settings.update({key: df[key] for key in keys})
     return df
 
 
@@ -6981,10 +6981,10 @@ def mb_calibration_from_scalar_mb(gdir, *,
                                        'stored in the settings file. Set '
                                        '`overwrite_gdir` to True if you want to '
                                        'overwrite a previous calibration.')
-        for key in ['rgi_id', 'bias', 'melt_f', 'prcp_fac', 'temp_bias',
-                    'reference_mb', 'reference_mb_err', 'reference_period',
-                    'mb_global_params', 'baseline_climate_source']:
-            gdir.settings[key] = df[key]
+        keys = ['rgi_id', 'bias', 'melt_f', 'prcp_fac', 'temp_bias',
+                'reference_mb', 'reference_mb_err', 'reference_period',
+                'mb_global_params', 'baseline_climate_source']
+        gdir.settings.update({key: df[key] for key in keys})
 
     if return_mb_model:
         return df, mb_mod
@@ -7302,8 +7302,9 @@ def apparent_mb_from_any_mb(gdir, settings_filesuffix='',
 
     # Check and write
     _check_terminus_mass_flux(gdir, fls)
-    gdir.settings['apparent_mb_from_any_mb_residual'] = residual
-    gdir.settings['inversion_firn_volume_m3'] = float(firn_volume_m3)
+    gdir.settings.update({
+        'apparent_mb_from_any_mb_residual': residual,
+        'inversion_firn_volume_m3': float(firn_volume_m3)})
 
     # this is only for backwards compatibility
     if settings_filesuffix == '':

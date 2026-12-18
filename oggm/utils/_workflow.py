@@ -5347,18 +5347,9 @@ class GlacierDirectory(object):
         else:
             raise NotImplementedError()
 
-        if not overwrite:
-            existing_data = self._get_stored_settings_and_observations(
-                name=name, filesuffix=filesuffix)
-
-        for k, v in data.items():
-            if not overwrite:
-                if k in existing_data:
-                    raise ValueError(
-                        f"{k} present in {name}{filesuffix}.yml, use "
-                        f"overwrite=True if you want to overwrite.")
-
-            yml_file_handler[k] = v
+        # one write for all keys. The check for existing keys is done under
+        # the lock of the file, and nothing is written if it fails
+        yml_file_handler.update(data, overwrite=overwrite)
 
         return None
 
@@ -7107,11 +7098,14 @@ class YAMLFileObject(object):
     def set(self, key, value):
         self.update({key: value})
 
-    def update(self, data):
+    def update(self, data, overwrite=True):
         """Store all keys and values of the dict ``data`` in the file.
 
         The file is written once. Keys of the file which are not in ``data``
         are kept, also if another process wrote them in the meantime.
+
+        With ``overwrite=False`` a ValueError is raised if one of the keys
+        is already in the file, and nothing is written.
         """
         data = {k: self._to_native_type(v) for k, v in data.items()}
         for value in data.values():
@@ -7119,6 +7113,12 @@ class YAMLFileObject(object):
         with self._locked():
             # to be always synced, if several objects work on the same file
             self.data = self._load()
+            if not overwrite:
+                for k in data:
+                    if k in self.data:
+                        raise ValueError(
+                            f"{k} present in {self.path.name}, use "
+                            f"overwrite=True if you want to overwrite.")
             self.data.update(data)
             self._save()
 
