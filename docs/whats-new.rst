@@ -21,7 +21,7 @@ Enhancements
   faster by the same factor and still adds about 40 % to the run time.
   The new option ``store_snowline_dates`` stores it for given dates only,
   which adds about 1 %: the snow cover is only computed for these dates
-  (:pull:`2084`).
+  (:pull:`2085`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - The snowline of the ``SfcTypeTIModel`` (``store_snowline=True``) has a
   new definition of snow: what is in the snow buckets
@@ -36,7 +36,7 @@ Enhancements
   lower: snow of the last late summer which survived still counts). With
   annual aging the firn of earlier years does not count as snow anymore;
   the snow year still starts on the 1st of January there, and with annual
-  climate steps the stored snowline is always ``inf`` (:pull:`YYYY`).
+  climate steps the stored snowline is always ``inf`` (:pull:`2084`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - The snowline of the ``SfcTypeTIModel`` is now interpolated between the
   lowest grid point with snow and the next one below (new option
@@ -47,7 +47,7 @@ Enhancements
   part of the model state in a file. This costs run time when a snowline
   is stored (about 15 to 25 % of the run for some dates, more for every
   climate step); ``snowline_interpolation=False`` switches it off
-  (:pull:`YYYY`).
+  (:pull:`2084`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - Optional local factors in the TI models (``MonthlyTIModel`` and
   ``DailyTIModel``, also within ``ConstantMassBalance`` and
@@ -560,7 +560,7 @@ Bug fixes
   or ``temp_bias`` are set) did not empty the stored snowlines
   (``store_snowline=True``): the snowlines of the dates which were stored
   before were kept, computed with the old parameters. They are now emptied
-  with the other stored values and computed again (:pull:`2084`).
+  with the other stored values and computed again (:pull:`2085`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - With multiprocessing, the worker processes did not share the lock that
   protects the downloads and the extraction of the climate files (CRU,
