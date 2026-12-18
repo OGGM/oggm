@@ -25,7 +25,7 @@ from oggm.utils import (SuperclassMeta, get_geodetic_mb_dataframe,
                         clip_min, clip_max, clip_array, clip_scalar,
                         weighted_average_1d, lazy_property, set_array_type, rmsd,
                         get_days_of_year, get_seconds_of_year, get_days_of_month,
-                        get_seconds_of_month, )
+                        get_seconds_of_month, ModelSettings, )
 from oggm.exceptions import (InvalidWorkflowError, InvalidParamsError,
                              MassBalanceCalibrationError)
 from oggm import entity_task, __version__
@@ -6765,10 +6765,10 @@ def mb_calibration_to_rmsd(gdir, *,
                                        'stored in the settings file. Set '
                                        '`overwrite_gdir` to True if you want to '
                                        'overwrite a previous calibration.')
-        for key in ['rgi_id', 'bias', 'melt_f', 'prcp_fac', 'temp_bias',
-                    'reference_mb', 'reference_period',
-                    'mb_global_params', 'baseline_climate_source']:
-            gdir.settings[key] = df[key]
+        keys = ['rgi_id', 'bias', 'melt_f', 'prcp_fac', 'temp_bias',
+                'reference_mb', 'reference_period',
+                'mb_global_params', 'baseline_climate_source']
+        gdir.settings.update({key: df[key] for key in keys})
     return df
 
 
@@ -7562,10 +7562,10 @@ def mb_calibration_from_scalar_mb(gdir, *,
                                        'stored in the settings file. Set '
                                        '`overwrite_gdir` to True if you want to '
                                        'overwrite a previous calibration.')
-        for key in ['rgi_id', 'bias', 'melt_f', 'prcp_fac', 'temp_bias',
-                    'reference_mb', 'reference_mb_err', 'reference_period',
-                    'mb_global_params', 'baseline_climate_source']:
-            gdir.settings[key] = df[key]
+        keys = ['rgi_id', 'bias', 'melt_f', 'prcp_fac', 'temp_bias',
+                'reference_mb', 'reference_mb_err', 'reference_period',
+                'mb_global_params', 'baseline_climate_source']
+        gdir.settings.update({key: df[key] for key in keys})
 
     if return_mb_model:
         return df, mb_mod
@@ -7622,7 +7622,7 @@ def perturbate_mb_params(gdir, input_filesuffix='', perturbation=None,
     if reset_default:
         for k in ['bias', 'melt_f', 'prcp_fac', 'temp_bias']:
             df[k] = df[k + '_orig']
-        gdir.write_yml(df, 'settings', filesuffix=output_filesuffix)
+        ModelSettings(gdir, filesuffix=output_filesuffix).update(df)
         return df
 
     for k, v in perturbation.items():
@@ -7633,7 +7633,10 @@ def perturbate_mb_params(gdir, input_filesuffix='', perturbation=None,
         else:
             raise InvalidParamsError(f'Perturbation not valid: {k}')
 
-    gdir.write_yml(df, 'settings', filesuffix=output_filesuffix)
+    # update and not a plain write of the file: it is done under the lock of
+    # the settings files, and keeps keys which another process added to the
+    # file since we read it
+    ModelSettings(gdir, filesuffix=output_filesuffix).update(df)
     return df
 
 
@@ -7880,8 +7883,9 @@ def apparent_mb_from_any_mb(gdir, settings_filesuffix='',
 
     # Check and write
     _check_terminus_mass_flux(gdir, fls)
-    gdir.settings['apparent_mb_from_any_mb_residual'] = residual
-    gdir.settings['inversion_firn_volume_m3'] = float(firn_volume_m3)
+    gdir.settings.update({
+        'apparent_mb_from_any_mb_residual': residual,
+        'inversion_firn_volume_m3': float(firn_volume_m3)})
 
     # this is only for backwards compatibility
     if settings_filesuffix == '':
