@@ -408,8 +408,10 @@ def run_dynamic_spinup(gdir, settings_filesuffix='',
         if obs_var == 'ref_area_m2':
             ref_area_m2 = {'value': gdir.rgi_area_m2,
                            'year': gdir.rgi_date + 1}
-            gdir.observations['ref_area_m2'] = ref_area_m2
-            target_use = ref_area_m2
+            # setdefault: if another process added it in the meantime, we
+            # use its value. dict(): do not change the data of the file
+            target_use = dict(gdir.observations.setdefault('ref_area_m2',
+                                                           ref_area_m2))
             target_use['value'] /= unit_conversion  # convert to km2
         elif obs_var == 'ref_volume_m3':
             # we add here a warning, because in the new workflow the
@@ -422,8 +424,8 @@ def run_dynamic_spinup(gdir, settings_filesuffix='',
                                        filesuffix=model_flowlines_filesuffix)
             ref_volume_m3 = {'value': np.sum([f.volume_m3 for f in fls_ref]),
                              'year': gdir.rgi_date + 1}
-            gdir.observations['ref_volume_m3'] = ref_volume_m3
-            target_use = ref_volume_m3
+            target_use = dict(gdir.observations.setdefault('ref_volume_m3',
+                                                           ref_volume_m3))
             target_use['value'] /= unit_conversion  # convert to km3
         else:
             raise NotImplementedError(f'obs_var {obs_var} not implemented')
@@ -1162,8 +1164,8 @@ def run_dynamic_spinup(gdir, settings_filesuffix='',
             float(reference_value),
     }
 
+    gdir.settings.update(diag_dyn)
     for k, v in diag_dyn.items():
-        gdir.settings[k] = v
         # this is only for backwards compatibility
         if settings_filesuffix == '':
             gdir.add_to_diagnostics(k, v)
@@ -1439,7 +1441,7 @@ def dynamic_melt_f_run_with_dynamic_spinup(
                                        filesuffix=model_flowlines_filesuffix)
             ref_volume_m3['value'] = np.sum([f.volume_m3 for f in fls_ref])
             ref_volume_m3['year'] = gdir.rgi_date
-            gdir.observations['ref_volume_m3'] = ref_volume_m3
+            gdir.observations.setdefault('ref_volume_m3', ref_volume_m3)
 
         # we are done with preparing the local_variables for the upcoming iterations
         return None
@@ -2479,8 +2481,8 @@ def run_dynamic_melt_f_calibration(
                         int(dynamic_melt_f_calibration_runs[-1]),
                 }
 
+                gdir.settings.update(diag_dyn_melt)
                 for k, v in diag_dyn_melt.items():
-                    gdir.settings[k] = v
                     # this is only for backwards compatibility
                     if settings_filesuffix == '':
                         gdir.add_to_diagnostics(k, v)
@@ -2909,8 +2911,8 @@ def run_dynamic_melt_f_calibration(
         'run_dynamic_melt_f_calibration_stop_reason': None,
     }
 
+    gdir.settings.update(diag_dyn_melt)
     for k, v in diag_dyn_melt.items():
-        gdir.settings[k] = v
         # this is only for backwards compatibility
         if settings_filesuffix == '':
             gdir.add_to_diagnostics(k, v)

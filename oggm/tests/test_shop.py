@@ -200,6 +200,9 @@ class Test_millan22:
             v = ds.millan_v.where(mask).data
             vx = ds.millan_vx.where(mask).data
             vy = ds.millan_vy.where(mask).data
+            for vn in ['millan_v', 'millan_vx', 'millan_vy']:
+                assert ds[vn].attrs['units'] == 'm yr-1'
+            assert ds.millan_ice_thickness.attrs['units'] == 'm'
 
         # Simply some coverage and sanity checks
         assert np.isfinite(v).sum() / mask.sum() > 0.92
@@ -232,6 +235,8 @@ class Test_millan22:
             mask = ds.glacier_mask.data.astype(bool)
             err_vx = ds.millan_err_vx.where(mask).data
             err_vy = ds.millan_err_vy.where(mask).data
+            for vn in ['millan_err_vx', 'millan_err_vy']:
+                assert ds[vn].attrs['units'] == 'm yr-1'
 
         assert np.isfinite(err_vx).sum() / mask.sum() > 0.9
         assert np.isfinite(err_vy).sum() / mask.sum() > 0.9
@@ -422,6 +427,7 @@ class Test_HugonnetMaps:
         with xr.open_dataset(gdir.get_filepath('gridded_data')) as ds:
             mask = ds.glacier_mask.data.astype(bool)
             dhdt = ds.hugonnet_dhdt.where(mask)
+            assert ds.hugonnet_dhdt.attrs['units'] == 'm yr-1'
 
         # Simply some coverage and sanity checks
         assert np.isfinite(dhdt).sum() / mask.sum() > 0.97
