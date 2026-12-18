@@ -19,7 +19,7 @@ BibTeX entry::
               Marzeion, B.},
     TITLE = {The Open Global Glacier Model (OGGM) v1.1},
     JOURNAL = {Geoscientific Model Development},
-    VOLUME = {2019},
+    VOLUME = {12},
     YEAR = {2019},
     PAGES = {909--931},
     URL = {https://www.geosci-model-dev.net/12/909/2019/},
