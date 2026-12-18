@@ -1529,6 +1529,41 @@ class TestWorkflowTools:
             with open(fp, 'w') as f:
                 f.write(orig)
 
+    def test_settings_update_and_write_yml(self):
+        gdir = self.hef_gdir
+        fp = gdir.get_filepath('settings')
+        with open(fp) as f:
+            orig = f.read()
+        orig_data = gdir.read_yml('settings')
+        try:
+            settings = utils.ModelSettings(gdir)
+            # a key which another object adds in the meantime is kept
+            utils.ModelSettings(gdir)['other_key'] = 'a'
+            settings.update({'key_1': 1, 'key_2': np.float64(2.5)})
+            data = gdir.read_yml('settings')
+            assert data['key_1'] == 1
+            assert data['key_2'] == 2.5
+            assert data['other_key'] == 'a'
+            for k, v in orig_data.items():
+                assert data[k] == v
+
+            # write_yml replaces the whole file
+            gdir.write_yml({'only_key': 1}, 'settings', filesuffix='_new')
+            assert gdir.read_yml('settings', filesuffix='_new') == {
+                'only_key': 1}
+            gdir.write_yml({'other': 2}, 'settings', filesuffix='_new')
+            assert gdir.read_yml('settings', filesuffix='_new') == {'other': 2}
+
+            # no temporary files are left behind
+            assert not [fn for fn in os.listdir(gdir.dir)
+                        if fn.endswith('.tmp')]
+        finally:
+            fp_new = gdir.get_filepath('settings', filesuffix='_new')
+            if os.path.exists(fp_new):
+                os.remove(fp_new)
+            with open(fp, 'w') as f:
+                f.write(orig)
+
     def test_settings_parallel_writes(self):
         # several processes write different keys to the same settings file:
         # no process may read a half-written file, and no key may get lost

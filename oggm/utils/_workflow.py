@@ -4579,8 +4579,7 @@ class GlacierDirectory(object):
         """
 
         fp = self.get_filepath(filename, filesuffix=filesuffix)
-        with open(fp, 'w') as f:
-            yaml.dump(var, f)
+        _write_yaml_atomic(fp, var)
 
     def get_climate_info(self, filename='climate_historical',
                          input_filesuffix=''):
@@ -7008,6 +7007,29 @@ def base_dir_to_tar(
         shutil.rmtree(dirname)
 
 
+def _write_yaml_atomic(path, data, dump=None):
+    """Write ``data`` to the yaml file ``path``.
+
+    Writes a temporary file in the same directory and moves it in place. The
+    move is atomic, so that another process reading the file at the same time
+    sees the old or the new content, never a half-written file.
+
+    ``dump`` is the yaml function to use, by default ``yaml.dump``.
+    """
+    if dump is None:
+        dump = yaml.dump
+    path = Path(path)
+    tmp = path.with_name(f'.{path.name}.{os.getpid()}.'
+                         f'{threading.get_ident()}.tmp')
+    try:
+        with open(tmp, 'w') as f:
+            dump(data, f)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
 class YAMLFileObject(object):
     def __init__(self, path, allow_empty=True, always_reload_data=True):
         self.path = Path(path)
@@ -7024,18 +7046,7 @@ class YAMLFileObject(object):
         return {}
 
     def _save(self):
-        # Write to a temporary file and move it in place: the move is
-        # atomic, so that another process reading the file at the same time
-        # sees the old or the new content, never a half-written file.
-        tmp = self.path.with_name(f'.{self.path.name}.{os.getpid()}.'
-                                  f'{threading.get_ident()}.tmp')
-        try:
-            with open(tmp, 'w') as f:
-                yaml.safe_dump(self.data, f)
-            os.replace(tmp, self.path)
-        finally:
-            if tmp.exists():
-                tmp.unlink()
+        _write_yaml_atomic(self.path, self.data, dump=yaml.safe_dump)
 
     @contextmanager
     def _locked(self):
@@ -7094,12 +7105,21 @@ class YAMLFileObject(object):
             raise KeyError(f"Key '{key}' not found!")
 
     def set(self, key, value):
-        value = self._to_native_type(value)
-        self._check_yaml_serializable(value)
+        self.update({key: value})
+
+    def update(self, data):
+        """Store all keys and values of the dict ``data`` in the file.
+
+        The file is written once. Keys of the file which are not in ``data``
+        are kept, also if another process wrote them in the meantime.
+        """
+        data = {k: self._to_native_type(v) for k, v in data.items()}
+        for value in data.values():
+            self._check_yaml_serializable(value)
         with self._locked():
             # to be always synced, if several objects work on the same file
             self.data = self._load()
-            self.data[key] = value
+            self.data.update(data)
             self._save()
 
     def setdefault(self, key, value):

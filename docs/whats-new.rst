@@ -531,7 +531,11 @@ Bug fixes
   now written atomically (a temporary file moved in place) and changed under
   a file lock (``.yml.lock`` in the glacier directory). The new
   ``setdefault`` method stores a value only if the key is not in the file
-  yet, and is used when a parent value is added to a settings file
+  yet, and is used when a parent value is added to a settings file. The new
+  ``update`` method stores several values with one write.
+  ``GlacierDirectory.write_yml`` writes atomically as well, and
+  ``perturbate_mb_params`` now updates the settings file under the lock
+  (keys which are only in the output file are kept)
   (:issue:`2018`, :pull:`XXXX`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - With multiprocessing, the worker processes did not share the lock that

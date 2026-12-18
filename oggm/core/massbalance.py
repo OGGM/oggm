@@ -25,7 +25,7 @@ from oggm.utils import (SuperclassMeta, get_geodetic_mb_dataframe,
                         clip_min, clip_max, clip_array, clip_scalar,
                         weighted_average_1d, lazy_property, set_array_type, rmsd,
                         get_days_of_year, get_seconds_of_year, get_days_of_month,
-                        get_seconds_of_month, )
+                        get_seconds_of_month, ModelSettings, )
 from oggm.exceptions import (InvalidWorkflowError, InvalidParamsError,
                              MassBalanceCalibrationError)
 from oggm import entity_task, __version__
@@ -7041,7 +7041,7 @@ def perturbate_mb_params(gdir, input_filesuffix='', perturbation=None,
     if reset_default:
         for k in ['bias', 'melt_f', 'prcp_fac', 'temp_bias']:
             df[k] = df[k + '_orig']
-        gdir.write_yml(df, 'settings', filesuffix=output_filesuffix)
+        ModelSettings(gdir, filesuffix=output_filesuffix).update(df)
         return df
 
     for k, v in perturbation.items():
@@ -7052,7 +7052,10 @@ def perturbate_mb_params(gdir, input_filesuffix='', perturbation=None,
         else:
             raise InvalidParamsError(f'Perturbation not valid: {k}')
 
-    gdir.write_yml(df, 'settings', filesuffix=output_filesuffix)
+    # update and not a plain write of the file: it is done under the lock of
+    # the settings files, and keeps keys which another process added to the
+    # file since we read it
+    ModelSettings(gdir, filesuffix=output_filesuffix).update(df)
     return df
 
 
