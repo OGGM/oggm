@@ -711,49 +711,10 @@ Breaking changes
 
 - A glacier directory now remembers the parameters it was built with, and
   OGGM raises an error instead of silently continuing with other values
-  (:issue:`2018`). See :ref:`parameters` for the details. In short:
-
-  - the "build parameters" (the parameters the data in a glacier directory
-    depends on: grid, flowlines, climate, mass balance, inversion...; they
-    are listed in ``cfg.BUILD_PARAMS_GDIR`` and
-    ``cfg.BUILD_PARAMS_SETTINGS``) are recorded in the ``settings.yml`` file
-    of the directory the first time a task reads them, with the name of
-    this task.
-  - from then on, reading such a parameter raises an
-    ``InvalidWorkflowError`` if ``cfg.PARAMS`` has another value than the
-    recorded one. The message names the parameter, both values, the task
-    which used it first and the other recorded parameters which differ.
-    Set ``cfg.PARAMS`` to the recorded value, or start again from a
-    directory built before this task. Scripts which changed a parameter
-    in ``cfg.PARAMS`` and ran a task again on the same directories now
-    raise this error.
-  - a build parameter can no longer be written to ``settings.yml``
-    (``gdir.settings['temp_melt'] = 0`` raises an error). The parameters
-    of the tasks which accept a ``settings_filesuffix``
-    (``cfg.BUILD_PARAMS_SETTINGS``) can be written to a settings file with
-    a suffix (``gdir.create_new_settings('_exp', data={'temp_melt': 0})``),
-    which then uses its own value.
-  - all other parameters (``cfg.FREE_PARAMS``: the parameters of the runs,
-    the workflow options) behave as before.
-  - directories built with earlier versions have nothing recorded: the
-    first read records the value of ``cfg.PARAMS``. The preprocessed
-    directories will record the parameters of all levels once they are
-    rebuilt with this version.
-  - ``cfg.PARAMS['check_settings_against_params'] = False`` switches the
+  (:issue:`2018`). See :ref:`parameters` for the details.
+  ``cfg.PARAMS['check_settings_against_params'] = False`` switches the
     recording and the checks off.
-
-  The settings files now always have the same chain of parents: a
-  settings file with a suffix reads the parameters it does not contain
-  from ``settings.yml`` (possibly via other settings files with a suffix),
-  and ``settings.yml`` reads them from ``cfg.PARAMS``. The default of
-  ``parent_filesuffix`` in ``create_new_settings`` is therefore ``''``
-  (``settings.yml``) instead of ``cfg.PARAMS``, which is no longer
-  possible for a settings file with a suffix (files written this way by
-  development versions are read with ``settings.yml`` as parent, with a
-  warning). The ``add_parent_values_to_settings`` argument of
-  ``GlacierDirectory`` (never part of a release) is removed.
   By `Fabien Maussion <https://github.com/fmaussion>`_
-
 - The default map projection of the glacier directories
   (``cfg.PARAMS['map_proj']``) is now ``'utm'`` instead of ``'tmerc'``.
   This is what the preprocessed directories have been using for a while.
@@ -762,7 +723,6 @@ Breaking changes
   ``map_proj`` back to ``'tmerc'``. Many tests still use ``'tmerc'`` so
   that their reference values stay the same.
   By `Fabien Maussion <https://github.com/fmaussion>`_
-
 - The shop products are not part of the prepro levels anymore: they are
   add-ons (see above). The ``--add-consensus-thickness``,
   ``--add-itslive-velocity``, ``--add-millan-thickness``,

@@ -5,34 +5,124 @@
 Parameters and settings
 =======================
 
-OGGM is configured with the parameters in ``cfg.PARAMS``. They are read from
-the default parameter file (``oggm/params.cfg``, which documents each of
-them) by ``cfg.initialize()``, and you change them at the top of your
-script:
+Almost everything OGGM does can be customised with parameters: the size of
+the maps, the shape of the glacier beds, the climate data, the mass balance
+model, the numerics of the runs, what is written to disk. You can set them
+at three levels:
+
+- for your whole script, in ``cfg.PARAMS``;
+- for one glacier, in the settings of its glacier directory
+  (``gdir.settings``);
+- for one experiment on one glacier, in a settings file with a suffix. This
+  is how you run several calibrations or model setups next to each other in
+  the same glacier directory.
+
+When OGGM needs a parameter for a glacier, the most specific level wins: the
+settings file of the experiment, then the settings of the glacier, then
+``cfg.PARAMS``.
+
+For the whole script: ``cfg.PARAMS``
+------------------------------------
+
+``cfg.initialize()`` reads the default values from ``oggm/params.cfg``. This
+file documents each parameter and is the place to look for what can be
+changed. You change the values at the top of your script:
 
 .. code-block:: python
 
     from oggm import cfg
     cfg.initialize()
-    cfg.PARAMS['border'] = 80
     cfg.PARAMS['use_multiprocessing'] = True
+    cfg.PARAMS['store_model_geometry'] = True
+    cfg.PARAMS['baseline_climate'] = 'ERA5'
 
-The glacier directory remembers what it was built with
-------------------------------------------------------
+For one glacier: ``gdir.settings``
+----------------------------------
 
-The data in a glacier directory depends on the parameters which were used to
-compute it: the grid, the flowlines, the climate data, the mass balance
-calibration, the ice thickness. OGGM calls them the **build parameters**.
-Continuing to work on a directory with other values than the ones it was
-built with gives wrong results without any error (for example model
-flowlines created with other bed shape parameters than the inversion they
-are based on). To avoid this:
+Each glacier directory has a file ``settings.yml``, which you read and write
+with ``gdir.settings``. It contains:
 
-- the first time a task reads a build parameter, its value is recorded in
-  the ``settings.yml`` file of the glacier directory, together with the name
-  of the task (under ``build_params_first_read_by``);
-- from then on, reading the parameter raises an error if ``cfg.PARAMS`` has
-  another value than the recorded one:
+- what the tasks computed for this glacier, e.g. the calibrated ``melt_f``,
+  ``prcp_fac`` and ``temp_bias``, or the ``inversion_glen_a`` of the ice
+  thickness inversion;
+- the values you set for this glacier only;
+- the parameters the directory was built with (see
+  :ref:`parameters.build` below).
+
+Reading works for any parameter. If the glacier has no value of its own,
+you get the one of ``cfg.PARAMS``:
+
+.. code-block:: python
+
+    gdir.settings['melt_f']   # calibrated for this glacier
+    gdir.settings['glen_a']   # not set for this glacier: from cfg.PARAMS
+
+    # use another creep parameter for the runs of this glacier only
+    gdir.settings['glen_a'] = 1e-24
+
+The file is part of the glacier directory: it is copied and compressed with
+it, and the preprocessed directories you download come with theirs.
+
+For one experiment: settings files with a suffix
+------------------------------------------------
+
+To compare several setups for the same glacier (sensitivity experiments,
+ensembles of parameters, several climate datasets), you do not need one
+glacier directory per setup. Create one settings file per experiment, and
+tell the tasks which one to use with ``settings_filesuffix``:
+
+.. code-block:: python
+
+    # another melt threshold, with its own mass balance calibration
+    gdir.create_new_settings('_tm0', data={'temp_melt': 0.})
+    tasks.mb_calibration_from_geodetic_mb(gdir, settings_filesuffix='_tm0')
+
+    # the result is in the new file, the original calibration is untouched
+    gdir.settings_filesuffix = ''
+    gdir.settings['melt_f']   # the original calibration
+    gdir.settings_filesuffix = '_tm0'
+    gdir.settings['melt_f']   # the calibration with temp_melt = 0
+
+``gdir.settings`` gives the settings file selected with
+``gdir.settings_filesuffix`` (``settings.yml`` by default). Each task
+selects the file it was called with, also on the way out: after a task
+called with ``settings_filesuffix='_tm0'``, ``gdir.settings`` is the file of
+this experiment, until the next task. Set ``gdir.settings_filesuffix``
+yourself before you read or write settings in your script, as above.
+
+``utils.create_new_settings(gdirs, ...)`` creates the file for a list of
+glacier directories.
+
+A settings file with a suffix contains only what you, or the tasks called
+with this suffix, wrote to it. Everything else comes from its parent, which
+is ``settings.yml`` by default. With ``parent_filesuffix`` you can also
+build on another experiment (for example several runs which share one
+calibration).
+
+The tasks also have arguments to choose the suffix of the files they read
+and write (``input_filesuffix``, ``output_filesuffix``): check them when you
+use ``settings_filesuffix``, so that the experiments do not overwrite each
+other's files.
+
+.. _parameters.build:
+
+The parameters a directory was built with
+-----------------------------------------
+
+Some parameters cannot be changed halfway. The flowlines of a directory
+were computed on a map of a given size, the model geometry was created from
+an inversion with given bed shapes, the calibration was done with a given
+climate dataset. Continuing with other values would mix data which do not
+belong together, and OGGM would compute a result without complaining.
+
+OGGM therefore keeps track of these **build parameters**:
+
+- the first time a task uses one, its value is written to ``settings.yml``,
+  with the name of the task (under ``build_params_first_read_by``). You can
+  look there to see what a directory was built with, also for the
+  preprocessed directories you download;
+- when a task uses one later and ``cfg.PARAMS`` has another value, it
+  raises an error which tells you what to do:
 
   .. code-block:: none
 
@@ -42,67 +132,31 @@ are based on). To avoid this:
       2.0. Set cfg.PARAMS['trapezoid_lambdas'] = 1 to work with this
       directory, or start again from a directory built before this task.
 
-  The check is done when a parameter is read: a parameter which differs
-  but is not used by your workflow does not raise.
+This does not take the flexibility away. To use another value of a build
+parameter:
 
-All other parameters (the **free parameters**: the parameters of the model
-runs such as ``cfl_number`` or ``store_model_geometry``, and the workflow
-options such as ``use_multiprocessing``) are not recorded and can be changed
-at any time.
+- for everything computed from the climate data onwards (climate, mass
+  balance calibration, inversion, model geometry: the parameters of
+  ``cfg.BUILD_PARAMS_SETTINGS``), use a settings file with a suffix as
+  above. The value you write there is yours, and is not checked;
+- for the map and the flowlines (the parameters of
+  ``cfg.BUILD_PARAMS_GDIR``), there is one of each per glacier directory:
+  start from a directory built before the task which uses the parameter,
+  for example from an earlier preprocessing level.
 
-The lists are in ``oggm/cfg.py``:
+All other parameters (``cfg.FREE_PARAMS``: the numerics and the outputs of
+the runs, the workflow options...) are not tracked, and you can change them
+at any time. The three lists are in ``oggm/cfg.py``.
 
-- ``cfg.BUILD_PARAMS_GDIR``: the build parameters of the tasks which create
-  the directory, the grid, the flowlines and their widths. One value per
-  glacier directory.
-- ``cfg.BUILD_PARAMS_SETTINGS``: the build parameters of the tasks which
-  accept a ``settings_filesuffix`` (climate, mass balance, inversion,
-  ``init_present_time_glacier``).
-- ``cfg.FREE_PARAMS``: all other parameters.
+Good to know:
 
-To use another value of a build parameter, start again from a glacier
-directory built before the task which uses it (for example from an earlier
-preprocessing level). For the parameters of ``cfg.BUILD_PARAMS_SETTINGS``
-you can also use a settings file with a suffix in the same directory (next
-section).
-
-Glacier directories built with earlier OGGM versions have nothing
-recorded: for them, the first read records the value of ``cfg.PARAMS``.
-
-``cfg.PARAMS['check_settings_against_params'] = False`` switches the
-recording and the checks off.
-
-Settings files
---------------
-
-``gdir.settings`` gives access to the parameters of one glacier directory:
-``gdir.settings['temp_melt']`` is the value to use for this glacier. The
-values are looked up in ``settings.yml`` first and then in ``cfg.PARAMS``.
-Beside the recorded build parameters, ``settings.yml`` contains what the
-tasks computed for this glacier (e.g. the calibrated ``melt_f`` or
-``inversion_glen_a``), and free parameters you want to set for this glacier
-only (``gdir.settings['glen_a'] = 1e-24``). Build parameters cannot be
-written to ``settings.yml``: they are recorded by OGGM.
-
-For sensitivity experiments or ensembles in one glacier directory, you can
-create more settings files, each with a suffix:
-
-.. code-block:: python
-
-    # another melt threshold and its own calibration, in the same directory
-    gdir.create_new_settings('_tm0', data={'temp_melt': 0.})
-    tasks.mb_calibration_from_geodetic_mb(gdir, settings_filesuffix='_tm0',
-                                          overwrite_gdir=True)
-
-A settings file with a suffix contains only what you (or the tasks called
-with this suffix) wrote to it. Everything else is read from its parent,
-which is ``settings.yml`` by default (or another settings file with a
-suffix, see the ``parent_filesuffix`` argument of
-``gdir.create_new_settings``), and finally from
-``cfg.PARAMS``. The chain is therefore always: ``cfg.PARAMS``, then
-``settings.yml``, then the settings files with a suffix.
-
-A settings file with a suffix can set its own value for the parameters of
-``cfg.BUILD_PARAMS_SETTINGS``, and this value is then used without check.
-The parameters of ``cfg.BUILD_PARAMS_GDIR`` cannot be set this way: there
-is one grid and one set of flowlines per glacier directory.
+- a parameter is checked when a task uses it. If ``cfg.PARAMS`` differs
+  from the directory for a parameter your workflow does not use again, you
+  get no message. A common case: directories downloaded with
+  ``prepro_border=160`` while ``cfg.PARAMS['border']`` is still 80. Nothing
+  is computed with the wrong value, but ``cfg.PARAMS`` is not a description
+  of your directories: ``settings.yml`` is;
+- glacier directories built with earlier OGGM versions have nothing
+  recorded. For them, the first use records the value of ``cfg.PARAMS``;
+- ``cfg.PARAMS['check_settings_against_params'] = False`` switches the
+  recording and the checks off.

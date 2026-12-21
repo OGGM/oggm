@@ -7023,20 +7023,21 @@ def base_dir_to_tar(
         shutil.rmtree(dirname)
 
 
-# The C implementation of the yaml parser is about 10 times faster than the
-# python one. The settings files are read and written at each task.
-_YAML_SAFE_LOADER = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
-_YAML_SAFE_DUMPER = getattr(yaml, 'CSafeDumper', yaml.SafeDumper)
-
-
 def _yaml_safe_load(stream):
-    """Same as ``yaml.safe_load``, with the C parser if available."""
-    return yaml.load(stream, Loader=_YAML_SAFE_LOADER)
+    """Same as ``yaml.safe_load``, with the C parser if available.
+
+    The C implementation is about 10 times faster than the python one, and
+    the settings files are read and written at each task. yaml is an
+    optional dependency: the classes are looked up at call time.
+    """
+    loader = getattr(yaml, 'CSafeLoader', None) or yaml.SafeLoader
+    return yaml.load(stream, Loader=loader)
 
 
 def _yaml_safe_dump(data, stream=None):
     """Same as ``yaml.safe_dump``, with the C emitter if available."""
-    return yaml.dump(data, stream, Dumper=_YAML_SAFE_DUMPER)
+    dumper = getattr(yaml, 'CSafeDumper', None) or yaml.SafeDumper
+    return yaml.dump(data, stream, Dumper=dumper)
 
 
 def _write_yaml_atomic(path, data, dump=None):
