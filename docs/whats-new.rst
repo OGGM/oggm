@@ -524,14 +524,13 @@ Bug fixes
   (``settings.yml``, ``observations.yml``) can now be written by several
   processes at the same time. Before, a file was emptied and rewritten in
   place without a lock: with several tasks running in parallel in one
-  glacier directory (e.g. ensemble members with
-  ``add_parent_values_to_settings=True``), a task could read a half-written
+  glacier directory (e.g. ensemble members), a task could read a half-written
   file and fail, ``execute_entity_task`` could wait forever for a worker
   which had died, and values could get lost without an error. The files are
   now written atomically (a temporary file moved in place) and changed under
   a file lock (``.yml.lock`` in the glacier directory). The new
   ``setdefault`` method stores a value only if the key is not in the file
-  yet, and is used when a parent value is added to a settings file. The new
+  yet. The new
   ``update`` method stores several values with one write, and is now used
   by the tasks which store several values at once (mass balance
   calibration, inversion, dynamic spinup) and by ``write_to_settings``,
@@ -709,6 +708,51 @@ Bug fixes
 
 Breaking changes
 ~~~~~~~~~~~~~~~~
+
+- A glacier directory now remembers the parameters it was built with, and
+  OGGM raises an error instead of silently continuing with other values
+  (:issue:`2018`). See :ref:`parameters` for the details. In short:
+
+  - the "build parameters" (the parameters the data in a glacier directory
+    depends on: grid, flowlines, climate, mass balance, inversion...; they
+    are listed in ``cfg.BUILD_PARAMS_GDIR`` and
+    ``cfg.BUILD_PARAMS_SETTINGS``) are recorded in the ``settings.yml`` file
+    of the directory the first time a task reads them, with the name of
+    this task.
+  - from then on, reading such a parameter raises an
+    ``InvalidWorkflowError`` if ``cfg.PARAMS`` has another value than the
+    recorded one. The message names the parameter, both values, the task
+    which used it first and the other recorded parameters which differ.
+    Set ``cfg.PARAMS`` to the recorded value, or start again from a
+    directory built before this task. Scripts which changed a parameter
+    in ``cfg.PARAMS`` and ran a task again on the same directories now
+    raise this error.
+  - a build parameter can no longer be written to ``settings.yml``
+    (``gdir.settings['temp_melt'] = 0`` raises an error). The parameters
+    of the tasks which accept a ``settings_filesuffix``
+    (``cfg.BUILD_PARAMS_SETTINGS``) can be written to a settings file with
+    a suffix (``gdir.create_new_settings('_exp', data={'temp_melt': 0})``),
+    which then uses its own value.
+  - all other parameters (``cfg.FREE_PARAMS``: the parameters of the runs,
+    the workflow options) behave as before.
+  - directories built with earlier versions have nothing recorded: the
+    first read records the value of ``cfg.PARAMS``. The preprocessed
+    directories will record the parameters of all levels once they are
+    rebuilt with this version.
+  - ``cfg.PARAMS['check_settings_against_params'] = False`` switches the
+    recording and the checks off.
+
+  The settings files now always have the same chain of parents: a
+  settings file with a suffix reads the parameters it does not contain
+  from ``settings.yml`` (possibly via other settings files with a suffix),
+  and ``settings.yml`` reads them from ``cfg.PARAMS``. The default of
+  ``parent_filesuffix`` in ``create_new_settings`` is therefore ``''``
+  (``settings.yml``) instead of ``cfg.PARAMS``, which is no longer
+  possible for a settings file with a suffix (files written this way by
+  development versions are read with ``settings.yml`` as parent, with a
+  warning). The ``add_parent_values_to_settings`` argument of
+  ``GlacierDirectory`` (never part of a release) is removed.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 
 - The default map projection of the glacier directories
   (``cfg.PARAMS['map_proj']``) is now ``'utm'`` instead of ``'tmerc'``.

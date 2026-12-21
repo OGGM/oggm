@@ -918,10 +918,14 @@ class Test_ecmwf:
         assert not mb.temp_use_lapserates_clim
         np.testing.assert_allclose(mb.grad, -0.0065)
 
-        # Local gradient without the monthly values
-        gdir.settings['temp_use_lapserates_clim'] = True
+        # Local gradient without the monthly values. It is a build
+        # parameter, recorded in the directory by the model above: another
+        # value needs its own settings file
+        gdir.create_new_settings('_clim',
+                                 data={'temp_use_lapserates_clim': True})
         with pytest.raises(InvalidWorkflowError):
             MonthlyTIModel(gdir, melt_f=5, temp_bias=0, prcp_fac=2,
+                           settings_filesuffix='_clim',
                            check_calib_params=False)
 
         tasks.process_lapserates_clim(gdir)
@@ -930,6 +934,7 @@ class Test_ecmwf:
         # Same 12 values for all climate files
         for suffix, y0 in [('', 1940), ('_cera', 1901)]:
             mb = MonthlyTIModel(gdir, melt_f=5, temp_bias=0, prcp_fac=2,
+                                settings_filesuffix='_clim',
                                 input_filesuffix=suffix,
                                 check_calib_params=False)
             assert mb.temp_use_lapserates_clim
@@ -944,16 +949,17 @@ class Test_ecmwf:
 
         # The kwargs override the settings
         kw = dict(melt_f=5, temp_bias=0, prcp_fac=2, check_calib_params=False)
-        mb = MonthlyTIModel(gdir, temp_use_lapserates_clim=False, **kw)
+        kw_clim = dict(settings_filesuffix='_clim', input_filesuffix='', **kw)
+        mb = MonthlyTIModel(gdir, temp_use_lapserates_clim=False, **kw_clim)
         assert not mb.temp_use_lapserates_clim
         np.testing.assert_allclose(mb.grad, -0.0065)
         mb = MonthlyTIModel(gdir, temp_use_lapserates_clim=False,
-                            temp_default_gradient=-0.005, **kw)
+                            temp_default_gradient=-0.005, **kw_clim)
         np.testing.assert_allclose(mb.grad, -0.005)
         # A constant gradient can't be used with the monthly lapse rates
         with pytest.raises(InvalidParamsError):
-            MonthlyTIModel(gdir, temp_default_gradient=-0.005, **kw)
-        gdir.settings['temp_use_lapserates_clim'] = False
+            MonthlyTIModel(gdir, temp_default_gradient=-0.005, **kw_clim)
+        # (the settings without suffix: constant gradient)
         mb = MonthlyTIModel(gdir, temp_use_lapserates_clim=True, **kw)
         assert mb.temp_use_lapserates_clim
         np.testing.assert_allclose(mb.grad, clim[mb.months - 1])
@@ -973,7 +979,7 @@ class Test_ecmwf:
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         gdir = workflow.init_glacier_directories(gpd.read_file(hef_file))[0]
 
-        gdir.settings['baseline_climate'] = 'CERA+ERA5L'
+        cfg.PARAMS['baseline_climate'] = 'CERA+ERA5L'
         tasks.process_climate_data(gdir)
         assert gdir.get_filepath('climate_historical')
         # Let's do some basic checks
@@ -982,8 +988,12 @@ class Test_ecmwf:
         assert ci['baseline_yr_0'] == 1901
         assert ci['baseline_yr_1'] == 2018
 
-        gdir.settings['baseline_climate'] = 'CERA|ERA5'
-        tasks.process_climate_data(gdir)
+        # (a build parameter: another dataset in the same directory needs
+        # its own settings file)
+        gdir.create_new_settings('_alt',
+                                 data={'baseline_climate': 'CERA|ERA5'})
+        tasks.process_climate_data(gdir, settings_filesuffix='_alt',
+                                   output_filesuffix='')
         assert gdir.get_filepath('climate_historical')
         # Let's do some basic checks
         ci = gdir.get_climate_info()
@@ -1011,8 +1021,12 @@ class Test_climate_datasets:
         dft = []
         dfp = []
         for base in exps:
-            gdir.settings['baseline_climate'] = base
-            tasks.process_climate_data(gdir, output_filesuffix=base)
+            # one settings file per dataset (the tests of the class share
+            # the directory)
+            gdir.create_new_settings(base, data={'baseline_climate': base},
+                                     ignore_existing=True, overwrite=True)
+            tasks.process_climate_data(gdir, settings_filesuffix=base,
+                                       output_filesuffix=base)
             f = gdir.get_filepath('climate_historical', filesuffix=base)
             with xr.open_dataset(f) as ds:
                 ref_hgts.append(ds.ref_hgt)
@@ -1065,8 +1079,12 @@ class Test_climate_datasets:
         files = []
         ref_hgts = []
         for base in exps:
-            gdir.settings['baseline_climate'] = base
-            tasks.process_climate_data(gdir, output_filesuffix=base)
+            # one settings file per dataset (the tests of the class share
+            # the directory)
+            gdir.create_new_settings(base, data={'baseline_climate': base},
+                                     ignore_existing=True, overwrite=True)
+            tasks.process_climate_data(gdir, settings_filesuffix=base,
+                                       output_filesuffix=base)
             files.append(gdir.get_filepath('climate_historical',
                                            filesuffix=base))
             with xr.open_dataset(files[-1]) as ds:

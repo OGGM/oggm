@@ -545,7 +545,10 @@ class entity_task(object):
             if print_log:
                 self.log.info('(%s) %s', gdir.rgi_id, task_name)
 
-            # Run the task
+            # Run the task. Its name is kept in the gdir while it runs:
+            # the settings record which task read a build parameter first
+            running_tasks = gdir.__dict__.setdefault('_running_tasks', [])
+            running_tasks.append(task_func.__name__)
             try:
                 if gdir.settings['task_timeout'] > 0:
                     signal.signal(signal.SIGALRM, _timeout_handler)
@@ -573,6 +576,8 @@ class entity_task(object):
 
                 if self.fallback is not None:
                     out = self.fallback(gdir)
+            finally:
+                running_tasks.pop()
             if return_value:
                 return out
 
@@ -3621,7 +3626,6 @@ class GlacierDirectory(object):
         delete_tar=False,
         settings_filesuffix='',
         observations_filesuffix='',
-        add_parent_values_to_settings=False,
         intersects=None,
     ):
         """Creates a new directory or opens an existing one.
@@ -3650,9 +3654,6 @@ class GlacierDirectory(object):
             a filesuffix for a settings file to use
         observations_filesuffix : str, default=''
             a filesuffix for a observations file to use
-        add_parent_values_to_settings : bool, default=False
-            if True and a settings value is read from the parent settings file
-            this value is also added to the current settings file
         intersects : str or geopandas.GeoDataFrame, optional
             the glacier intersects (a path or a table, which may contain
             other glaciers). Only used when a new directory is created from
@@ -3744,7 +3745,7 @@ class GlacierDirectory(object):
             raise RuntimeError('GlacierDirectory %s does not exist!' % self.dir)
 
         # define the initial settings for this gdir
-        self.add_parent_values_to_settings = add_parent_values_to_settings
+        self._running_tasks = []
         self._settings_filesuffix = settings_filesuffix
         self.settings = self._get_settings_class(
             filesuffix=settings_filesuffix)
@@ -3921,6 +3922,9 @@ class GlacierDirectory(object):
         if write_shp:
             # Write shapefile
             self._reproject_and_write_shapefile(rgi_entity, intersects)
+            # Nothing reads the RGI version from the settings later on:
+            # this read records which one the directory was created with
+            self.settings['rgi_version']
 
         # Optimization
         self._mbdf = None
@@ -4559,12 +4563,12 @@ class GlacierDirectory(object):
         if allow_empty:
             try:
                 with open(fp, 'r') as f:
-                    out = yaml.safe_load(f)
+                    out = _yaml_safe_load(f)
             except FileNotFoundError:
                 out = {}
         else:
             with open(fp, 'r') as f:
-                out = yaml.safe_load(f)
+                out = _yaml_safe_load(f)
         return out
 
     def write_yml(self, var, filename, filesuffix=''):
@@ -5210,8 +5214,7 @@ class GlacierDirectory(object):
 
     def _get_settings_class(self, filesuffix, **kwargs):
         return ModelSettings(
-            self, filesuffix=filesuffix, always_reload_data=False,
-            add_parent_values=self.add_parent_values_to_settings, **kwargs)
+            self, filesuffix=filesuffix, always_reload_data=False, **kwargs)
 
     def _create_new_settings_or_observations(self, name, filesuffix, data=None,
                                              ignore_existing=False,
@@ -5255,9 +5258,16 @@ class GlacierDirectory(object):
 
         # this will create a new file if it does not exist
         if name == 'settings':
-            self._get_settings_class(filesuffix=filesuffix, **kwargs)
-            self.write_to_settings(data, filesuffix=filesuffix,
-                                   overwrite=overwrite)
+            existed = path.exists()
+            try:
+                self._get_settings_class(filesuffix=filesuffix, **kwargs)
+                self.write_to_settings(data, filesuffix=filesuffix,
+                                       overwrite=overwrite)
+            except BaseException:
+                # do not leave a new file without its data behind
+                if not existed and path.exists():
+                    path.unlink()
+                raise
         elif name == 'observations':
             self._get_observations_class(filesuffix=filesuffix,
                                          **kwargs)
@@ -5364,6 +5374,12 @@ class GlacierDirectory(object):
                             overwrite=False, **kwargs):
         """Create a new settings file (settings<filesuffix>.yml).
 
+        A settings file with a suffix holds the parameters of an experiment
+        in the same glacier directory. All parameters which are not in the
+        file are read from its parent. Among the build parameters
+        (``cfg.BUILD_PARAMS``), only the ones of
+        ``cfg.BUILD_PARAMS_SETTINGS`` can be set in such a file.
+
         Parameters
         ----------
         filesuffix : str
@@ -5373,8 +5389,10 @@ class GlacierDirectory(object):
             Parameters to store in the new file.
         parent_filesuffix : str, optional
             The filesuffix of the settings file to use as a fallback when a
-            parameter is not found in this file. Defaults to ``cfg.PARAMS`` to
-            fall back to the global configuration.
+            parameter is not found in this file. Defaults to ``''``, the
+            settings file without suffix (``settings.yml``), which itself
+            falls back to ``cfg.PARAMS``. Another settings file with a
+            suffix is possible as well.
         ignore_existing : bool
             If False (default), raises an error if the file already exists.
             If True, adds ``data`` to the existing file.
@@ -5417,6 +5435,11 @@ class GlacierDirectory(object):
     def write_to_settings(self, data, filesuffix='', overwrite=False,
                           **kwargs):
         """Write parameters to a settings file.
+
+        The build parameters (``cfg.BUILD_PARAMS``) are recorded by OGGM in
+        ``settings.yml`` and cannot be written to it. A settings file with
+        a suffix accepts the ones of ``cfg.BUILD_PARAMS_SETTINGS``, and then
+        uses its own value (see ``oggm.utils.ModelSettings``).
 
         Parameters
         ----------
@@ -7000,6 +7023,22 @@ def base_dir_to_tar(
         shutil.rmtree(dirname)
 
 
+# The C implementation of the yaml parser is about 10 times faster than the
+# python one. The settings files are read and written at each task.
+_YAML_SAFE_LOADER = getattr(yaml, 'CSafeLoader', yaml.SafeLoader)
+_YAML_SAFE_DUMPER = getattr(yaml, 'CSafeDumper', yaml.SafeDumper)
+
+
+def _yaml_safe_load(stream):
+    """Same as ``yaml.safe_load``, with the C parser if available."""
+    return yaml.load(stream, Loader=_YAML_SAFE_LOADER)
+
+
+def _yaml_safe_dump(data, stream=None):
+    """Same as ``yaml.safe_dump``, with the C emitter if available."""
+    return yaml.dump(data, stream, Dumper=_YAML_SAFE_DUMPER)
+
+
 def _write_yaml_atomic(path, data, dump=None):
     """Write ``data`` to the yaml file ``path``.
 
@@ -7033,13 +7072,13 @@ class YAMLFileObject(object):
     def _load(self):
         if self.path.exists():
             with open(self.path, 'r') as f:
-                return yaml.safe_load(f) or {}
+                return _yaml_safe_load(f) or {}
         elif not self.allow_empty:
             raise FileNotFoundError(self.path)
         return {}
 
     def _save(self):
-        _write_yaml_atomic(self.path, self.data, dump=yaml.safe_dump)
+        _write_yaml_atomic(self.path, self.data, dump=_yaml_safe_dump)
 
     @contextmanager
     def _locked(self):
@@ -7075,7 +7114,7 @@ class YAMLFileObject(object):
 
     def _check_yaml_serializable(self, value):
         try:
-            yaml.safe_dump(value)
+            _yaml_safe_dump(value)
         except yaml.YAMLError as e:
             raise ValueError(f"Value '{value}' is not YAML serializable ({e})")
 
@@ -7153,39 +7192,123 @@ class YAMLFileObject(object):
         return key in self.data
 
 
+def _same_param_value(a, b):
+    """True if two parameter values are the same once written to a file."""
+
+    def _norm(v):
+        if isinstance(v, np.generic):
+            v = v.item()
+        if isinstance(v, (list, tuple, np.ndarray)):
+            return [_norm(vv) for vv in v]
+        if isinstance(v, dict):
+            return {k: _norm(vv) for k, vv in v.items()}
+        return v
+
+    return _norm(a) == _norm(b)
+
+
 class ModelSettings(YAMLFileObject):
+    """The parameters of a glacier directory (``settings<filesuffix>.yml``).
+
+    A parameter which is not in the file is read from the parent of the
+    file. The chain is always the same: a settings file with a suffix has
+    the settings file without suffix (``settings.yml``, the "root" file) as
+    parent, possibly via other settings files with a suffix, and the parent
+    of the root file is ``cfg.PARAMS``.
+
+    The build parameters (``cfg.BUILD_PARAMS``) are the parameters the data
+    in the directory depends on. They are handled by OGGM:
+
+    - the first time a build parameter is read, its value in ``cfg.PARAMS``
+      is recorded in the root file, with the name of the task which read it
+      (under the key ``build_params_first_read_by``)
+    - from then on, reading it raises an ``InvalidWorkflowError`` if
+      ``cfg.PARAMS`` has another value than the recorded one
+    - a build parameter cannot be written to the root file. The ones of
+      ``cfg.BUILD_PARAMS_SETTINGS`` can be written to a settings file with
+      a suffix, which then uses its own value.
+
+    ``cfg.PARAMS['check_settings_against_params'] = False`` switches all
+    of this off.
+    """
+
+    # where the root file keeps the name of the task which read a build
+    # parameter first
+    first_read_key = 'build_params_first_read_by'
+
     def __init__(self, gdir, filesuffix='', parent_filesuffix=None,
                  reset_parent_filesuffix=False, allow_empty=True,
-                 always_reload_data=True, add_parent_values=False,
+                 always_reload_data=True,
                  ):
         path = gdir.get_filepath('settings', filesuffix=filesuffix)
 
         super(ModelSettings, self).__init__(path, allow_empty=allow_empty,
                                             always_reload_data=always_reload_data,
                                             )
-
-        # this is to inherit parameters from other setting files, the other file
-        # is stored with the parent_filesuffix
-        if 'parent_filesuffix' not in self.data:
-            # by default cfg.PARAMS is always the parent. setdefault: if
-            # another process creates the file at the same time, both end
-            # up with the same parent
-            self.setdefault('parent_filesuffix',
-                            'cfg.PARAMS' if parent_filesuffix is None
-                            else parent_filesuffix)
-        if isinstance(parent_filesuffix, str):
-            if self['parent_filesuffix'] != parent_filesuffix:
-                if not reset_parent_filesuffix:
-                    raise InvalidWorkflowError(
-                        f"Current parent_filesuffix="
-                        f"{self['parent_filesuffix']}, you provided "
-                        f"{parent_filesuffix}. If you want to set a new value "
-                        f"you can use reset_parent_filesuffix=True")
-                else:
-                    self.set('parent_filesuffix', parent_filesuffix)
-
         self.filesuffix = filesuffix
-        if self.data['parent_filesuffix'] == 'cfg.PARAMS':
+        self.gdir = gdir
+        self.is_root = filesuffix == ''
+        # set if the file cannot be written to (see _get_build_param)
+        self._read_only = False
+
+        # The file to read from when a parameter is not in this file
+        if self.is_root:
+            if parent_filesuffix not in [None, 'cfg.PARAMS']:
+                raise InvalidWorkflowError(
+                    "The parent of the settings file without suffix "
+                    "(settings.yml) is always cfg.PARAMS, you provided "
+                    f"parent_filesuffix='{parent_filesuffix}'.")
+            parent_filesuffix = 'cfg.PARAMS'
+        elif parent_filesuffix == 'cfg.PARAMS':
+            raise InvalidWorkflowError(
+                f"settings{filesuffix}.yml: a settings file with a suffix "
+                "cannot have cfg.PARAMS as parent. Its parent is the "
+                "settings file without suffix (parent_filesuffix='', the "
+                "default) or another settings file with a suffix.")
+        elif parent_filesuffix == filesuffix:
+            raise InvalidWorkflowError(
+                f"settings{filesuffix}.yml cannot be its own parent.")
+
+        if 'parent_filesuffix' not in self.data:
+            # setdefault: if another process creates the file at the same
+            # time, both end up with the same parent
+            default = '' if parent_filesuffix is None else parent_filesuffix
+            try:
+                YAMLFileObject.setdefault(self, 'parent_filesuffix', default)
+            except OSError:
+                # a directory we cannot write to can still be read
+                self.data['parent_filesuffix'] = default
+
+        if self.is_root:
+            if self.data['parent_filesuffix'] != 'cfg.PARAMS':
+                raise InvalidWorkflowError(
+                    f"{gdir.rgi_id}: the parent of settings.yml should be "
+                    "cfg.PARAMS, but the file has parent_filesuffix="
+                    f"'{self.data['parent_filesuffix']}'.")
+        elif self.data['parent_filesuffix'] == 'cfg.PARAMS':
+            # Files written by development versions of OGGM (2026)
+            log.warning(f"({gdir.rgi_id}) settings{filesuffix}.yml has "
+                        "cfg.PARAMS as parent, which is no longer possible "
+                        "for a settings file with a suffix. Its parent is "
+                        "now settings.yml.")
+            try:
+                YAMLFileObject.update(self, {'parent_filesuffix': ''})
+            except OSError:
+                self.data['parent_filesuffix'] = ''
+
+        if (isinstance(parent_filesuffix, str) and
+                self.data['parent_filesuffix'] != parent_filesuffix):
+            if not reset_parent_filesuffix:
+                raise InvalidWorkflowError(
+                    f"Current parent_filesuffix="
+                    f"{self.data['parent_filesuffix']}, you provided "
+                    f"{parent_filesuffix}. If you want to set a new value "
+                    f"you can use reset_parent_filesuffix=True")
+            else:
+                YAMLFileObject.update(
+                    self, {'parent_filesuffix': parent_filesuffix})
+
+        if self.is_root:
             self.defaults = cfg.PARAMS.copy()
         else:
             self.defaults = ModelSettings(gdir,
@@ -7193,28 +7316,36 @@ class ModelSettings(YAMLFileObject):
                                           # check if parent exists
                                           allow_empty=False,
                                           always_reload_data=always_reload_data,
-                                          add_parent_values=add_parent_values,
                                           )
-        self.gdir = gdir
-        self.add_parent_values = add_parent_values
+
+    @staticmethod
+    def _check_build_params():
+        return cfg.PARAMS.get('check_settings_against_params', True)
 
     def get(self, key):
         if self.always_reload_data:
             # to be always synced, if several objects work on the same file
             self.data = self._load()
+
+        is_build_param = (key in cfg.BUILD_PARAMS and
+                          self._check_build_params())
+
         if key in self.data:
+            if is_build_param:
+                if self.is_root:
+                    return self._get_build_param(key)
+                if key in cfg.BUILD_PARAMS_GDIR:
+                    raise InvalidWorkflowError(
+                        self._refused_msg(key, in_file=True))
             return self.data[key]
 
-        # the following is for backwards compatibility
-        if self.data['parent_filesuffix'] == 'cfg.PARAMS':
+        if self.is_root:
+            # the following is for backwards compatibility
             if key in ['bias', 'melt_f', 'prcp_fac', 'temp_bias',
                        'mb_global_params', 'baseline_climate_source']:
                 # this is for backwards compatibility when mb_calib files was used
                 try:
-                    value = self.gdir.read_json('mb_calib')[key]
-                    if self.add_parent_values:
-                        value = self.setdefault(key, value)
-                    return value
+                    return self.gdir.read_json('mb_calib')[key]
                 except FileNotFoundError:
                     pass
 
@@ -7223,24 +7354,144 @@ class ModelSettings(YAMLFileObject):
                 # this is for backwards compatibility when some parameters were
                 # stored in the diagnostics
                 try:
-                    value = self.gdir.get_diagnostics()[key]
-                    if self.add_parent_values:
-                        value = self.setdefault(key, value)
-                    return value
+                    return self.gdir.get_diagnostics()[key]
                 except KeyError:
                     pass
 
+            if is_build_param:
+                return self._get_build_param(key)
+
         # We try to get the parameter from the parent
         try:
-            value = self.defaults[key]
-            # optionally add key from defaults to the settings file. Another
-            # process may have added it since we loaded the file: the value
-            # in the file wins, so that all processes use the same one
-            if self.add_parent_values:
-                value = self.setdefault(key, value)
-            return value
+            return self.defaults[key]
         except KeyError:
             raise KeyError(f"Key '{key}' not found!")
+
+    def _get_build_param(self, key):
+        """Value of a build parameter, recorded and checked (root file)."""
+        try:
+            value = cfg.PARAMS[key]
+        except KeyError:
+            raise KeyError(f"Key '{key}' not found!")
+
+        if key in self.data:
+            recorded = self.data[key]
+        elif self._read_only:
+            return value
+        else:
+            running = getattr(self.gdir, '_running_tasks', None)
+            task = running[-1] if running else ''
+            try:
+                recorded = self._record_build_param(key, value, task)
+            except OSError as err:
+                # A directory we cannot write to (read-only file system,
+                # no permission) can still be read
+                log.debug(f'({self.gdir.rgi_id}) could not record {key} in '
+                          f'settings.yml: {err}')
+                self._read_only = True
+                return value
+
+        if not _same_param_value(recorded, value):
+            raise InvalidWorkflowError(self._mismatch_msg(key, recorded,
+                                                          value))
+        return value
+
+    def _record_build_param(self, key, value, task):
+        """Write a build parameter to the file, if it is not there yet.
+
+        Returns the value which is in the file afterwards: if several
+        processes read the parameter for the first time together, the first
+        one writes and all of them get its value.
+        """
+        value = self._to_native_type(value)
+        self._check_yaml_serializable(value)
+        with self._locked():
+            self.data = self._load()
+            if key not in self.data:
+                self.data[key] = value
+                self.data.setdefault(self.first_read_key, {})[key] = task
+                self._save()
+            return self.data[key]
+
+    def _mismatch_msg(self, key, recorded, value):
+        task = self.data.get(self.first_read_key, {}).get(key)
+        if task:
+            used_by = f' (first used by the task {task})'
+            before = 'this task'
+        else:
+            used_by = ''
+            before = 'this parameter is used'
+        msg = (f"{self.gdir.rgi_id}: this glacier directory was built with "
+               f"{key}={recorded!r}{used_by}, but cfg.PARAMS['{key}'] is "
+               f"{value!r}. Set cfg.PARAMS['{key}'] = {recorded!r} to work "
+               "with this directory, or start again from a directory built "
+               f"before {before}.")
+        if key in cfg.BUILD_PARAMS_SETTINGS:
+            msg += (" To use another value in the same directory, write it "
+                    "to a settings file with a suffix "
+                    "(gdir.create_new_settings).")
+        others = []
+        for k in sorted(cfg.BUILD_PARAMS):
+            if k == key or k not in self.data or k not in cfg.PARAMS:
+                continue
+            if not _same_param_value(self.data[k], cfg.PARAMS[k]):
+                others.append(f"{k} ({self.data[k]!r}, cfg.PARAMS: "
+                              f"{cfg.PARAMS[k]!r})")
+        if others:
+            msg += (" Other recorded parameters which differ from "
+                    "cfg.PARAMS: " + ', '.join(others) + '.')
+        return msg
+
+    def _refused_msg(self, key, in_file=False):
+        if in_file:
+            msg = f"settings{self.filesuffix}.yml contains `{key}`, but "
+        else:
+            msg = f"Cannot write `{key}` to settings{self.filesuffix}.yml: "
+        msg = f"{self.gdir.rgi_id}: " + msg
+        if key == self.first_read_key:
+            return msg + "this key is managed by OGGM."
+        if key in cfg.BUILD_PARAMS_GDIR:
+            return msg + (
+                "it is a parameter the glacier directory itself is built "
+                "with (cfg.BUILD_PARAMS_GDIR). It is recorded by OGGM in "
+                "settings.yml when it is first used and cannot be changed "
+                f"afterwards. Set cfg.PARAMS['{key}'] before the task which "
+                "uses it, in a new glacier directory or one built before "
+                "this task.")
+        return msg + (
+            "it is a build parameter (cfg.BUILD_PARAMS_SETTINGS). It is "
+            "recorded by OGGM in settings.yml when it is first used and "
+            f"cannot be changed afterwards. Set cfg.PARAMS['{key}'] before "
+            "the task which uses it, or write it to a settings file with a "
+            "suffix (gdir.create_new_settings) to use another value in the "
+            "same glacier directory.")
+
+    def _refuse_build_params(self, data):
+        """Raise if ``data`` has keys which cannot be written to this file."""
+        if self.first_read_key in data:
+            raise InvalidWorkflowError(self._refused_msg(self.first_read_key))
+        if not self._check_build_params():
+            return
+        keys = [k for k in data if k in cfg.BUILD_PARAMS]
+        if not keys:
+            return
+        if self.is_root:
+            # writing the value which is recorded already changes nothing
+            self.data = self._load()
+            keys = [k for k in keys if not (
+                k in self.data and _same_param_value(self.data[k], data[k]))]
+        else:
+            keys = [k for k in keys if k in cfg.BUILD_PARAMS_GDIR]
+        if keys:
+            raise InvalidWorkflowError(self._refused_msg(keys[0]))
+
+    def update(self, data, overwrite=True):
+        self._refuse_build_params(data)
+        super(ModelSettings, self).update(data, overwrite=overwrite)
+
+    def setdefault(self, key, value):
+        self._refuse_build_params({key: value})
+        return super(ModelSettings, self).setdefault(key, value)
 
     def __repr__(self):
         return ("filesuffix: "
@@ -7325,7 +7576,9 @@ def create_new_settings(gdirs, filesuffix, data=None,
         Parameters to store in the new file.
     parent_filesuffix : str, optional
         The filesuffix of the settings file to use as a fallback when a
-        parameter is not found in this file.
+        parameter is not found in this file. Defaults to ``''``, the
+        settings file without suffix (``settings.yml``), which itself falls
+        back to ``cfg.PARAMS``.
     ignore_existing : bool
         If False (default), raises an error if the file already exists.
         If True, adds ``data`` to the existing file.
@@ -7341,5 +7594,8 @@ def create_new_settings(gdirs, filesuffix, data=None,
                                      ignore_existing=ignore_existing,
                                      overwrite=overwrite,
                                      **kwargs)
+        except InvalidWorkflowError:
+            # (a ValueError as well: the message names the glacier already)
+            raise
         except ValueError as e:
             raise ValueError(f"{gdir.rgi_id}: {e}")

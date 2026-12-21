@@ -167,6 +167,94 @@ PARAMS = ParamsLoggingDict()
 PATHS = PathOrderedDict()
 BASENAMES = DocumentedDict()
 LRUHANDLERS = ResettingOrderedDict()
+
+# The three categories of parameters. Each key of PARAMS is in exactly one
+# of them (a test checks it): when you add a parameter, decide where it
+# belongs.
+#
+# Build parameters are the ones the data in a glacier directory depends on.
+# They are recorded in the settings.yml file of the directory the first time
+# they are read, and from then on cfg.PARAMS must have the recorded value
+# (see ModelSettings in oggm/utils/_workflow.py).
+
+# Build parameters of the tasks which take no ``settings_filesuffix``
+# (directory creation, grid, DEM, centerlines, flowlines, widths). One value
+# per glacier directory.
+BUILD_PARAMS_GDIR = frozenset([
+    # directory creation
+    'map_proj', 'use_rgi_area', 'use_intersects',
+    'keep_multipolygon_outlines', 'tidewater_type', 'rgi_version',
+    # grid and DEM
+    'grid_dx_method', 'd1', 'd2', 'dmax', 'fixed_dx', 'by_bin_dx',
+    'by_bin_bins', 'border', 'clip_tidewater_border', 'topo_interp',
+    'clip_dem_to_zero', 'round_dem', 'round_smoothed_dem', 'smooth_window',
+    'distributed_inversion_min_slope',
+    # centerlines, flowlines, widths
+    'use_multiple_flowlines', 'q1', 'q2', 'rmax', 'f1', 'f2', 'a', 'b',
+    'kbuffer', 'localmax_window', 'terminus_search_percentile',
+    'terminus_search_altitude_range', 'flowline_dx', 'flowline_junction_pix',
+    'flowline_height_smooth', 'filter_min_slope',
+    'min_slope_flowline_filter', 'elevation_band_flowline_binsize',
+    'width_alt_range_thres', 'min_n_per_bin', 'base_binsize',
+    'smooth_widths_window_size',
+    # downstream line
+    'downstream_min_bottom_width', 'downstream_lambda_depth_factor',
+    'downstream_min_lambda', 'downstream_max_lambda',
+    'default_parabolic_bedshape', 'downstream_min_shape',
+])
+
+# Build parameters of the tasks which take a ``settings_filesuffix``
+# (climate, mass balance, inversion, init_present_time_glacier). One value
+# for the glacier directory, and a settings file with a suffix may set its
+# own value.
+BUILD_PARAMS_SETTINGS = frozenset([
+    # climate
+    'baseline_climate',
+    # mass balance (the first ten are massbalance.MB_GLOBAL_PARAMS)
+    'temp_default_gradient', 'temp_use_lapserates_clim', 'temp_all_solid',
+    'temp_all_liq', 'temp_melt', 'prcp_default_gradient',
+    'prcp_gradient_min_fac', 'prcp_top_reduction_zfrac',
+    'prcp_top_reduction_fac', 'prcp_top_reduction_min_zrange',
+    'use_local_prcp_factors', 'use_local_melt_f_factors', 'use_mb_profiles',
+    'geodetic_mb_period', 'melt_f_min', 'melt_f_max', 'prcp_fac_min',
+    'prcp_fac_max', 'temp_bias_min', 'temp_bias_max',
+    # inversion
+    'ice_density', 'glen_n', 'trapezoid_lambdas', 'mixed_min_shape',
+    'min_slope', 'min_slope_ice_caps', 'use_kcalving_for_inversion',
+    'inversion_calving_k', 'free_board_marine_terminating',
+    'free_board_lake_terminating',
+    # init_present_time_glacier
+    'downstream_line_shape', 'calving_line_extension',
+    'calving_front_bed_slope',
+])
+
+BUILD_PARAMS = BUILD_PARAMS_GDIR | BUILD_PARAMS_SETTINGS
+
+# All other parameters: they are not recorded and can be changed at any time.
+FREE_PARAMS = frozenset([
+    # workflow options
+    'has_internet', 'dl_cache_readonly', 'use_multiprocessing',
+    'use_mp_spawn', 'mp_processes', 'lru_maxsize', 'continue_on_error',
+    'auto_skip_task', 'task_timeout', 'use_compression',
+    'use_tar_shapefiles', 'compress_climate_netcdf', 'mpi_recv_buf_size',
+    'check_settings_against_params',
+    # parameters of the runs
+    'evolution_model', 'glen_a', 'fs', 'use_inversion_params_for_run',
+    'cfl_number', 'cfl_min_dt', 'error_when_glacier_reaches_boundaries',
+    'min_ice_thick_for_length', 'min_ice_thick_for_area',
+    'glacier_length_method', 'use_kcalving_for_run', 'calving_k',
+    'calving_use_limiter', 'store_model_geometry', 'store_output_on_error',
+    'store_fl_diagnostics', 'store_diagnostic_variables',
+    'store_fl_diagnostic_variables', 'mb_series_cache_size',
+    'mb_series_cache_max_mb', 'ref_mb_valid_window',
+    # (the hydrological year is used to label the output of the runs and
+    # for the calibration on WGMS data, nothing computed later depends on
+    # it)
+    'hydro_month_nh', 'hydro_month_sh',
+    # defaults or first guesses which a task replaces by its result, written
+    # to the settings file under the same name
+    'melt_f', 'prcp_fac', 'inversion_glen_a', 'inversion_fs',
+])
 # The glacier intersects, set with the deprecated set_intersects_db (they are
 # now an argument of init_glacier_directories). This is a dataframe and
 # not a parameter, so it is kept out of PARAMS: it can be a large, region wide
@@ -523,6 +611,8 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
 
     # Some non-trivial params
     PARAMS['continue_on_error'] = cp.as_bool('continue_on_error')
+    k = 'check_settings_against_params'
+    PARAMS[k] = cp.as_bool(k)
     PARAMS['grid_dx_method'] = cp['grid_dx_method']
     PARAMS['map_proj'] = cp['map_proj']
     PARAMS['topo_interp'] = cp['topo_interp']
@@ -604,6 +694,7 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
            'mp_processes', 'use_multiprocessing', 'clip_dem_to_zero',
            'round_dem', 'round_smoothed_dem',
            'topo_interp', 'use_compression', 'bed_shape', 'continue_on_error',
+           'check_settings_against_params',
            'use_multiple_flowlines', 'border',
            'mpi_recv_buf_size', 'map_proj', 'evolution_model',
            'hydro_month_sh', 'hydro_month_nh', 'by_bin_bins',

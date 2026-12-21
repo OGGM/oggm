@@ -7033,6 +7033,19 @@ def perturbate_mb_params(gdir, input_filesuffix='', perturbation=None,
     """
     df = gdir.read_yml('settings', filesuffix=input_filesuffix)
 
+    def _write(data):
+        # update and not a plain write of the file: it is done under the
+        # lock of the settings files, and keeps keys which another process
+        # added to the file since we read it.
+        # What belongs to the input file itself is not copied: its parent,
+        # and for settings.yml the build parameters recorded by OGGM (the
+        # output file reads them from settings.yml anyway)
+        skip = ['parent_filesuffix', ModelSettings.first_read_key]
+        if input_filesuffix == '':
+            skip += list(cfg.BUILD_PARAMS)
+        data = {k: v for k, v in data.items() if k not in skip}
+        ModelSettings(gdir, filesuffix=output_filesuffix).update(data)
+
     # Save original params if not there
     if 'bias_orig' not in df:
         for k in ['bias', 'melt_f', 'prcp_fac', 'temp_bias']:
@@ -7041,7 +7054,7 @@ def perturbate_mb_params(gdir, input_filesuffix='', perturbation=None,
     if reset_default:
         for k in ['bias', 'melt_f', 'prcp_fac', 'temp_bias']:
             df[k] = df[k + '_orig']
-        ModelSettings(gdir, filesuffix=output_filesuffix).update(df)
+        _write(df)
         return df
 
     for k, v in perturbation.items():
@@ -7052,10 +7065,7 @@ def perturbate_mb_params(gdir, input_filesuffix='', perturbation=None,
         else:
             raise InvalidParamsError(f'Perturbation not valid: {k}')
 
-    # update and not a plain write of the file: it is done under the lock of
-    # the settings files, and keeps keys which another process added to the
-    # file since we read it
-    ModelSettings(gdir, filesuffix=output_filesuffix).update(df)
+    _write(df)
     return df
 
 
