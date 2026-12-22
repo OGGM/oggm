@@ -9,6 +9,20 @@ v1.x (unreleased)
 Enhancements
 ~~~~~~~~~~~~
 
+- The ``SfcTypeTIModel`` is much faster with daily climate
+  (``climate_resolution='daily'``): 15 to 19 times on a fixed geometry
+  (e.g. a calibration), and 10 to 13 times in a dynamic run of 100 years,
+  which now takes about 7 to 9 times as long as with the
+  ``MonthlyTIModel`` (about 85 to 95 times before). The climate steps
+  between two aging dates of the buckets are computed at once, and their
+  climate is read with one call. The results are the same up to round-off
+  (at most 1e-9 kg m-2 per climate step). With monthly climate the gain is
+  small. Storing the snowline of every day (``store_snowline=True``) got
+  faster by the same factor and still adds about 40 % to the run time.
+  The new option ``store_snowline_dates`` stores it for given dates only,
+  which adds about 1 %: the snow cover is only computed for these dates
+  (:pull:`2085`).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - Optional local factors in the TI models (``MonthlyTIModel`` and
   ``DailyTIModel``, also within ``ConstantMassBalance`` and
   ``RandomMassBalance``): ``local_prcp_factors`` for the solid precipitation
@@ -55,6 +69,10 @@ Enhancements
   step. Without ``--dem-source``, the default table of the RGI version is
   used as before (``prepro_levels.DEFAULT_DEM_TABLES``), and a glacier
   missing from the table is now a clear error.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
+- The default DEM of each glacier now comes from the RGITOPO tables of
+  December 2026 (2025.4 before): 39 RGI6 glaciers and one RGI7 glacier
+  of region 19 get another DEM, mostly TanDEM-X where there was none.
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - New shop module ``oggm.shop.iceboost``: ``iceboost_to_gdir`` adds the
   IceBoost v2.0 ice thickness (and optionally its uncertainty) of a glacier
@@ -522,6 +540,32 @@ Bug fixes
   days was not a multiple of 12). Each day now gets the value of its month.
   Results of the ``DailyTIModel`` with 12 monthly values change, the
   ``MonthlyTIModel`` and single values are not affected (:pull:`2080`).
+- ``SfcTypeTIModel.reset_state`` (also called when ``melt_f``, ``prcp_fac``
+  or ``temp_bias`` are set) did not empty the stored snowlines
+  (``store_snowline=True``): the snowlines of the dates which were stored
+  before were kept, computed with the old parameters. They are now emptied
+  with the other stored values and computed again (:pull:`2085`).
+- The settings and observations files of a glacier directory
+  (``settings.yml``, ``observations.yml``) can now be written by several
+  processes at the same time. Before, a file was emptied and rewritten in
+  place without a lock: with several tasks running in parallel in one
+  glacier directory (e.g. ensemble members with
+  ``add_parent_values_to_settings=True``), a task could read a half-written
+  file and fail, ``execute_entity_task`` could wait forever for a worker
+  which had died, and values could get lost without an error. The files are
+  now written atomically (a temporary file moved in place) and changed under
+  a file lock (``.yml.lock`` in the glacier directory). The new
+  ``setdefault`` method stores a value only if the key is not in the file
+  yet, and is used when a parent value is added to a settings file. The new
+  ``update`` method stores several values with one write, and is now used
+  by the tasks which store several values at once (mass balance
+  calibration, inversion, dynamic spinup) and by ``write_to_settings``,
+  ``write_to_observations`` and ``create_new_settings``: without
+  ``overwrite``, these now write all keys or none.
+  ``GlacierDirectory.write_yml`` writes atomically as well, and
+  ``perturbate_mb_params`` now updates the settings file under the lock
+  (keys which are only in the output file are kept)
+  (:issue:`2018`, :pull:`2089`).
   By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - With multiprocessing, the worker processes did not share the lock that
   protects the downloads and the extraction of the climate files (CRU,
