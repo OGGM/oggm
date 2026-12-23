@@ -7037,14 +7037,23 @@ def perturbate_mb_params(gdir, input_filesuffix='', perturbation=None,
         # update and not a plain write of the file: it is done under the
         # lock of the settings files, and keeps keys which another process
         # added to the file since we read it.
-        # What belongs to the input file itself is not copied: its parent,
-        # and for settings.yml the build parameters recorded by OGGM (the
-        # output file reads them from settings.yml anyway)
+        # For settings.yml as input, the build parameters recorded by OGGM
+        # are not copied (the output file reads them from settings.yml
+        # anyway)
         skip = ['parent_filesuffix', ModelSettings.first_read_key]
         if input_filesuffix == '':
             skip += list(cfg.BUILD_PARAMS)
+        # Another output file gets the parent of the input file, to read
+        # the same values as the input for everything which is not copied
+        parent = None
+        if '' not in [input_filesuffix, output_filesuffix]:
+            parent = data.get('parent_filesuffix')
+            if parent in ['cfg.PARAMS', output_filesuffix]:
+                parent = None
         data = {k: v for k, v in data.items() if k not in skip}
-        ModelSettings(gdir, filesuffix=output_filesuffix).update(data)
+        ModelSettings(gdir, filesuffix=output_filesuffix,
+                      parent_filesuffix=parent,
+                      reset_parent_filesuffix=True).update(data)
 
     # Save original params if not there
     if 'bias_orig' not in df:

@@ -183,7 +183,7 @@ LRUHANDLERS = ResettingOrderedDict()
 BUILD_PARAMS_GDIR = frozenset([
     # directory creation
     'map_proj', 'use_rgi_area', 'use_intersects',
-    'keep_multipolygon_outlines', 'tidewater_type', 'rgi_version',
+    'keep_multipolygon_outlines', 'tidewater_type',
     # grid and DEM
     'grid_dx_method', 'd1', 'd2', 'dmax', 'fixed_dx', 'by_bin_dx',
     'by_bin_bins', 'border', 'clip_tidewater_border', 'topo_interp',
@@ -247,6 +247,8 @@ FREE_PARAMS = frozenset([
     'store_fl_diagnostics', 'store_diagnostic_variables',
     'store_fl_diagnostic_variables', 'mb_series_cache_size',
     'mb_series_cache_max_mb', 'ref_mb_valid_window',
+    # (a glacier directory knows its own version: gdir.rgi_version)
+    'rgi_version',
     # (the hydrological year is used to label the output of the runs and
     # for the calibration on WGMS data, nothing computed later depends on
     # it)

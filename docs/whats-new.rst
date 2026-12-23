@@ -711,7 +711,9 @@ Breaking changes
 
 - A glacier directory now remembers the parameters it was built with, and
   OGGM raises an error instead of silently continuing with other values
-  (:issue:`2018`). See :ref:`parameters` for the details.
+  (:issue:`2018`). See :ref:`parameters` for the details. This applies to
+  the glacier directories created from now on: existing ones have no
+  record and behave as before.
   ``cfg.PARAMS['check_settings_against_params'] = False`` switches the
     recording and the checks off.
   By `Fabien Maussion <https://github.com/fmaussion>`_

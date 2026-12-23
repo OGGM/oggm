@@ -80,7 +80,8 @@ from oggm.utils._downloads import (get_demo_file, get_wgms_files,
                                    get_rgi_glacier_entities)
 import oggm.utils.transcoder as transcoder
 from oggm import cfg
-from oggm.exceptions import InvalidParamsError, InvalidWorkflowError
+from oggm.exceptions import (InvalidParamsError, InvalidWorkflowError,
+                             BuildParamsMismatchError)
 
 
 def _get_xr_cftime_kwargs():
@@ -571,7 +572,8 @@ class entity_task(object):
                     self.log.error('%s occurred during task %s on %s: %s',
                                    type(err).__name__, task_name,
                                    gdir.rgi_id, str(err))
-                if not continue_on_error:
+                if (not continue_on_error or
+                        isinstance(err, BuildParamsMismatchError)):
                     raise
 
                 if self.fallback is not None:
@@ -3733,6 +3735,7 @@ class GlacierDirectory(object):
         if (reset or from_tar) and os.path.exists(self.dir):
             shutil.rmtree(self.dir)
 
+        is_new = not (os.path.isdir(self.dir) and os.listdir(self.dir))
         if from_tar:
             if from_tar is True:
                 from_tar = self.dir + '.tar.gz'
@@ -3746,6 +3749,10 @@ class GlacierDirectory(object):
 
         # define the initial settings for this gdir
         self._running_tasks = []
+        if is_new and write_shp:
+            # The build parameters are recorded in the directories which
+            # are new, and therefore have a complete record
+            ModelSettings(self)._start_recording()
         self._settings_filesuffix = settings_filesuffix
         self.settings = self._get_settings_class(
             filesuffix=settings_filesuffix)
@@ -3922,9 +3929,6 @@ class GlacierDirectory(object):
         if write_shp:
             # Write shapefile
             self._reproject_and_write_shapefile(rgi_entity, intersects)
-            # Nothing reads the RGI version from the settings later on:
-            # this read records which one the directory was created with
-            self.settings['rgi_version']
 
         # Optimization
         self._mbdf = None
@@ -7312,16 +7316,36 @@ class ModelSettings(YAMLFileObject):
         if self.is_root:
             self.defaults = cfg.PARAMS.copy()
         else:
+            parent = self.data['parent_filesuffix']
             self.defaults = ModelSettings(gdir,
-                                          filesuffix=self.data['parent_filesuffix'],
-                                          # check if parent exists
-                                          allow_empty=False,
+                                          filesuffix=parent,
+                                          # check if the parent exists.
+                                          # settings.yml is created when
+                                          # needed, like everywhere else
+                                          allow_empty=parent == '',
                                           always_reload_data=always_reload_data,
                                           )
 
-    @staticmethod
-    def _check_build_params():
-        return cfg.PARAMS.get('check_settings_against_params', True)
+    def _start_recording(self):
+        """Mark settings.yml: the build parameters are recorded from now on.
+
+        Called when a glacier directory is created. In a directory without
+        this mark (built by an earlier OGGM version, or with the recording
+        switched off) nothing is recorded or checked: a record started
+        later would contain the current values of cfg.PARAMS, not the ones
+        the directory was built with.
+        """
+        if cfg.PARAMS.get('check_settings_against_params', True):
+            YAMLFileObject.setdefault(self, self.first_read_key, {})
+
+    def _check_build_params(self):
+        """Are the build parameters recorded and checked here?"""
+        if not cfg.PARAMS.get('check_settings_against_params', True):
+            return False
+        root = self
+        while not root.is_root:
+            root = root.defaults
+        return self.first_read_key in root.data
 
     def get(self, key):
         if self.always_reload_data:
@@ -7393,8 +7417,8 @@ class ModelSettings(YAMLFileObject):
                 return value
 
         if not _same_param_value(recorded, value):
-            raise InvalidWorkflowError(self._mismatch_msg(key, recorded,
-                                                          value))
+            raise BuildParamsMismatchError(self._mismatch_msg(key, recorded,
+                                                              value))
         return value
 
     def _record_build_param(self, key, value, task):

@@ -156,7 +156,12 @@ Good to know:
   ``prepro_border=160`` while ``cfg.PARAMS['border']`` is still 80. Nothing
   is computed with the wrong value, but ``cfg.PARAMS`` is not a description
   of your directories: ``settings.yml`` is;
-- glacier directories built with earlier OGGM versions have nothing
-  recorded. For them, the first use records the value of ``cfg.PARAMS``;
+- the parameters are recorded in the glacier directories created with
+  this mechanism, from the start. In directories built with earlier OGGM
+  versions (or with the recording switched off) nothing is recorded and
+  nothing is checked, as before: OGGM cannot know what they were built
+  with;
+- the error is raised also with ``cfg.PARAMS['continue_on_error']``: a
+  wrong parameter is an error of the script, not of a glacier;
 - ``cfg.PARAMS['check_settings_against_params'] = False`` switches the
   recording and the checks off.

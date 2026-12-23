@@ -6,6 +6,14 @@ class InvalidWorkflowError(ValueError):
     pass
 
 
+class BuildParamsMismatchError(InvalidWorkflowError):
+    """cfg.PARAMS differs from what the glacier directory was built with.
+
+    This is an error of the script and not of the glacier: entity tasks
+    raise it also with ``continue_on_error``.
+    """
+
+
 class MassBalanceCalibrationError(RuntimeError):
     pass
 

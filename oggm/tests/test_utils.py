@@ -1781,9 +1781,10 @@ class TestSettingsBuildParams:
         # creating the directory reads some parameters
         data = gdir.read_yml('settings')
         assert data['parent_filesuffix'] == 'cfg.PARAMS'
-        assert data['rgi_version'] == cfg.PARAMS['rgi_version']
         assert data['use_intersects'] is False
-        assert data[fr]['rgi_version'] == ''
+        assert data[fr]['use_intersects'] == ''
+        # the version of the outlines is a property of the directory
+        assert 'rgi_version' not in data
         assert 'temp_melt' not in data
 
         # the first read records, outside of a task without task name
@@ -1865,12 +1866,38 @@ class TestSettingsBuildParams:
         gdir.settings['temp_melt'] = 0
         cfg.PARAMS['temp_melt'] = 1
         assert gdir.settings['temp_melt'] == 0
-        # and with the switch on, they count as recorded
+        # A directory created without the recording stays without it, also
+        # with the switch on: a record started now could contain other
+        # values than the ones the directory was built with
         cfg.PARAMS['check_settings_against_params'] = True
-        with pytest.raises(InvalidWorkflowError):
-            gdir.settings['temp_melt']
-        cfg.PARAMS['temp_melt'] = 0
+        cfg.PARAMS['border'] = 123
+        gdir = oggm.GlacierDirectory(self.entity, base_dir=self.testdir)
         assert gdir.settings['temp_melt'] == 0
+        assert gdir.settings['border'] == 123
+        cfg.PARAMS['border'] = 80
+        gdir = oggm.GlacierDirectory(self.entity, base_dir=self.testdir)
+        assert gdir.settings['border'] == 80
+        assert gdir.read_yml('settings') == {'parent_filesuffix':
+                                             'cfg.PARAMS', 'temp_melt': 0}
+        # same for a directory of an earlier OGGM version (no settings.yml)
+        os.remove(gdir.get_filepath('settings'))
+        gdir = oggm.GlacierDirectory(self.entity, base_dir=self.testdir)
+        assert gdir.settings['border'] == 80
+        assert gdir.read_yml('settings') == {'parent_filesuffix':
+                                             'cfg.PARAMS'}
+
+    def test_mismatch_raises_with_continue_on_error(self):
+        from oggm.exceptions import BuildParamsMismatchError
+        gdir = self._new_gdir()
+        _task_reading_settings(gdir, keys=['temp_melt'])
+        cfg.PARAMS['continue_on_error'] = True
+        # errors of a glacier are caught
+        assert _task_reading_settings(gdir, keys=['not_a_key']) is None
+        # the wrong parameter for this directory is not
+        cfg.PARAMS['temp_melt'] = 0
+        with pytest.raises(BuildParamsMismatchError,
+                           match='built with temp_melt'):
+            _task_reading_settings(gdir, keys=['temp_melt'])
 
     def test_refused_writes(self):
         gdir = self._new_gdir()
@@ -1947,6 +1974,53 @@ class TestSettingsBuildParams:
         gdir.settings_filesuffix = ''
         gdir.settings['border'] = 20
         assert gdir.settings['border'] == 20
+
+    def test_new_gdir_with_settings_filesuffix(self):
+        # the settings file of a new directory can have a suffix:
+        # settings.yml, its parent, is created with it
+        gdir = oggm.GlacierDirectory(self.entity, base_dir=self.testdir,
+                                     settings_filesuffix='_x')
+        assert gdir.settings.filesuffix == '_x'
+        assert gdir.settings.data['parent_filesuffix'] == ''
+        assert os.path.exists(gdir.get_filepath('settings'))
+        assert gdir.settings['border'] == cfg.PARAMS['border']
+        # but a parent with a suffix has to exist
+        with pytest.raises(FileNotFoundError):
+            utils.ModelSettings(gdir, filesuffix='_y',
+                                parent_filesuffix='_typo')
+
+    def test_perturbate_mb_params_keeps_the_parent(self):
+        from oggm.core.massbalance import perturbate_mb_params
+        gdir = self._new_gdir()
+        calib = {'bias': 0, 'melt_f': 5., 'prcp_fac': 2., 'temp_bias': 0.}
+        gdir.create_new_settings('_b', data={'prcp_fac_min': 0.5})
+        gdir.create_new_settings('_a', parent_filesuffix='_b', data=calib)
+
+        perturbate_mb_params(gdir, input_filesuffix='_a',
+                             output_filesuffix='_c',
+                             perturbation={'melt_f': 1.})
+        s = utils.ModelSettings(gdir, filesuffix='_c')
+        assert s.data['parent_filesuffix'] == '_b'
+        assert s['prcp_fac_min'] == 0.5
+        assert s['melt_f'] == 6.
+        # in place: nothing changes for the parent
+        perturbate_mb_params(gdir, input_filesuffix='_a',
+                             output_filesuffix='_a',
+                             perturbation={'melt_f': 2.})
+        s = utils.ModelSettings(gdir, filesuffix='_a')
+        assert s.data['parent_filesuffix'] == '_b'
+        assert s['melt_f'] == 7.
+
+        # from settings.yml: the parent is settings.yml and the recorded
+        # build parameters are not copied
+        gdir.settings.update(calib)
+        assert gdir.settings['temp_melt'] == cfg.PARAMS['temp_melt']
+        perturbate_mb_params(gdir, output_filesuffix='_d',
+                             perturbation={'melt_f': 1.})
+        s = utils.ModelSettings(gdir, filesuffix='_d')
+        assert s.data['parent_filesuffix'] == ''
+        assert 'temp_melt' not in s.data
+        assert s['melt_f'] == 6.
 
     def test_chain(self):
         gdir = self._new_gdir()
