@@ -590,8 +590,8 @@ def mass_conservation_inversion(gdir, settings_filesuffix='',
 
     if write:
         gdir.write_store(cls, 'inversion_output', filesuffix=output_filesuffix)
-        gdir.settings['inversion_glen_a'] = glen_a
-        gdir.settings['inversion_fs'] = fs
+        gdir.settings.update({'inversion_glen_a': glen_a,
+                              'inversion_fs': fs})
 
         # this is only for backwards compatibility
         if settings_filesuffix == '':
@@ -1308,9 +1308,8 @@ def find_inversion_calving_from_any_mb(gdir, settings_filesuffix='',
         odf['calving_front_free_board'] = out['free_board']
         odf['calving_front_thick'] = out['thick']
         odf['calving_front_width'] = out['width']
+        gdir.settings.update(odf)
         for k, v in odf.items():
-            gdir.settings[k] = v
-
             # this is only for backwards compatibility
             if settings_filesuffix == '':
                 gdir.add_to_diagnostics(k, v)
@@ -1369,9 +1368,8 @@ def find_inversion_calving_from_any_mb(gdir, settings_filesuffix='',
     odf['calving_front_free_board'] = out['free_board']
     odf['calving_front_thick'] = out['thick']
     odf['calving_front_width'] = out['width']
+    gdir.settings.update(odf)
     for k, v in odf.items():
-        gdir.settings[k] = v
-
         # this is only for backwards compatibility
         if settings_filesuffix == '':
             gdir.add_to_diagnostics(k, v)

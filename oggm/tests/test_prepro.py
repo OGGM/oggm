@@ -242,7 +242,8 @@ class TestGIS:
         err_msg_with_id = ('BESTDEM is not available for the glacier '
                            'RGI50-11.00897 with border 20')
         with pytest.raises(InvalidWorkflowError, match=err_msg_with_id):
-            gis.check_dem_source('BESTDEM', gdir.extent_ll, rgi_id=gdir.rgi_id)
+            gis.check_dem_source('BESTDEM', gdir.extent_ll, rgi_id=gdir.rgi_id,
+                                 border=gdir.settings['border'])
         err_msg_without_id = ('BESTDEM is not available for the grid extent '
                               'of longitudes ')
         with pytest.raises(InvalidWorkflowError, match=err_msg_without_id):

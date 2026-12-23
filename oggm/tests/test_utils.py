@@ -72,6 +72,19 @@ def _read_prcp_fac(gdir):
     return gdir.settings['prcp_fac']
 
 
+def _write_settings_keys(gdir, prefix='', n=10):
+    # module-level so it can be pickled and sent to multiprocessing workers
+    for i in range(n):
+        gdir.settings[f'{prefix}_{i}'] = i
+
+
+def _read_settings_keys(gdir, settings_filesuffix='', keys=None):
+    # module-level so it can be pickled and sent to multiprocessing workers
+    # (the entity_task decorator sets the filesuffix the same way)
+    gdir.settings_filesuffix = settings_filesuffix
+    return [gdir.settings[k] for k in keys]
+
+
 def _download_lock_type(gdir):
     # module-level so it can be pickled and sent to multiprocessing workers
     return type(utils.get_lock()).__name__
@@ -1494,6 +1507,155 @@ class TestWorkflowTools:
 
         # set prcp_fac back for other tests
         gdir.settings['prcp_fac'] = orig_prcp_fac
+
+    def test_settings_setdefault(self):
+        gdir = self.hef_gdir
+        fp = gdir.get_filepath('settings')
+        with open(fp) as f:
+            orig = f.read()
+        try:
+            settings = utils.ModelSettings(gdir)
+            # a new key is stored, an existing one is kept
+            assert settings.setdefault('new_key', 1) == 1
+            assert settings.setdefault('new_key', 2) == 1
+            assert gdir.read_yml('settings')['new_key'] == 1
+            # the value in the file wins, also if another object wrote it
+            utils.ModelSettings(gdir)['other_key'] = 'a'
+            assert settings.setdefault('other_key', 'b') == 'a'
+            # no temporary files are left behind
+            assert not [fn for fn in os.listdir(gdir.dir)
+                        if fn.endswith('.tmp')]
+        finally:
+            with open(fp, 'w') as f:
+                f.write(orig)
+
+    def test_settings_update_and_write_yml(self):
+        gdir = self.hef_gdir
+        fp = gdir.get_filepath('settings')
+        with open(fp) as f:
+            orig = f.read()
+        orig_data = gdir.read_yml('settings')
+        try:
+            settings = utils.ModelSettings(gdir)
+            # a key which another object adds in the meantime is kept
+            utils.ModelSettings(gdir)['other_key'] = 'a'
+            settings.update({'key_1': 1, 'key_2': np.float64(2.5)})
+            data = gdir.read_yml('settings')
+            assert data['key_1'] == 1
+            assert data['key_2'] == 2.5
+            assert data['other_key'] == 'a'
+            for k, v in orig_data.items():
+                assert data[k] == v
+
+            # without overwrite: all keys are written or none
+            with pytest.raises(ValueError,
+                               match='key_1 present in settings.yml'):
+                gdir.write_to_settings({'key_3': 3, 'key_1': 0})
+            data = gdir.read_yml('settings')
+            assert 'key_3' not in data
+            assert data['key_1'] == 1
+            gdir.write_to_settings({'key_3': 3, 'key_1': 0}, overwrite=True)
+            data = gdir.read_yml('settings')
+            assert data['key_3'] == 3
+            assert data['key_1'] == 0
+
+            # write_yml replaces the whole file
+            gdir.write_yml({'only_key': 1}, 'settings', filesuffix='_new')
+            assert gdir.read_yml('settings', filesuffix='_new') == {
+                'only_key': 1}
+            gdir.write_yml({'other': 2}, 'settings', filesuffix='_new')
+            assert gdir.read_yml('settings', filesuffix='_new') == {'other': 2}
+
+            # no temporary files are left behind
+            assert not [fn for fn in os.listdir(gdir.dir)
+                        if fn.endswith('.tmp')]
+        finally:
+            fp_new = gdir.get_filepath('settings', filesuffix='_new')
+            if os.path.exists(fp_new):
+                os.remove(fp_new)
+            with open(fp, 'w') as f:
+                f.write(orig)
+
+    def test_settings_parallel_writes(self):
+        # several processes write different keys to the same settings file:
+        # no process may read a half-written file, and no key may get lost
+        gdir = self.hef_gdir
+        fp = gdir.get_filepath('settings')
+        with open(fp) as f:
+            orig = f.read()
+        orig_data = gdir.read_yml('settings')
+
+        cfg.PARAMS['use_multiprocessing'] = True
+        cfg.PARAMS['mp_processes'] = 4
+        cfg.PARAMS['use_mp_spawn'] = False
+
+        n_tasks, n_keys = 8, 10
+        try:
+            todo = [(gdir, dict(prefix=f'p{i}')) for i in range(n_tasks)]
+            workflow.execute_entity_task(_write_settings_keys, todo,
+                                         n=n_keys)
+            data = gdir.read_yml('settings')
+            for i in range(n_tasks):
+                for j in range(n_keys):
+                    assert data[f'p{i}_{j}'] == j
+            # what was in the file before is still there
+            for k, v in orig_data.items():
+                assert data[k] == v
+        finally:
+            with open(fp, 'w') as f:
+                f.write(orig)
+
+    def test_settings_parallel_reads_with_parent_values(self):
+        # ensemble members in one gdir, each with its own settings file and
+        # settings.yml as parent. With add_parent_values_to_settings a read
+        # stores the value in settings.yml and in the file of the member, so
+        # that all members write to settings.yml at the same time
+        gdir = self.hef_gdir
+        fp = gdir.get_filepath('settings')
+        with open(fp) as f:
+            orig = f.read()
+        orig_data = gdir.read_yml('settings')
+
+        cfg.PARAMS['use_multiprocessing'] = True
+        cfg.PARAMS['mp_processes'] = 4
+        cfg.PARAMS['use_mp_spawn'] = False
+
+        keys = ['cfl_number', 'cfl_min_dt', 'glen_n', 'ice_density',
+                'temp_melt', 'temp_all_liq', 'temp_all_solid',
+                'min_ice_thick_for_length', 'evolution_model',
+                'store_model_geometry']
+        for k in keys:
+            assert k not in orig_data
+        expected = [cfg.PARAMS[k] for k in keys]
+        suffixes = [f'_member{i}' for i in range(8)]
+        try:
+            for i, s in enumerate(suffixes):
+                gdir.create_new_settings(filesuffix=s, parent_filesuffix='',
+                                         data={'melt_f': float(i)})
+            gdir.add_parent_values_to_settings = True
+            todo = [(gdir, dict(settings_filesuffix=s)) for s in suffixes]
+            out = workflow.execute_entity_task(_read_settings_keys, todo,
+                                               keys=keys)
+            assert out == [expected] * len(suffixes)
+
+            # all values are recorded, and nothing else got lost
+            data = gdir.read_yml('settings')
+            assert [data[k] for k in keys] == expected
+            for k, v in orig_data.items():
+                assert data[k] == v
+            for i, s in enumerate(suffixes):
+                data = gdir.read_yml('settings', filesuffix=s)
+                assert [data[k] for k in keys] == expected
+                assert data['melt_f'] == float(i)
+                assert data['parent_filesuffix'] == ''
+        finally:
+            gdir.add_parent_values_to_settings = False
+            for s in suffixes:
+                fp_s = gdir.get_filepath('settings', filesuffix=s)
+                if os.path.exists(fp_s):
+                    os.remove(fp_s)
+            with open(fp, 'w') as f:
+                f.write(orig)
 
     def test_pool_workers_share_the_download_lock(self):
         # the workers must use the lock of the pool's manager, not one of

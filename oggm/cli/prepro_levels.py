@@ -61,11 +61,12 @@ _HALF_LEVELS = {'3a': 3, '4a': 4}
 
 # The DEM of each glacier when no dem_source is given: the decision tables of
 # RGITOPO (one row per glacier: rgi_id, dem_source)
-_RGITOPO_URL = 'https://cluster.klima.uni-bremen.de/~oggm/gdirs/oggm_v1.6/rgitopo/2025.4/'
+_RGITOPO_URL = ('https://cluster.klima.uni-bremen.de/~oggm/gdirs/oggm_v1.7/'
+                '2026.11/rgitopo/_dem_choice/')
 DEFAULT_DEM_TABLES = {
-    '62': _RGITOPO_URL + 'chosen_dem_RGI62_20251029.csv',
-    '70G': _RGITOPO_URL + 'chosen_dem_RGI70G_20251029.csv',
-    '70C': _RGITOPO_URL + 'chosen_dem_RGI70C_20251029.csv',
+    '62': _RGITOPO_URL + 'chosen_dem_RGI62_20261211.csv',
+    '70G': _RGITOPO_URL + 'chosen_dem_RGI70G_20261211.csv',
+    '70C': _RGITOPO_URL + 'chosen_dem_RGI70C_20261211.csv',
 }
 
 
@@ -494,7 +495,7 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
         processed has to be in it.
         default is the current default lookup table of the RGI version
         (`DEFAULT_DEM_TABLES`), found at
-        https://cluster.klima.uni-bremen.de/~oggm/gdirs/oggm_v1.6/rgitopo/2025.4/
+        https://cluster.klima.uni-bremen.de/~oggm/gdirs/oggm_v1.7/2026.11/rgitopo/_dem_choice/
     working_dir : str
         path to the OGGM working directory
     params_file : str

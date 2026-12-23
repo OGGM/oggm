@@ -532,9 +532,11 @@ def _filter_lines_slope(lines, heads, topo, gdir, min_slope):
     (lines, heads) a list of the new lines and corresponding heads
     """
 
-    dx_cls = cfg.PARAMS['flowline_dx']
-    lid = int(cfg.PARAMS['flowline_junction_pix'])
-    sw = cfg.PARAMS['flowline_height_smooth']
+    settings = gdir.settings
+
+    dx_cls = settings['flowline_dx']
+    lid = int(settings['flowline_junction_pix'])
+    sw = settings['flowline_height_smooth']
 
     # Bilinear interpolation
     # Geometries coordinates are in "pixel centered" convention, i.e
@@ -692,7 +694,7 @@ def line_inflows(line, keep=True):
     return out
 
 
-def _make_costgrid(mask, ext, z):
+def _make_costgrid(mask, ext, z, settings):
     """Computes a costgrid following Kienholz et al. (2014) Eq. (2)
 
     Parameters
@@ -703,6 +705,8 @@ def _make_costgrid(mask, ext, z):
         The glacier boundaries' mask.
     z : numpy.array
         The terrain height.
+    settings : dict-like
+        The glacier settings (gdir.settings).
 
     Returns
     -------
@@ -715,8 +719,8 @@ def _make_costgrid(mask, ext, z):
     dmax = np.nanmax(dis)
     zmax = np.nanmax(z)
     zmin = np.nanmin(z)
-    cost = ((dmax - dis) / dmax * cfg.PARAMS['f1']) ** cfg.PARAMS['a'] + \
-           ((z - zmin) / (zmax - zmin) * cfg.PARAMS['f2']) ** cfg.PARAMS['b']
+    cost = ((dmax - dis) / dmax * settings['f1']) ** settings['a'] + \
+           ((z - zmin) / (zmax - zmin) * settings['f2']) ** settings['b']
 
     # This is new: we make the cost to go over boundaries
     # arbitrary high to avoid the lines to jump over adjacent boundaries
@@ -731,8 +735,10 @@ def _get_terminus_coord(gdir, ext_yx, zoutline):
      There is a special case for marine terminating glaciers/
      """
 
-    perc = cfg.PARAMS['terminus_search_percentile']
-    deltah = cfg.PARAMS['terminus_search_altitude_range']
+    settings = gdir.settings
+
+    perc = settings['terminus_search_percentile']
+    deltah = settings['terminus_search_altitude_range']
 
     if gdir.is_tidewater and (perc > 0):
         # There is calving
@@ -786,8 +792,10 @@ def _normalize(n):
 def _get_centerlines_heads(gdir, ext_yx, zoutline, single_fl,
                            glacier_mask, topo, geom, poly_pix):
 
+    settings = gdir.settings
+
     # Size of the half window to use to look for local maximas
-    maxorder = np.rint(cfg.PARAMS['localmax_window'] / gdir.grid.dx)
+    maxorder = np.rint(settings['localmax_window'] / gdir.grid.dx)
     maxorder = utils.clip_scalar(maxorder, 5., np.rint((len(zoutline) / 5.)))
     heads_idx = scipy.signal.argrelmax(zoutline, mode='wrap',
                                        order=int(maxorder))
@@ -810,11 +818,11 @@ def _get_centerlines_heads(gdir, ext_yx, zoutline, single_fl,
                                               heads[1, :])]
 
     # get radius of the buffer according to Kienholz eq. (1)
-    radius = cfg.PARAMS['q1'] * geom['polygon_area'] + cfg.PARAMS['q2']
-    radius = utils.clip_scalar(radius, 0, cfg.PARAMS['rmax'])
+    radius = settings['q1'] * geom['polygon_area'] + settings['q2']
+    radius = utils.clip_scalar(radius, 0, settings['rmax'])
     radius /= gdir.grid.dx  # in raster coordinates
     # Plus our criteria, quite useful to remove short lines:
-    radius += cfg.PARAMS['flowline_junction_pix'] * cfg.PARAMS['flowline_dx']
+    radius += settings['flowline_junction_pix'] * settings['flowline_dx']
     log.debug('(%s) radius in raster coordinates: %.2f',
               gdir.rgi_id, radius)
 
@@ -903,16 +911,17 @@ def compute_centerlines(gdir, heads=None):
     """
 
     # Params
-    single_fl = not cfg.PARAMS['use_multiple_flowlines']
-    do_filter_slope = cfg.PARAMS['filter_min_slope']
+    settings = gdir.settings
+    single_fl = not settings['use_multiple_flowlines']
+    do_filter_slope = settings['filter_min_slope']
     min_slope = 'min_slope_ice_caps' if gdir.is_icecap else 'min_slope'
-    min_slope = np.deg2rad(cfg.PARAMS[min_slope])
+    min_slope = np.deg2rad(settings[min_slope])
 
     # Force single flowline for ice caps
     if gdir.is_icecap:
         single_fl = True
 
-    if 'force_one_flowline' in cfg.PARAMS:
+    if 'force_one_flowline' in cfg.PARAMS:  # check the user's config
         raise InvalidParamsError('`force_one_flowline` is deprecated')
 
     # open
@@ -938,7 +947,8 @@ def compute_centerlines(gdir, heads=None):
                                        glacier_mask, topo, geom, poly_pix)
 
     # Cost array
-    costgrid = _make_costgrid(glacier_mask, glacier_ext, topo)
+    costgrid = _make_costgrid(glacier_mask, glacier_ext, topo,
+                              gdir.settings)
 
     # Terminus
     t_coord = _get_terminus_coord(gdir, ext_yx, zoutline)
@@ -952,10 +962,10 @@ def compute_centerlines(gdir, heads=None):
     log.debug('(%s) computed the routes', gdir.rgi_id)
 
     # Filter the shortest lines out
-    dx_cls = cfg.PARAMS['flowline_dx']
-    radius = cfg.PARAMS['flowline_junction_pix'] * dx_cls
+    dx_cls = settings['flowline_dx']
+    radius = settings['flowline_junction_pix'] * dx_cls
     radius += 6 * dx_cls
-    olines, oheads = _filter_lines(lines, heads, cfg.PARAMS['kbuffer'], radius)
+    olines, oheads = _filter_lines(lines, heads, settings['kbuffer'], radius)
     log.debug('(%s) number of heads after lines filter: %d',
               gdir.rgi_id, len(olines))
 
@@ -1123,6 +1133,8 @@ class HashablePoint(shpg.Point):
 def _parabolic_bed_from_topo(gdir, idl, interpolator):
     """this returns the parabolic bedshape for all points on idl"""
 
+    settings = gdir.settings
+
     # Volume area scaling formula for the probable ice thickness
     h_mean = 0.034 * gdir.rgi_area_km2**0.375 * 1000
     gnx, gny = gdir.grid.nx, gdir.grid.ny
@@ -1240,7 +1252,7 @@ def _parabolic_bed_from_topo(gdir, idl, interpolator):
     bed = bed / gdir.grid.dx**2
 
     # interpolation, filling the gaps
-    default = cfg.PARAMS['default_parabolic_bedshape']
+    default = settings['default_parabolic_bedshape']
     bed_int = interp_nans(bed, default=default)
     default = 100.  # assume a default terrain height of 100 m if all nan
     terrain_heights = interp_nans(terrain_heights, default=default)
@@ -1248,7 +1260,7 @@ def _parabolic_bed_from_topo(gdir, idl, interpolator):
     # We forbid super small shapes (important! This can lead to huge volumes)
     # Sometimes the parabola fits in flat areas are very good, implying very
     # flat parabolas.
-    bed_int = utils.clip_min(bed_int, cfg.PARAMS['downstream_min_shape'])
+    bed_int = utils.clip_min(bed_int, settings['downstream_min_shape'])
 
     # Smoothing
     bed_ma = pd.Series(bed_int)
@@ -1304,12 +1316,12 @@ def compute_downstream_bedshape(gdir):
     """The bedshape obtained by fitting a parabola to the line's normals.
     Further a trapezoidal shape is fitted to match the surface width and the
     cross section area of the parabola at a given ice thickness
-    (cfg.PARAMS['downstream_lambda_depth_factor'] times the volume-area
+    (gdir.settings['downstream_lambda_depth_factor'] times the volume-area
     scaling mean thickness of the glacier), with lambdas clipped to
-    cfg.PARAMS['downstream_min_lambda'] and
-    cfg.PARAMS['downstream_max_lambda']. Which downstream shape (parabola or
+    gdir.settings['downstream_min_lambda'] and
+    gdir.settings['downstream_max_lambda']. Which downstream shape (parabola or
     trapezoidal) is used by the later call to init_present_day_glacier can be
-    selected with cfg.PARAMS['downstream_line_shape'].
+    selected with gdir.settings['downstream_line_shape'].
 
     Also computes the downstream's altitude.
 
@@ -1318,6 +1330,8 @@ def compute_downstream_bedshape(gdir):
     gdir : :py:class:`oggm.GlacierDirectory`
         where to write the data
     """
+
+    settings = gdir.settings
 
     # For tidewater glaciers no need for all this
     if gdir.is_tidewater:
@@ -1347,18 +1361,18 @@ def compute_downstream_bedshape(gdir):
     assert len(hgts) >= 5, 'len(hgts) >= 5'
 
     # If smoothing, this is the moment
-    hgts = gaussian_filter1d(hgts, cfg.PARAMS['flowline_height_smooth'])
+    hgts = gaussian_filter1d(hgts, settings['flowline_height_smooth'])
 
     # calculate bottom width of trapezoidal shapes
     # matched at the thickness of a glacier advancing in its valley
     h_vas = 0.034 * gdir.rgi_area_km2**0.375 * 1000
     depths = (np.ones(len(bs)) * h_vas *
-              cfg.PARAMS['downstream_lambda_depth_factor'])
+              settings['downstream_lambda_depth_factor'])
     lambdas = _trapezoidal_lambdas_from_parabola(
-        depths, bs, cfg.PARAMS['downstream_min_lambda'],
-        cfg.PARAMS['downstream_max_lambda'])
+        depths, bs, settings['downstream_min_lambda'],
+        settings['downstream_max_lambda'])
     assert np.all(np.isfinite(lambdas)), 'np.all(np.isfinite(lambdas))'
-    w0_min = cfg.PARAMS['downstream_min_bottom_width']
+    w0_min = settings['downstream_min_bottom_width']
     w0s = _trapezoidal_bottom_width_from_terrain_cross_section_area(
         depths, bs, lambdas, w0_min)
     assert len(w0s) == cl.nx, 'len(w0s) == cl.nx'
@@ -1526,12 +1540,12 @@ def _filter_small_slopes(hgt, dx, min_slope):
     return out
 
 
-def _filter_for_altitude_range(widths, wlines, topo):
+def _filter_for_altitude_range(widths, wlines, topo, settings):
     """Some width lines have unrealistic length and go over the whole
     glacier. Filter them out."""
 
     # altitude range threshold (if range over the line > threshold, filter it)
-    alt_range_th = cfg.PARAMS['width_alt_range_thres']
+    alt_range_th = settings['width_alt_range_thres']
 
     while True:
         out_width = widths.copy()
@@ -1630,7 +1644,8 @@ def catchment_area(gdir):
         return
 
     # Cost array
-    costgrid = _make_costgrid(glacier_mask, glacier_ext, topo)
+    costgrid = _make_costgrid(glacier_mask, glacier_ext, topo,
+                              gdir.settings)
 
     # Initialise costgrid and the "catching" dict
     cost_factor = 0.  # Make it cheap
@@ -1771,15 +1786,17 @@ def initialize_flowlines(gdir):
         where to write the data
     """
 
+    settings = gdir.settings
+
     # variables
     cls = gdir.read_store('centerlines')
 
     # Initialise the flowlines
-    dx = cfg.PARAMS['flowline_dx']
-    do_filter = cfg.PARAMS['filter_min_slope']
-    min_slope = np.deg2rad(cfg.PARAMS['min_slope_flowline_filter'])
+    dx = settings['flowline_dx']
+    do_filter = settings['filter_min_slope']
+    min_slope = np.deg2rad(settings['min_slope_flowline_filter'])
 
-    lid = int(cfg.PARAMS['flowline_junction_pix'])
+    lid = int(settings['flowline_junction_pix'])
     fls = []
 
     # Topo for heights
@@ -1794,7 +1811,7 @@ def initialize_flowlines(gdir):
     interpolator = RegularGridInterpolator(xy, topo.astype(np.float64))
 
     # Smooth window
-    sw = cfg.PARAMS['flowline_height_smooth']
+    sw = settings['flowline_height_smooth']
     diag_n_bad_slopes = 0
     diag_n_pix = 0
     for ic, cl in enumerate(cls):
@@ -1879,6 +1896,8 @@ def catchment_width_geom(gdir):
         where to write the data
     """
 
+    settings = gdir.settings
+
     # variables
     flowlines = gdir.read_store('inversion_flowlines')
     catchment_indices = gdir.read_store('geometries')['catchment_indices']
@@ -1911,7 +1930,7 @@ def catchment_width_geom(gdir):
 
     # Filter parameters
     # Number of pixels to arbitrarily remove at junctions
-    jpix = int(cfg.PARAMS['flowline_junction_pix'])
+    jpix = int(settings['flowline_junction_pix'])
 
     # Loop over the lines
     mask = np.zeros((gdir.grid.ny, gdir.grid.nx))
@@ -1950,7 +1969,8 @@ def catchment_width_geom(gdir):
         is_rectangular = _filter_grouplen(is_rectangular, minsize=5)
 
         # we filter the lines which have a large altitude range
-        fil_widths = _filter_for_altitude_range(widths, wlines, topo)
+        fil_widths = _filter_for_altitude_range(widths, wlines, topo,
+                                                settings)
 
         # Filter +- widths at junction points
         for fid in fl.inflow_indices:
@@ -1996,6 +2016,8 @@ def catchment_width_correction(gdir):
         where to write the data
     """
 
+    settings = gdir.settings
+
     # variables
     fls = gdir.read_store('inversion_flowlines')
     catchment_indices = gdir.read_store('geometries')['catchment_indices']
@@ -2008,8 +2030,8 @@ def catchment_width_correction(gdir):
     topo[np.where(ext == 1)] = np.nan
 
     # Param
-    nmin = int(cfg.PARAMS['min_n_per_bin'])
-    smooth_ws = int(cfg.PARAMS['smooth_widths_window_size'])
+    nmin = int(settings['min_n_per_bin'])
+    smooth_ws = int(settings['smooth_widths_window_size'])
 
     # Per flowline (important so that later, the indices can be moved)
     catchment_heights = []
@@ -2040,7 +2062,7 @@ def catchment_width_correction(gdir):
             catch_h = utils.clip_min(catch_h, minh)
 
         # Now decide on a binsize which ensures at least N element per bin
-        bsize = cfg.PARAMS['base_binsize']
+        bsize = settings['base_binsize']
         while True:
             maxb = utils.nicenumber(maxh, 1)
             minb = utils.nicenumber(minh, 1, lower=True)
@@ -2079,7 +2101,7 @@ def catchment_width_correction(gdir):
             # Add a security for infinite loops
             if bsize > 600:
                 nmin -= 1
-                bsize = cfg.PARAMS['base_binsize']
+                bsize = settings['base_binsize']
                 log.info('(%s) reduced min n per bin to %d', gdir.rgi_id,
                          nmin)
                 if nmin == 0:
@@ -2192,11 +2214,13 @@ def intersect_downstream_lines(gdir, candidates=None):
         list of tributary rgi_ids
     """
 
+    settings = gdir.settings
+
     # make sure tributaries are iterable
     candidates = utils.tolist(candidates)
 
     # Buffer in pixels around the flowline
-    buffer = cfg.PARAMS['kbuffer']
+    buffer = settings['kbuffer']
 
     # get main glacier downstream line and CRS
     dline = gdir.read_store('downstream_line')['full_line']
@@ -2287,7 +2311,7 @@ def _preserve_total(var, preserve_total):
     return bool(preserve_total) and var not in LOCAL_FACTOR_NAMES
 
 
-def _elevation_band_bins(topo, rgi_id):
+def _elevation_band_bins(topo, rgi_id, settings):
     """The elevation bins of the elevation band flowline.
 
     Parameters
@@ -2301,7 +2325,7 @@ def _elevation_band_bins(topo, rgi_id):
     -------
     (bins, bsize): the bin edges and the bin size
     """
-    bsize = cfg.PARAMS['elevation_band_flowline_binsize']
+    bsize = settings['elevation_band_flowline_binsize']
 
     # Make nice bins ensuring to cover the full range with the given bin size
     maxb = utils.nicenumber(np.max(topo), bsize)
@@ -2310,7 +2334,7 @@ def _elevation_band_bins(topo, rgi_id):
 
     if len(bins) < 3:
         # Very low elevation range
-        bsize = cfg.PARAMS['elevation_band_flowline_binsize'] / 3
+        bsize = settings['elevation_band_flowline_binsize'] / 3
         maxb = utils.nicenumber(np.max(topo), bsize)
         minb = utils.nicenumber(np.min(topo), bsize, lower=True)
         bins = np.arange(minb, maxb + 0.01, bsize)
@@ -2477,7 +2501,7 @@ def elevation_band_flowline(gdir, bin_variables=None, preserve_totals=True):
     Farinotti, D.: A Bayesian ice thickness estimation model for large-scale
     applications, J. Glaciol., 1–16, doi:10.1017/jog.2019.93, 2019.
 
-    The only parameter is cfg.PARAMS['elevation_band_flowline_binsize'],
+    The only parameter is the 'elevation_band_flowline_binsize' setting,
     which is 30m in Werder et al and 10m in Huss&Farinotti2012.
 
     Currently the bands are assumed to have a rectangular bed.
@@ -2517,7 +2541,7 @@ def elevation_band_flowline(gdir, bin_variables=None, preserve_totals=True):
     topo = topo[glacier_mask]
     slope = slope[glacier_mask]
 
-    bins, bsize = _elevation_band_bins(topo, gdir.rgi_id)
+    bins, bsize = _elevation_band_bins(topo, gdir.rgi_id, gdir.settings)
 
     # Some useful constants
     min_alpha = np.deg2rad(0.4)
@@ -2596,7 +2620,7 @@ def fixed_dx_elevation_band_flowline(gdir, bin_variables=None,
 
     You need to run `tasks.elevation_band_flowline` first. It then interpolates
     onto a regular grid with the same dx as the one that OGGM would choose
-    (cfg.PARAMS['flowline_dx'] * map_dx).
+    (gdir.settings['flowline_dx'] * map_dx).
 
     If the elevation band table has the local factors of the mass balance
     (the columns ``local_prcp_factors`` and / or ``local_melt_f_factors``,
@@ -2622,10 +2646,12 @@ def fixed_dx_elevation_band_flowline(gdir, bin_variables=None,
         whether or not to preserve the variables totals (e.g. volume)
     """
 
+    settings = gdir.settings
+
     df = pd.read_csv(gdir.get_filepath('elevation_band_flowline'), index_col=0)
 
     map_dx = gdir.grid.dx
-    dx = cfg.PARAMS['flowline_dx']
+    dx = settings['flowline_dx']
     dx_meter = dx * map_dx
     dis_along_flowline = _fixed_dx_points(df, dx_meter)
     nx = len(dis_along_flowline)
@@ -2808,7 +2834,7 @@ def bin_gridded_variables(gdir, bin_variables, preserve_totals=True):
 
     # Find the bin of each band, with the same bins as the flowline
     topo = topo[glacier_mask]
-    bins, bsize = _elevation_band_bins(topo, gdir.rgi_id)
+    bins, bsize = _elevation_band_bins(topo, gdir.rgi_id, gdir.settings)
     topo_digi = np.digitize(topo, bins) - 1
     centers = (bins[1:] + bins[:-1]) / 2
     bin_ids = np.round((df['bin_elevation'].values - centers[0]) / bsize)

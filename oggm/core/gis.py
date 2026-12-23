@@ -226,6 +226,8 @@ def _polygon_to_pix(polygon):
 def glacier_grid_params(gdir):
     """Define the glacier grid map based on the user params."""
 
+    settings = gdir.settings
+
     # Get the local map proj params and glacier extent
     gdf = gdir.read_shapefile('outlines')
 
@@ -237,7 +239,7 @@ def glacier_grid_params(gdir):
         xx, yy = gdf.iloc[0]['geometry'].exterior.xy
     # special treatment for Multipolygons
     except AttributeError:
-        if not cfg.PARAMS['keep_multipolygon_outlines']:
+        if not settings['keep_multipolygon_outlines']:
             raise
         parts = []
         for p in gdf.iloc[0]['geometry'].geoms:
@@ -255,16 +257,16 @@ def glacier_grid_params(gdir):
     area = gdir.rgi_area_km2
 
     # Choose a spatial resolution with respect to the glacier area
-    dxmethod = cfg.PARAMS['grid_dx_method']
+    dxmethod = settings['grid_dx_method']
     if dxmethod == 'linear':
-        dx = np.rint(cfg.PARAMS['d1'] * area + cfg.PARAMS['d2'])
+        dx = np.rint(settings['d1'] * area + settings['d2'])
     elif dxmethod == 'square':
-        dx = np.rint(cfg.PARAMS['d1'] * np.sqrt(area) + cfg.PARAMS['d2'])
+        dx = np.rint(settings['d1'] * np.sqrt(area) + settings['d2'])
     elif dxmethod == 'fixed':
-        dx = np.rint(cfg.PARAMS['fixed_dx'])
+        dx = np.rint(settings['fixed_dx'])
     elif dxmethod == 'by_bin':
-        bins = cfg.PARAMS['by_bin_bins']
-        bin_dx = cfg.PARAMS['by_bin_dx']
+        bins = settings['by_bin_bins']
+        bin_dx = settings['by_bin_dx']
         for i, (b1, b2) in enumerate(zip(bins[:-1], bins[1:])):
             if b1 < area <= b2:
                 dx = np.rint(bin_dx[i])
@@ -274,20 +276,20 @@ def glacier_grid_params(gdir):
                                  .format(dxmethod))
     # Additional trick for varying dx
     if dxmethod in ['linear', 'square']:
-        dx = utils.clip_scalar(dx, cfg.PARAMS['d2'], cfg.PARAMS['dmax'])
+        dx = utils.clip_scalar(dx, settings['d2'], settings['dmax'])
 
     log.debug('(%s) area %.2f km, dx=%.1f', gdir.rgi_id, area, dx)
 
     # Safety check
-    border = cfg.PARAMS['border']
+    border = settings['border']
     if border > 1000:
-        raise InvalidParamsError("You have set a cfg.PARAMS['border'] value "
-                                 "of {}. ".format(cfg.PARAMS['border']) +
+        raise InvalidParamsError("You have set a 'border' value "
+                                 "of {}. ".format(border) +
                                  'This a very large value, which is '
                                  'currently not supported in OGGM.')
 
     # For tidewater glaciers we force border to 10
-    if gdir.is_tidewater and cfg.PARAMS['clip_tidewater_border']:
+    if gdir.is_tidewater and settings['clip_tidewater_border']:
         border = 10
 
     # Corners, incl. a buffer of N pix
@@ -302,7 +304,7 @@ def glacier_grid_params(gdir):
     return utm_proj, nx, ny, ulx, uly, dx
 
 
-def check_dem_source(source, extent_ll, rgi_id=None):
+def check_dem_source(source, extent_ll, rgi_id=None, border=None):
     """
     This function can check for multiple DEM sources and is in charge of the
     error handling if a requested source is not available for the given
@@ -320,6 +322,8 @@ def check_dem_source(source, extent_ll, rgi_id=None):
     rgi_id : str
         The RGI-ID of the glacier, only used for a descriptive error message in
         case.
+    border : int
+        The border of the glacier grid, only used for the error message.
 
     Returns
     -------
@@ -341,14 +345,16 @@ def check_dem_source(source, extent_ll, rgi_id=None):
             extent_string = (f"the grid extent of longitudes {extent_ll[0]} "
                              f"and latitudes {extent_ll[1]}")
         else:
-            extent_string = (f"the glacier {rgi_id} with border "
-                             f"{cfg.PARAMS['border']}")
+            extent_string = f"the glacier {rgi_id}"
+            if border is not None:
+                extent_string += f" with border {border}"
         raise InvalidWorkflowError(f"Source: {source} is not available for "
                                    f"{extent_string}")
     return source
 
 
-def reproject_dem(dem_list, dem_source, dst_grid_prop, output_path):
+def reproject_dem(dem_list, dem_source, dst_grid_prop, output_path,
+                  topo_interp=None, round_dem=None):
     """
     This function reprojects a provided DEM to the destination grid and saves
     the result to disk.
@@ -364,7 +370,18 @@ def reproject_dem(dem_list, dem_source, dst_grid_prop, output_path):
         'uly', 'nx' and 'ny.
     output_path : str
         Filepath where to store the reprojected DEM.
+    topo_interp : str
+        The interpolation method ('bilinear' or 'cubic'). Defaults to
+        cfg.PARAMS['topo_interp'].
+    round_dem : bool
+        Whether to round floating point DEMs to the meter. Defaults to
+        cfg.PARAMS['round_dem'].
     """
+
+    if topo_interp is None:
+        topo_interp = cfg.PARAMS['topo_interp']
+    if round_dem is None:
+        round_dem = cfg.PARAMS['round_dem']
 
     # Decide how to tag nodata
     def _get_nodata(rio_ds):
@@ -423,13 +440,13 @@ def reproject_dem(dem_list, dem_source, dst_grid_prop, output_path):
         profile['predictor'] = 2
 
     # Could be extended so that the cfg file takes all Resampling.* methods
-    if cfg.PARAMS['topo_interp'] == 'bilinear':
+    if topo_interp == 'bilinear':
         resampling = Resampling.bilinear
-    elif cfg.PARAMS['topo_interp'] == 'cubic':
+    elif topo_interp == 'cubic':
         resampling = Resampling.cubic
     else:
         raise InvalidParamsError('{} interpolation not understood'
-                                 .format(cfg.PARAMS['topo_interp']))
+                                 .format(topo_interp))
 
     with rasterio.open(output_path, 'w', **profile) as dest:
         dst_array = np.empty((dst_grid_prop['ny'], dst_grid_prop['nx']),
@@ -447,7 +464,7 @@ def reproject_dem(dem_list, dem_source, dst_grid_prop, output_path):
             dst_nodata=nodata,
             # Configuration
             resampling=resampling)
-        if cfg.PARAMS['round_dem'] and np.issubdtype(dtype, np.floating):
+        if round_dem and np.issubdtype(dtype, np.floating):
             # Much better compression
             np.round(dst_array, out=dst_array)
         dest.write(dst_array, 1)
@@ -480,10 +497,14 @@ def get_dem_for_grid(grid, fpath, source=None, gdir=None):
     """
     minlon, maxlon, minlat, maxlat = grid.extent_in_crs(crs=salem.wgs84)
     extent_ll = [[minlon, maxlon], [minlat, maxlat]]
+    # Without a gdir, the parameters are the defaults in cfg.PARAMS
+    settings = cfg.PARAMS if gdir is None else gdir.settings
     if gdir is not None:
         rgi_id = gdir.rgi_id
+        border = settings['border']
     else:
         rgi_id = None
+        border = None
 
     grid_prop = {
         'utm_proj': grid.proj,
@@ -494,7 +515,8 @@ def get_dem_for_grid(grid, fpath, source=None, gdir=None):
         'ny': grid.ny
     }
 
-    source = check_dem_source(source, extent_ll, rgi_id=rgi_id)
+    source = check_dem_source(source, extent_ll, rgi_id=rgi_id,
+                              border=border)
 
     dem_list, dem_source = get_topo_file((minlon, maxlon), (minlat, maxlat),
                                          gdir=gdir,
@@ -512,7 +534,9 @@ def get_dem_for_grid(grid, fpath, source=None, gdir=None):
 
     reproject_dem(dem_list=dem_list, dem_source=dem_source,
                   dst_grid_prop=grid_prop,
-                  output_path=fpath)
+                  output_path=fpath,
+                  topo_interp=settings['topo_interp'],
+                  round_dem=settings['round_dem'])
 
     return dem_list, dem_source
 
@@ -792,6 +816,9 @@ def process_dem(gdir=None, grid=None, fpath=None, output_filename=None):
     output_filename : str
         The filename of the nc file to add the DEM to. Defaults to gridded_data
     """
+    # Without a gdir, the parameters are the defaults in cfg.PARAMS
+    settings = cfg.PARAMS if gdir is None else gdir.settings
+
     if gdir is not None:
         # open srtm tif-file:
         dem = read_geotiff_dem(gdir)
@@ -868,24 +895,24 @@ def process_dem(gdir=None, grid=None, fpath=None, output_filename=None):
 
     # Round to the meter (much better compression)
     # The interpolation above can create non-integer values
-    if cfg.PARAMS['round_dem']:
+    if settings['round_dem']:
         np.round(dem, out=dem)
 
     # Clip topography to 0 m a.s.l.
-    if cfg.PARAMS['clip_dem_to_zero']:
+    if settings['clip_dem_to_zero']:
         utils.clip_min(dem, 0, out=dem)
 
     # Smooth DEM?
-    if cfg.PARAMS['smooth_window'] > 0.:
-        gsize = np.rint(cfg.PARAMS['smooth_window'] / dx)
+    if settings['smooth_window'] > 0.:
+        gsize = np.rint(settings['smooth_window'] / dx)
         smoothed_dem = gaussian_blur(dem, int(gsize))
-        if cfg.PARAMS['round_smoothed_dem']:
+        if settings['round_smoothed_dem']:
             np.round(smoothed_dem, out=smoothed_dem)
     else:
         smoothed_dem = dem.copy()
 
     # Clip topography to 0 m a.s.l.
-    if cfg.PARAMS['clip_dem_to_zero']:
+    if settings['clip_dem_to_zero']:
         utils.clip_min(smoothed_dem, 0, out=smoothed_dem)
 
     if gdir is None:
@@ -904,7 +931,7 @@ def process_dem(gdir=None, grid=None, fpath=None, output_filename=None):
         v = nc.createVariable('topo_smoothed', 'f4', ('y', 'x',), zlib=True)
         v.units = 'm'
         v.long_name = ('DEM topography smoothed with radius: '
-                       '{:.1} m'.format(cfg.PARAMS['smooth_window']))
+                       '{:.1} m'.format(settings['smooth_window']))
         v[:] = smoothed_dem
 
         # If there was some invalid data store this as well
@@ -1106,7 +1133,7 @@ def simple_glacier_masks(gdir):
         try:
             poly = [shpg.mapping(shpg.Polygon(geometry.exterior))]
         except AttributeError:
-            if not cfg.PARAMS['keep_multipolygon_outlines']:
+            if not gdir.settings['keep_multipolygon_outlines']:
                 raise
             # special treatment for MultiPolygons
             parts = []
@@ -1473,10 +1500,11 @@ def gridded_attributes(gdir):
     dis_from_border = distance_transform_edt(dis_from_border) * dx
 
     # Slope
-    glen_n = cfg.PARAMS['glen_n']
+    glen_n = gdir.settings['glen_n']
     sy, sx = np.gradient(topo_smoothed, dx, dx)
     slope = np.arctan(np.sqrt(sy**2 + sx**2))
-    min_slope = np.deg2rad(cfg.PARAMS['distributed_inversion_min_slope'])
+    min_slope = np.deg2rad(
+        gdir.settings['distributed_inversion_min_slope'])
     slope_factor = utils.clip_array(slope, min_slope, np.pi/2)
     slope_factor = 1 / slope_factor**(glen_n / (glen_n+2))
 
@@ -1586,7 +1614,7 @@ def gridded_mb_attributes(gdir):
     topo = topo_2d[glacier_mask_2d]
 
     # Prepare the distributed mass balance data
-    rho = cfg.PARAMS['ice_density']
+    rho = gdir.settings['ice_density']
     dx2 = gdir.grid.dx ** 2
 
     # Linear
@@ -2003,7 +2031,7 @@ def reproject_gridded_data_variable_to_grid(gdir,
         Default is True.
     smooth_radius : int
         pixel size of the gaussian smoothing, only used if preserve_totals is
-        True. Default is to use cfg.PARAMS['smooth_window'] (i.e. a size in
+        True. Default is to use the 'smooth_window' setting (i.e. a size in
         meters). Set to zero to suppress smoothing.
     slice_of_variable : None | dict
         Can provide dimensions with values as a dictionary for extracting only
@@ -2053,7 +2081,7 @@ def reproject_gridded_data_variable_to_grid(gdir,
 
             if smooth_radius != 0:
                 if smooth_radius is None:
-                    smooth_radius = np.rint(cfg.PARAMS['smooth_window'] /
+                    smooth_radius = np.rint(gdir.settings['smooth_window'] /
                                             target_grid.dx)
                 # use data_mask to not expand the extent of the data
                 data_mask = ~np.isclose(r_data, 0, atol=1e-6)
