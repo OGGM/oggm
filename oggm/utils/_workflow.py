@@ -3445,8 +3445,8 @@ def robust_archive_extract(
     The zip analog of :func:`robust_tar_extract`, to which non-zip paths
     are delegated. A path pointing inside a 100-glacier bundle
     (``.../RGI60-07.000/RGI60-07.00001.zip``) is resolved to the bundle
-    zip and the member is extracted from it (zip-in-zip; all members are
-    STORED so the inner zip can be read in place).
+    zip and the member is extracted from it (zip-in-zip; the per-glacier
+    zips are STORED in the bundle, so they can be read in place).
 
     Parameters
     ----------
@@ -4414,9 +4414,6 @@ class GlacierDirectory(object):
         compressed netCDF files at the v1 path, so v1 directories read
         unchanged.
 
-        TODO: This can be refactored, and maybe the method name should
-        be something clearer for users.
-
         Parameters
         ----------
         filename : str
@@ -4438,7 +4435,7 @@ class GlacierDirectory(object):
             raise FileNotFoundError(
                 f"No group `{filename}{filesuffix or ''}` in {self.dir}"
             )
-        return xr.open_dataset(fp, engine="h5netcdf", **xr_kwargs)
+        return xr.open_dataset(fp, **xr_kwargs)
 
     def write_group(
         self,
@@ -4471,9 +4468,8 @@ class GlacierDirectory(object):
         """
         fp = self.get_filepath(filename, filesuffix=filesuffix or "")
         if mode == "a" and os.path.exists(fp):
-            # ponytail: rewrites the whole group, fine at gdir sizes
-            with xr.open_dataset(fp, engine="h5netcdf",
-                                 decode_cf=False) as old:
+            # rewrites the whole group, which is fine at gdir sizes
+            with xr.open_dataset(fp, decode_cf=False) as old:
                 ds = xr.merge([old.load().drop_vars(
                     [v for v in ds.variables if v in old.variables]
                 ), ds], combine_attrs="override")
@@ -4485,7 +4481,7 @@ class GlacierDirectory(object):
             enc[v] = {**enc.get(v, {}), **e}
         tmp = f"{fp}.tmp{os.getpid()}"
         try:
-            ds.to_netcdf(tmp, engine="h5netcdf", encoding=enc)
+            ds.to_netcdf(tmp, format="NETCDF4", encoding=enc)
             os.replace(tmp, fp)
         finally:
             if os.path.exists(tmp):
@@ -4992,8 +4988,8 @@ class GlacierDirectory(object):
             data_vars['temp_std'] = (
                 'time', np.asarray(temp_std, dtype='f4'),
                 {'units': 'degC',
-                 'long_name': f'standard deviation of daily temperatures'})
-            if daily and not np.all(temp_std.values < 1e5):
+                 'long_name': 'standard deviation of daily temperatures'})
+            if daily and not np.all(np.asarray(temp_std) < 1e5):
                 raise_oob_error(
                     temp_std,
                     "Temperature STD",
@@ -6755,8 +6751,8 @@ def write_addon(
         root, label, {}, kind="addon", grid_id=gid,
         border=border, rgi_version=rgi_version, addon=meta,
     )
-    # the same STORED zip as a level's, so a glacier streams out of its
-    # bundle (see `apply_addon`)
+    # the same zip as a level's, so that a glacier can be fetched alone
+    # out of its bundle (see `apply_addon`)
     opath = gdir_to_archive.unwrapped(SimpleNamespace(dir=root), fmt="zip")
 
     # This glacier's row of the add-on index, gathered by `bundle_addon`
@@ -6843,10 +6839,10 @@ def _addon_path(base_url: str, rel: str) -> str | None:
 
 
 def _stream_addon_member(bundle_url: str, rid: str, to_dir: str) -> bool:
-    """Extracts a glacier's add-on out of a remote bundle, in place.
+    """Extracts a glacier's add-on out of a remote bundle.
 
-    Reads only the glacier's member of the bundle, over HTTP range
-    requests (see :func:`_downloads._open_inner_zip`).
+    Fetches only the glacier's zip out of the bundle, over HTTP range
+    requests (see :func:`_downloads.fetch_bundle_member`).
 
     Returns
     -------
@@ -6865,16 +6861,14 @@ def _stream_addon_member(bundle_url: str, rid: str, to_dir: str) -> bool:
     _downloads._assert_url_in_allowlist(bundle_url)
     if not cfg.PARAMS["has_internet"]:
         return False
-    try:
-        http_file, outer, inner = _downloads._open_inner_zip(bundle_url, rid)
-    except (OSError, KeyError) as err:
-        # requests' errors are OSErrors, KeyError a glacier not in it
-        log.info("(%s) can't stream %s (%s): downloading it.", rid,
-                 bundle_url, err)
-        return False
-    with http_file, outer, inner:
-        # the members are {rid}/..., so this fills `to_dir`
-        inner.extractall(os.path.dirname(to_dir))
+    with tempfile.TemporaryDirectory() as tmp:
+        fp = _downloads.fetch_bundle_member(
+            bundle_url, rid, os.path.join(tmp, rid + ".zip"))
+        if fp is None:
+            return False
+        with zipfile.ZipFile(fp) as inner:
+            # the members are {rid}/..., so this fills `to_dir`
+            inner.extractall(os.path.dirname(to_dir))
     return True
 
 
@@ -7086,8 +7080,10 @@ def gdir_to_archive(
         since the field may hold local paths: the ``L3a`` directories of
         a chunked run use it to tell the next stage where L2 came from.
     fmt : str, default 'zip'
-        ``zip`` writes ``<rgi_id>.zip`` with stored uncompressed
-        members so bundles can be streamed via HTTP-range requests.
+        ``zip`` writes ``<rgi_id>.zip`` with compressed (deflated) members.
+        The bundles made of these zips store them uncompressed (see
+        :func:`base_dir_to_bundles`), so that one glacier can be fetched
+        out of a remote bundle with an HTTP range request.
         ``tar`` writes the legacy ``<rgi_id>.tar.gz``.
 
     Returns
@@ -7142,13 +7138,14 @@ def gdir_to_archive(
 
     if fmt == "zip":
         with zipfile.ZipFile(
-            opath, "w", zipfile.ZIP_STORED, allowZip64=True
+            opath, "w", zipfile.ZIP_DEFLATED, allowZip64=True
         ) as zf:
             for fp, arcname, data in _content():
                 if data is None:
                     zf.write(fp, arcname)
                 else:
-                    zf.writestr(zipfile.ZipInfo.from_file(fp, arcname), data)
+                    zf.writestr(zipfile.ZipInfo.from_file(fp, arcname), data,
+                                compress_type=zipfile.ZIP_DEFLATED)
     else:
         with tarfile.open(opath, "w:gz") as tar:
             for fp, arcname, data in _content():
@@ -7305,8 +7302,9 @@ def base_dir_to_bundles(
     The format-dispatching successor of :func:`base_dir_to_tar` (to
     which ``fmt='tar'`` delegates). ``fmt='zip'`` groups the per-glacier
     ``<rgi_id>.zip`` files (from ``gdir_to_archive``) into 100-glacier
-    ``<bundle>.zip`` files with STORED (uncompressed) members, so a
-    remote client can HTTP-range single members out of a bundle.
+    ``<bundle>.zip`` files. The per-glacier zips are compressed already
+    and are STORED as they are in the bundle, so that a remote client can
+    fetch one glacier out of a bundle with an HTTP range request.
 
     Parameters
     ----------
@@ -7370,6 +7368,8 @@ def base_dir_to_bundles(
         for d in src_dirs:
             if os.path.isdir(d) and not os.listdir(d):
                 os.rmdir(d)
+
+
 def _write_yaml_atomic(path, data, dump=None):
     """Write ``data`` to the yaml file ``path``.
 

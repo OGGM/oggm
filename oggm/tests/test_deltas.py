@@ -1542,13 +1542,14 @@ class TestAddons:
         bundle = f"{rid[:-6]}.{rid[-5:-2]}"
         zip_fp = tree / rid[:-6] / f"{bundle}.zip"
         assert zip_fp.is_file()
-        # STORED at both levels, so a glacier streams out over HTTP ranges
+        # The glacier's zip is STORED in the bundle, so that it can be
+        # fetched alone over HTTP ranges. Its own files are compressed.
         with zipfile.ZipFile(zip_fp) as outer:
             assert all(i.compress_type == zipfile.ZIP_STORED
                        for i in outer.infolist())
             with outer.open(f"{bundle}/{rid}.zip") as fobj:
                 with zipfile.ZipFile(fobj) as inner:
-                    assert all(i.compress_type == zipfile.ZIP_STORED
+                    assert all(i.compress_type == zipfile.ZIP_DEFLATED
                                for i in inner.infolist())
                     assert f"{rid}/itslive.nc" in inner.namelist()
                     m = json.loads(inner.read(f"{rid}/itslive.manifest.json"))
@@ -1633,7 +1634,11 @@ class TestAddons:
             utils.bundle_addon(str(out))
             utils.apply_addon(dst, addon=label, base_url=str(out))
             with dst.open_group("gridded_data") as ds:
-                return {v: (ds[v].values, ds[v].attrs)
+                vals = {v: ds[v].values for v in ["noisy_v", "noisy_w"]}
+            # the attributes as they are in the file (xarray moves this
+            # one to the encoding)
+            with utils.ncDataset(dst.get_filepath("gridded_data")) as nc:
+                return {v: (vals[v], nc.variables[v].ncattrs())
                         for v in ["noisy_v", "noisy_w"]}
 
         # 1 decimal for one variable: a 1/16 step
@@ -1704,6 +1709,9 @@ class TestAddons:
             def __init__(self, url, block_size=8192):
                 streamed.append(url)
                 super().__init__(local(url))
+
+            def prefetch(self, start, stop):
+                pass
 
         monkeypatch.setattr(_downloads, "file_downloader", fake_file_downloader)
         monkeypatch.setattr(_downloads, "_HTTPRangeFile", FakeRangeFile)

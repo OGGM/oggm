@@ -1698,7 +1698,6 @@ class MonthlyTIModel(MassBalanceModel):
                 fls = gdir.read_store('inversion_flowlines')
                 z = np.concatenate([fl.surface_h for fl in fls])
             else:
-                # open_group, not has_file: the group may be streamed
                 try:
                     with gdir.open_group('gridded_data') as ds:
                         z = ds.topo_smoothed.data[ds.glacier_mask.data == 1]
@@ -8139,8 +8138,7 @@ def process_mb_profiles(gdir, settings_filesuffix='',
     prcp = ds['prcp'].values.astype(np.float64)
     ref_hgt = ds.attrs['ref_hgt']
     climate_source = ds.attrs['climate_source']
-    # ponytail: stat-based stamp of master, needs a local file (see the
-    # MB profile stamp issue)
+    # the stamp is the size and time of the local file
     size, mtime = _climate_file_stamp(fpath)
     if check_climate_data:
         _check_for_full_daily_years(years, months, days,

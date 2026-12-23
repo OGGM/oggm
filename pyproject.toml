@@ -32,8 +32,6 @@ dependencies = [
     "shapely",
     "xarray",
     "pyarrow",
-    "h5netcdf>=1.8.1",
-    "h5py>=3.16.0",
 ]
 
 [project.optional-dependencies]

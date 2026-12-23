@@ -737,8 +737,6 @@ class GriddedNcdfFile(object):
         if basename is None:
             basename = 'gridded_data'
 
-        self.gdir = gdir
-        self.basename = basename
         if gdir is not None:
             self.fpath = gdir.get_filepath(basename)
             self.grid = gdir.grid
@@ -790,13 +788,6 @@ class GriddedNcdfFile(object):
 
     def __exit__(self, exc_type, exc_value, exc_traceback):
         self.nc.close()
-        if self.gdir is not None and exc_type is None:
-            # rewrite through write_group so every variable gets the
-            # group compression, whichever createVariable was given;
-            # decode_cf=False keeps the encoded values identical
-            with xr.open_dataset(self.fpath, decode_cf=False) as ds:
-                ds = ds.load()
-            self.gdir.write_group(ds, self.basename, mode="w")
 
 
 @entity_task(log, writes=['gridded_data'])

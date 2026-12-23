@@ -9,6 +9,31 @@ v1.x (unreleased)
 Enhancements
 ~~~~~~~~~~~~
 
+- Preprocessed glacier directories and add-ons are now published as zip
+  bundles: a 100-glacier bundle stores one compressed zip per glacier. A
+  single glacier can therefore be fetched out of a bundle on the server
+  without downloading the bundle. ``workflow.init_glacier_directories`` does
+  so when fewer than 10 glaciers of a bundle are asked for (as in tutorials
+  and single-glacier studies), and ``tasks.apply_addon`` always: for one
+  glacier at level 5 this is about 0.2 MB in three requests, where a
+  12 MB bundle was downloaded before. For more glaciers of a bundle, when
+  the bundle is in the download cache already, or when the server does not
+  serve HTTP range requests, the bundle is downloaded as before. Datasets
+  published as tar bundles are still read. New functions:
+  ``utils.gdir_to_archive`` and ``utils.base_dir_to_bundles`` (which
+  ``run_prepro_levels`` now uses), ``utils.fetch_bundle_member`` and
+  ``utils.peek_remote_manifest`` (reads the manifest of a glacier's level on
+  the server), and the converters ``convert_gdir_to_v2``,
+  ``convert_gdir_to_v16`` and ``convert_prepro_to_v2_artefacts`` in
+  ``oggm.utils._compat`` (:pull:`1966`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_ and
+  `Fabien Maussion <https://github.com/fmaussion>`_
+- New ``GlacierDirectory.open_group``, ``write_group`` and ``delete_group``
+  to read, write and delete the netCDF files of a glacier directory
+  (``gridded_data``, ``climate_historical``, ``gcm_data``) as xarray
+  datasets. OGGM's own tasks now use them instead of opening the file paths
+  (:pull:`1966`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_
 - The ``SfcTypeTIModel`` is much faster with daily climate
   (``climate_resolution='daily'``): 15 to 19 times on a fixed geometry
   (e.g. a calibration), and 10 to 13 times in a dynamic run of 100 years,
@@ -761,6 +786,21 @@ Bug fixes
 Breaking changes
 ~~~~~~~~~~~~~~~~
 
+- The shapefiles of a glacier directory (``outlines``, ``intersects``...) are
+  now written as GeoParquet files (e.g. ``outlines.parquet``), which keep
+  the column types and long column names. ``gdir.read_shapefile`` reads
+  both formats, and ``gdir.has_file`` knows both. ``gdir.get_filepath``
+  still returns the ``.shp`` path: code opening that path itself has to use
+  ``gdir.read_shapefile`` instead. ``use_tar_shapefiles`` only matters for
+  reading older directories. This needs geopandas 1.0 or later
+  (:pull:`1966`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_
+- ``run_prepro_levels`` writes zip bundles, with manifest schema ``2.0``.
+  Earlier OGGM versions cannot read them (they say so). The add-on trees
+  have to be zip bundles: add-ons published as tar bundles are not read
+  any more (:pull:`1966`).
+- ``gdir.write_climate_file`` always compresses the file:
+  ``compress_climate_netcdf`` has no effect any more (:pull:`1966`).
 - The default map projection of the glacier directories
   (``cfg.PARAMS['map_proj']``) is now ``'utm'`` instead of ``'tmerc'``.
   This is what the preprocessed directories have been using for a while.

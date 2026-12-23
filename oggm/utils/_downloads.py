@@ -1465,10 +1465,19 @@ def _download_mapzen_file_unlocked(zone):
     return file_downloader(url, timeout=180)
 
 
-def get_prepro_gdir(rgi_version, rgi_id, border, prepro_level, base_url=None):
+def get_prepro_gdir(rgi_version, rgi_id, border, prepro_level, base_url=None,
+                    single=False):
+    """Path to the downloaded bundle holding a preprocessed glacier directory.
+
+    With ``single``, and if the dataset has zip bundles which are not in the
+    download cache yet, only the glacier's own zip is fetched out of the
+    bundle (see :py:func:`fetch_bundle_member`) and its path is returned
+    instead of the path of the bundle.
+    """
     with get_lock():
         return _get_prepro_gdir_unlocked(rgi_version, rgi_id, border,
-                                         prepro_level, base_url=base_url)
+                                         prepro_level, base_url=base_url,
+                                         single=single)
 
 
 def get_prepro_base_url(base_url=None, rgi_version=None, border=None,
@@ -1504,6 +1513,7 @@ def _get_prepro_gdir_unlocked(
     border: int,
     prepro_level,
     base_url: str = None,
+    single: bool = False,
 ) -> str:
 
     url = get_prepro_base_url(
@@ -1531,6 +1541,14 @@ def _get_prepro_gdir_unlocked(
 
     # v2 datasets publish zip bundles so probe those first
     zip_url = f"{url}{region}/{new_bundle}.zip"
+    if single and fmt in (None, "zip"):
+        # Only this glacier's zip, if the bundle is not in the cache yet.
+        # If that does not work (a tar dataset, a server without ranges)
+        # the bundles are downloaded as usual below.
+        member = _get_prepro_member(zip_url, rgi_id)
+        if member is not None:
+            _prepro_bundle_format[url] = "zip"
+            return member
     if fmt in (None, "zip"):
         try:
             zip_base = file_downloader(zip_url)
@@ -1574,21 +1592,70 @@ def _get_prepro_gdir_unlocked(
 class _HTTPRangeFile(io.RawIOBase):
     """Seekable read-only file over HTTP range requests.
 
-    Reads are block-aligned and cached, so every byte region of the
-    remote file is fetched at most once; contiguous runs of missing
-    blocks are coalesced into a single range request.
+    Reads are block-aligned and cached in memory, so every byte region of
+    the remote file is fetched at most once; contiguous runs of missing
+    blocks are coalesced into a single range request. All requests of a
+    file share one connection, and transient errors (connection errors,
+    timeouts, 5xx) are tried again.
+
+    The cache has no size limit: this is for reading the index and a few
+    members of a bundle, not for reading a whole bundle.
+
+    Raises
+    ------
+    InvalidParamsError
+        If the URL is not in ``cfg.PARAMS['download_url_allowlist']``.
+    NoInternetException
+        If ``cfg.PARAMS['has_internet']`` is False.
+    OSError
+        If the file is not there, or if the server does not serve ranges
+        (the errors of ``requests`` are OSErrors).
     """
 
-    # ponytail: unbounded block cache - bundles are MB-scale, no eviction
+    _RETRIES = 3
 
     def __init__(self, url, block_size=8192):
+        _assert_url_in_allowlist(url)
+        if not cfg.PARAMS['has_internet']:
+            raise NoInternetException("Download required, but "
+                                      "`has_internet` is False.")
         self._url = url
         self._bs = block_size
         self._pos = 0
         self._blocks = {}
-        req = requests.head(url, timeout=120)
-        req.raise_for_status()
-        self._size = int(req.headers["Content-Length"])
+        self._session = requests.Session()
+        self._size = 0
+        try:
+            req = self._request("HEAD")
+            self._size = int(req.headers["Content-Length"])
+        except KeyError:
+            self._session.close()
+            raise IOError(f"server sent no Content-Length: {url}") from None
+        except BaseException:
+            self._session.close()
+            raise
+
+    def _request(self, method, headers=None):
+        """One request, tried again after a transient error."""
+        for attempt in range(1, self._RETRIES + 1):
+            try:
+                req = self._session.request(method, self._url, timeout=120,
+                                            headers=headers)
+                if req.status_code < 500:
+                    req.raise_for_status()
+                    return req
+                err = IOError(f"HTTP {req.status_code}: {self._url}")
+            except (requests.ConnectionError, requests.Timeout) as e:
+                err = e
+            if attempt == self._RETRIES:
+                raise err
+            time.sleep(attempt)
+
+    def close(self):
+        # also called when __init__ raised before there was a session
+        if getattr(self, "_session", None) is not None:
+            self._session.close()
+        super().close()
 
     def seekable(self):
         return True
@@ -1620,10 +1687,7 @@ class _HTTPRangeFile(io.RawIOBase):
                 j += 1
             lo = i * self._bs
             hi = min((j + 1) * self._bs, self._size) - 1
-            req = requests.get(
-                self._url, timeout=120, headers={"Range": f"bytes={lo}-{hi}"}
-            )
-            req.raise_for_status()
+            req = self._request("GET", headers={"Range": f"bytes={lo}-{hi}"})
             if req.status_code != 206:
                 raise IOError(
                     f"server did not honor the range request "
@@ -1634,6 +1698,14 @@ class _HTTPRangeFile(io.RawIOBase):
                 off = (k - i) * self._bs
                 self._blocks[k] = data[off : off + self._bs]
             i = j + 1
+
+    def prefetch(self, start, stop):
+        """Fetch the bytes [start, stop) ahead of the reads, in as few
+        requests as possible (one if none of them is cached yet)."""
+        start = max(0, min(start, self._size))
+        stop = max(0, min(stop, self._size))
+        if stop > start:
+            self._fetch(start // self._bs, (stop - 1) // self._bs)
 
     def read(self, size=-1):
         if size is None or size < 0:
@@ -1650,21 +1722,125 @@ class _HTTPRangeFile(io.RawIOBase):
         return data[off : off + size]
 
 
+# The index of a 100-glacier bundle is about 10 kB, at the end of the file
+_BUNDLE_INDEX_BYTES = 32768
+
+
+def _open_remote_bundle(bundle_url, block_size=8192):
+    """Open a remote v2 bundle zip over HTTP range requests.
+
+    Returns ``(http_file, outer_zip)``. The index of the bundle (at the end
+    of the file) is fetched in one request.
+    """
+    http_file = _HTTPRangeFile(bundle_url, block_size=block_size)
+    try:
+        size = http_file.seek(0, io.SEEK_END)
+        http_file.prefetch(size - _BUNDLE_INDEX_BYTES, size)
+        http_file.seek(0)
+        return http_file, zipfile.ZipFile(http_file)
+    except BaseException:
+        http_file.close()
+        raise
+
+
 def _open_inner_zip(bundle_url, rgi_id, block_size=8192):
     """Open the inner ``{rgi_id}.zip`` of a remote v2 bundle in place.
 
-    Returns ``(http_file, outer_zip, inner_zip)``. Works because both
-    zip layers of v2 bundles are STORED: the member is seekable in
-    place, no extraction or decompression. Each central directory is
-    read exactly once (block-cached range reads).
+    Returns ``(http_file, outer_zip, inner_zip)``. Works because the
+    per-glacier zips are STORED in the bundle: a member is seekable in
+    place, without extracting the bundle. The files inside a per-glacier
+    zip are compressed, so each is read as a whole.
 
     Raises ``KeyError`` when the glacier is not in the bundle.
     """
     bundle = os.path.basename(bundle_url)[:-4]  # strip .zip
-    http_file = _HTTPRangeFile(bundle_url, block_size=block_size)
-    outer = zipfile.ZipFile(http_file)
-    inner = zipfile.ZipFile(outer.open(f"{bundle}/{rgi_id}.zip"))
+    http_file, outer = _open_remote_bundle(bundle_url, block_size=block_size)
+    try:
+        inner = zipfile.ZipFile(outer.open(f"{bundle}/{rgi_id}.zip"))
+    except BaseException:
+        outer.close()
+        http_file.close()
+        raise
     return http_file, outer, inner
+
+
+def fetch_bundle_member(bundle_url: str, rgi_id: str, path: str) -> str | None:
+    """Download one glacier's zip out of a remote v2 bundle.
+
+    Only the index of the bundle and the glacier's zip are fetched, over
+    HTTP range requests (three requests in all): the bundle itself is not
+    downloaded. Works because the per-glacier zips are STORED in the
+    bundle.
+
+    Parameters
+    ----------
+    bundle_url : str
+        URL of the bundle zip, e.g. ``.../L3/RGI60-07/RGI60-07.000.zip``.
+    rgi_id : str
+        The glacier's RGI ID.
+    path : str
+        Where to write the glacier's zip.
+
+    Returns
+    -------
+    str | None
+        ``path``, or None if the glacier's zip could not be fetched this
+        way: the bundle or the glacier is not there, or the server does
+        not serve ranges. The caller then downloads the whole bundle.
+
+    Raises
+    ------
+    InvalidParamsError
+        If the URL is not in ``cfg.PARAMS['download_url_allowlist']``.
+    NoInternetException
+        If ``cfg.PARAMS['has_internet']`` is False.
+    """
+    name = f"{os.path.basename(bundle_url)[:-4]}/{rgi_id}.zip"
+    try:
+        http_file, outer = _open_remote_bundle(bundle_url)
+        with http_file, outer:
+            zi = outer.getinfo(name)
+            # The member's header (30 bytes, its name, and an extra field
+            # of unknown but small size) and its data, in one request
+            http_file.prefetch(
+                zi.header_offset,
+                zi.header_offset + 30 + len(name) + 1024 + zi.compress_size,
+            )
+            data = outer.read(name)  # checks the CRC
+    except (OSError, KeyError, zipfile.BadZipFile) as err:
+        logger.info("Can't fetch %s alone out of %s (%s).", rgi_id,
+                    bundle_url, err)
+        return None
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+
+
+def _get_prepro_member(zip_url: str, rgi_id: str) -> str | None:
+    """One glacier's zip of a v2 bundle, without downloading the bundle.
+
+    The glacier's zip is cached next to where the bundle would be, in
+    ``<bundle name>/<rgi_id>.zip``.
+
+    Returns
+    -------
+    str | None
+        The path to the glacier's zip. None if the bundle is in the
+        download cache already (there is nothing to fetch then), or if
+        the glacier's zip can't be fetched alone (see
+        :py:func:`fetch_bundle_member`).
+    """
+    cache_name = _get_url_cache_name(zip_url)
+    try:
+        if _cached_download_helper(cache_name, lambda _: None) is not None:
+            return None
+        return _cached_download_helper(
+            f"{cache_name[:-4]}/{rgi_id}.zip",
+            partial(fetch_bundle_member, zip_url, rgi_id),
+        )
+    except (InvalidParamsError, NoInternetException):
+        # not in the allowlist, or offline: as when downloading the bundle
+        return None
 
 
 def peek_remote_manifest(
@@ -1672,8 +1848,8 @@ def peek_remote_manifest(
 ) -> dict | None:
     """Read a glacier's level manifest out of a remote v2 zip bundle.
 
-    Streams via HTTP range requests - the bundle is never downloaded.
-    Works because both zip layers of v2 bundles are STORED.
+    Reads via HTTP range requests - the bundle is never downloaded.
+    Works because the per-glacier zips are STORED in the bundle.
 
     Parameters
     ----------
@@ -1699,59 +1875,6 @@ def peek_remote_manifest(
                 return json.load(mf)
     except (KeyError, zipfile.BadZipFile, requests.HTTPError):
         return None
-
-
-def open_remote_group(
-    bundle_url: str,
-    rgi_id: str,
-    filename: str,
-    filesuffix: str = "",
-    block_size: int = 8192,
-):
-    """Lazily open a dataset group of a glacier inside a remote v2 bundle.
-
-    The group's netCDF member is read in place through both zip layers
-    with h5netcdf. The client only receives the zip central directories,
-    the HDF5 metadata and the requested chunks, but not the bundle.
-
-    Parameters
-    ----------
-    bundle_url : str
-        URL of the outer bundle zip.
-    rgi_id : str
-        The glacier's RGI ID.
-    filename : str
-        Group base name (must be listed in cfg.BASENAMES), e.g.
-        ``'climate_historical'``.
-    filesuffix : str, optional
-        Append a suffix to the group name.
-    block_size : int, default 8192
-        HTTP range block size.
-
-    Returns
-    -------
-    xr.Dataset
-        The lazily-loaded group.
-    """
-    import xarray as xr
-
-    http_file, outer, inner = _open_inner_zip(
-        bundle_url, rgi_id, block_size=block_size
-    )
-    fobj = inner.open(f"{rgi_id}/{filename}{filesuffix or ''}.nc")
-    ds = xr.open_dataset(fobj, engine="h5netcdf", chunks=None)
-    # the dataset is lazy, so the zip/HTTP handles need to be closed.
-    close_ds = ds._close
-
-    def _close():
-        # TODO: This could also be done in a context manager? Needs benchmarking.
-        if close_ds is not None:
-            close_ds()
-        for f in (fobj, inner, outer, http_file):
-            f.close()
-
-    ds.set_close(_close)
-    return ds
 
 
 def get_dataframe_from_file(file_path: Path | str, **kwargs) -> pd.DataFrame:

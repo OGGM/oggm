@@ -294,6 +294,8 @@ def _peek_level_manifest(tar_base: str, rgi_id: str, label: str) -> dict | None:
     ----------
     tar_base : str
         Path to the cached bundle file: a legacy or v1 tar, or a v2 zip.
+        Also the glacier's own zip (``{rgi_id}.zip``), when it was fetched
+        alone out of a v2 bundle.
     rgi_id : str
         The glacier's RGI ID.
     label : str
@@ -306,6 +308,14 @@ def _peek_level_manifest(tar_base: str, rgi_id: str, label: str) -> dict | None:
         archive, or None for legacy (pre-manifest) bundles.
     """
     bundle_dir = os.path.basename(tar_base)
+    if bundle_dir == f"{rgi_id}.zip":
+        # the glacier's own zip
+        try:
+            with zipfile.ZipFile(tar_base) as inner:
+                with inner.open(f"{rgi_id}/{label}.manifest.json") as mf:
+                    return json.load(mf)
+        except (KeyError, zipfile.BadZipFile, OSError):
+            return None
     if bundle_dir.endswith((".tar", ".zip")):
         bundle_dir = bundle_dir[:-4]
     if tar_base.endswith(".zip"):
@@ -412,8 +422,13 @@ def _stamp_fetched_from(dirpath: str, sources: dict[str, str | None]):
 
 
 def _member_tars(tars, rgi_id):
-    """Per-glacier member paths of bundles, as one path if alone."""
+    """Per-glacier member paths of bundles, as one path if alone.
+
+    A glacier's own zip, fetched alone out of a v2 bundle, is its own
+    member path.
+    """
     out = [
+        tb if os.path.basename(tb) == rgi_id + ".zip" else
         os.path.join(
             tb[:-4], rgi_id + (".zip" if tb.endswith(".zip") else ".tar.gz")
         )
@@ -424,7 +439,13 @@ def _member_tars(tars, rgi_id):
 
 def gdir_from_prepro(entity, from_prepro_level=None,
                      prepro_border=None, prepro_rgi_version=None,
-                     base_url=None):
+                     base_url=None, single_ids=None):
+    """A glacier directory from a preprocessed level.
+
+    The glaciers listed in ``single_ids`` are fetched alone out of their
+    bundles, if the dataset allows it (see ``utils.get_prepro_gdir``). The
+    bundles of the others are downloaded whole.
+    """
 
     if prepro_border is None:
         prepro_border = int(cfg.PARAMS['border'])
@@ -432,9 +453,11 @@ def gdir_from_prepro(entity, from_prepro_level=None,
         prepro_rgi_version = cfg.PARAMS['rgi_version']
 
     rid = _rgi_id_of(entity)
+    single = single_ids is not None and rid in single_ids
 
     tar_base = utils.get_prepro_gdir(prepro_rgi_version, rid, prepro_border,
-                                     from_prepro_level, base_url=base_url)
+                                     from_prepro_level, base_url=base_url,
+                                     single=single)
 
     # Legacy bundles without manifest are cumulative so one fetch is enough
     tars, sources = _layered_level_tars(
@@ -444,7 +467,8 @@ def gdir_from_prepro(entity, from_prepro_level=None,
         base_url,
         lambda url, lbl: (
             utils.get_prepro_gdir(
-                prepro_rgi_version, rid, prepro_border, lbl[1:], base_url=url
+                prepro_rgi_version, rid, prepro_border, lbl[1:], base_url=url,
+                single=single,
             ),
             url,
         ),
@@ -554,6 +578,27 @@ def _check_rgi_input(rgidf=None, err_on_lvl2=False):
     if len(u) < len(rgi_ids):
         raise InvalidWorkflowError('Found duplicates in the list of '
                                    'RGI IDs: {}'.format(u[c > 1]))
+
+
+# With fewer glaciers than this in a 100-glacier bundle, each is fetched
+# alone out of the bundle instead of downloading the bundle
+_SINGLE_FETCH_MAX = 10
+
+
+def _single_fetch_ids(entities):
+    """The glaciers to fetch alone out of their bundles.
+
+    Fetching one glacier takes three requests and its own size, a bundle
+    one request and the size of 100 glaciers: for a few glaciers of a
+    bundle the first is cheaper, and what tutorials and single-glacier
+    studies need. Only datasets with zip bundles allow it.
+    """
+    rids = [_rgi_id_of(e) for e in entities]
+    # the 100-glacier bundle of each glacier, e.g. RGI60-07.000
+    bundles = [f"{rid[:-6]}.{rid[-5:-2]}" for rid in rids]
+    counts = pd.Series(bundles).value_counts()
+    return frozenset(rid for rid, b in zip(rids, bundles)
+                     if counts[b] < _SINGLE_FETCH_MAX)
 
 
 def _rgi_id_of(entity):
@@ -812,7 +857,8 @@ def init_glacier_directories(rgidf=None, *, reset=False, force=False,
                                         from_prepro_level=from_prepro_level,
                                         prepro_border=prepro_border,
                                         prepro_rgi_version=prepro_rgi_version,
-                                        base_url=prepro_base_url)
+                                        base_url=prepro_base_url,
+                                        single_ids=_single_fetch_ids(entities))
         else:
             # The intersects are only needed to create new directories from
             # RGI entities (existing directories are opened as they are)

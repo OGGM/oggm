@@ -150,7 +150,7 @@ class TestGroupAccess:
 
 
 class TestGriddedFunnel:
-    """GriddedNcdfFile keeps its API and writes the compressed group."""
+    """GriddedNcdfFile keeps its API and writes the group."""
 
     def test_gridded_ncdf_file_syncs_group(self, tmp_path, hef_gdir):
         from oggm.core.gis import GriddedNcdfFile
@@ -169,18 +169,13 @@ class TestGriddedFunnel:
 
         assert os.path.isfile(gdir.get_filepath("gridded_data"))
 
-        # group content: what was there before plus the new variable,
-        # compressed even though createVariable had no zlib
+        # group content: what was there before plus the new variable
         with gdir.open_group("gridded_data") as ds:
             for name in ref.data_vars:
                 assert_allclose(ds[name].values, ref[name].values, err_msg=name)
             assert ds.attrs["pyproj_srs"] == ref.attrs["pyproj_srs"]
             assert_allclose(ds["v2_shim_test"].values, 1.5)
             assert ds["v2_shim_test"].attrs["units"] == "m"
-            enc = ds["v2_shim_test"].encoding
-            assert enc.get("zlib") is True
-            assert enc.get("shuffle") is True
-            assert enc.get("complevel") == 4
 
     def test_task_writes_reach_the_group(self, tmp_path, hef_gdir):
         from oggm import tasks
@@ -225,7 +220,7 @@ class TestClimateFunnel:
         )
 
         fp = gdir.get_filepath("gcm_data", filesuffix="_v2clim")
-        with xr.open_dataset(fp, engine="h5netcdf", decode_times=False) as ds:
+        with xr.open_dataset(fp, decode_times=False) as ds:
             assert ds["time"].dtype == np.int32
             assert ds["prcp"].encoding.get("complevel") == 4
 
@@ -397,9 +392,10 @@ class TestZipContainers:
             assert any(
                 n == f"{rid}/inversion_flowlines.npz" for n in names
             )
-            # STORED members so HTTP ranges can stream them
+            # the files of a glacier are compressed
             assert all(
-                zi.compress_type == zipfile.ZIP_STORED for zi in zf.infolist()
+                zi.compress_type == zipfile.ZIP_DEFLATED
+                for zi in zf.infolist()
             )
 
     def test_gdir_to_archive_zip_include(self, tmp_path):
@@ -1066,10 +1062,16 @@ def range_server(request, v2_tree):
 
 
 class TestStreaming:
-    """Phase B: lazy remote reads via HTTP ranges (mock server)."""
+    """Remote reads via HTTP ranges (mock server)."""
 
     BUNDLE = "RGI62/b_040/L1/RGI50-11/RGI50-11.008.zip"
     RID = "RGI50-11.00897"
+
+    @pytest.fixture(autouse=True)
+    def online(self, range_server, monkeypatch):
+        url, _ = range_server
+        monkeypatch.setitem(cfg.PARAMS, "has_internet", True)
+        monkeypatch.setitem(cfg.PARAMS, "download_url_allowlist", [url])
 
     def test_peek_remote_manifest(self, range_server):
         from oggm.utils._downloads import peek_remote_manifest
@@ -1082,39 +1084,115 @@ class TestStreaming:
         # missing label -> None, not a crash
         assert peek_remote_manifest(f"{url}/{self.BUNDLE}", self.RID, "L9") is None
 
-    def test_open_remote_group_streams_ranges(
-        self, range_server, tmp_path, v2_tree
-    ):
-        from oggm.utils._downloads import open_remote_group
+    def test_fetch_bundle_member(self, range_server, tmp_path, v2_tree):
+        from oggm.utils._downloads import fetch_bundle_member
 
         url, stats = range_server
         stats["statuses"].clear()
-        stats["bytes"] = 0
+        stats["ranges"].clear()
 
-        with open_remote_group(
-            f"{url}/{self.BUNDLE}", self.RID, "climate_historical"
-        ) as ds:
-            remote_temp = ds["temp"].values
-            remote_ref_hgt = ds.attrs["ref_hgt"]
-
-        # ground truth: extract the same member locally
-        member = _member(v2_tree, "L1", self.RID, ".zip")
-        to_dir = str(tmp_path / self.RID)
-        utils.robust_archive_extract(member, to_dir)
-        with xr.open_dataset(
-            os.path.join(to_dir, "climate_historical.nc"), engine="h5netcdf"
-        ) as ref:
-            assert_allclose(remote_temp, ref["temp"].values)
-            assert remote_ref_hgt == ref.attrs["ref_hgt"]
-
-        # streaming proof: ranged responses only, and far fewer bytes
-        # than the whole bundle
-        bundle_size = os.path.getsize(
-            os.path.join(os.path.dirname(os.path.dirname(v2_tree)), self.BUNDLE)
+        fp = fetch_bundle_member(
+            f"{url}/{self.BUNDLE}", self.RID, str(tmp_path / "member.zip")
         )
-        assert 206 in stats["statuses"]
-        assert 200 not in stats["statuses"]
-        assert stats["bytes"] < bundle_size / 2
+        assert fp == str(tmp_path / "member.zip")
+
+        # the same zip as in the bundle on the server
+        bundle = os.path.join(
+            os.path.dirname(os.path.dirname(v2_tree)), self.BUNDLE
+        )
+        name = f"{os.path.basename(bundle)[:-4]}/{self.RID}.zip"
+        with zipfile.ZipFile(bundle) as outer:
+            assert outer.getinfo(name).compress_type == zipfile.ZIP_STORED
+            with open(fp, "rb") as f:
+                assert f.read() == outer.read(name)
+        # its files are compressed
+        with zipfile.ZipFile(fp) as inner:
+            assert f"{self.RID}/L1.manifest.json" in inner.namelist()
+            assert all(
+                zi.compress_type == zipfile.ZIP_DEFLATED
+                for zi in inner.infolist()
+            )
+
+        # two ranged requests: the index of the bundle, then the glacier
+        assert stats["statuses"] == [206, 206]
+
+    def test_fetch_bundle_member_not_there(self, range_server, tmp_path):
+        from oggm.utils._downloads import fetch_bundle_member
+
+        url, _ = range_server
+        out = str(tmp_path / "member.zip")
+        # a glacier which is not in the bundle, and a bundle which is not
+        # on the server: no file, and the caller downloads the bundle
+        assert fetch_bundle_member(
+            f"{url}/{self.BUNDLE}", "RGI50-11.00899", out) is None
+        assert fetch_bundle_member(
+            f"{url}/{self.BUNDLE[:-4]}9.zip", self.RID, out) is None
+        assert not os.path.exists(out)
+
+    def test_init_fetches_single_glaciers(
+        self, range_server, tmp_path, monkeypatch
+    ):
+        from oggm import tasks
+        from oggm.utils import _downloads
+
+        url, stats = range_server
+        wd = str(tmp_path / "wd")
+        os.makedirs(wd)
+        cache = str(tmp_path / "dl_cache")
+        monkeypatch.setitem(cfg.PATHS, "working_dir", wd)
+        monkeypatch.setitem(cfg.PATHS, "dl_cache_dir", cache)
+        monkeypatch.setitem(cfg.PARAMS, "dl_cache_readonly", False)
+        monkeypatch.setattr(_downloads, "_prepro_bundle_format", {})
+        # the mock server has no page for a folder
+        monkeypatch.setattr(utils, "url_exists", lambda url: True)
+        stats["statuses"].clear()
+
+        def init():
+            return workflow.init_glacier_directories(
+                [self.RID],
+                from_prepro_level=4,
+                prepro_border=40,
+                prepro_rgi_version="62",
+                prepro_base_url=url + "/",
+            )[0]
+
+        gdir = init()
+        # L4 and its parents down to L1: each with two ranged requests at
+        # most (one if the bundle is so small that the request for its
+        # index holds it all), and no bundle is downloaded whole (that
+        # would be a 200)
+        assert set(stats["statuses"]) == {206}
+        assert 4 <= len(stats["statuses"]) <= 8
+        assert not glob.glob(os.path.join(cache, "**", "RGI50-11.008.zip"),
+                             recursive=True)
+        members = glob.glob(os.path.join(cache, "**", self.RID + ".zip"),
+                            recursive=True)
+        assert len(members) == 4
+
+        # a functional glacier directory
+        assert gdir.has_file("gridded_data")
+        assert gdir.read_shapefile("outlines").crs is not None
+        tasks.run_from_climate_data(
+            gdir, ys=1990, ye=1992, output_filesuffix="_single"
+        )
+        with xr.open_dataset(
+            gdir.get_filepath("model_diagnostics", filesuffix="_single")
+        ) as ds:
+            assert ds.volume_m3.isel(time=-1) > 0
+
+        # a second time everything comes from the cache
+        stats["statuses"].clear()
+        init()
+        assert stats["statuses"] == []
+
+    def test_single_fetch_ids(self):
+        from oggm.workflow import _single_fetch_ids
+
+        few = [f"RGI60-11.008{i:02d}" for i in range(9)]
+        many = [f"RGI60-11.009{i:02d}" for i in range(10)]
+        rgi7 = ["RGI2000-v7.0-G-11-00897"]
+        # fewer than 10 glaciers of a bundle are fetched one by one
+        assert _single_fetch_ids(few + many + rgi7) == frozenset(few + rgi7)
 
     def test_peek_remote_manifest_direct_ranges(self, range_server):
         # Phase C: the peek also fetches each byte region at most once
@@ -1132,43 +1210,3 @@ class TestStreaming:
         spans = sorted((s, e) for _, s, e in stats["ranges"])
         for (_, prev_end), (next_start, _) in zip(spans, spans[1:]):
             assert next_start > prev_end, f"overlapping range fetches: {spans}"
-
-    def test_open_remote_group_direct_ranges(
-        self, range_server, tmp_path, v2_tree
-    ):
-        # Phase C: one group open resolves each byte region at most once
-        # (the fsspec chain re-read the outer central directory ~3x).
-        from oggm.utils._downloads import open_remote_group
-
-        url, stats = range_server
-        stats["statuses"].clear()
-        stats["ranges"].clear()
-        stats["bytes"] = 0
-
-        with open_remote_group(
-            f"{url}/{self.BUNDLE}", self.RID, "climate_historical"
-        ) as ds:
-            remote_temp = ds["temp"].values
-
-        member = _member(v2_tree, "L1", self.RID, ".zip")
-        to_dir = str(tmp_path / "direct" / self.RID)
-        utils.robust_archive_extract(member, to_dir)
-        with xr.open_dataset(
-            os.path.join(to_dir, "climate_historical.nc"), engine="h5netcdf"
-        ) as ref:
-            assert_allclose(remote_temp, ref["temp"].values)
-
-        # ranged responses only, no full downloads
-        assert 206 in stats["statuses"]
-        assert 200 not in stats["statuses"]
-
-        # every byte region fetched at most once: requested ranges are
-        # pairwise non-overlapping (covers the outer central directory too)
-        spans = sorted((s, e) for _, s, e in stats["ranges"])
-        for (_, prev_end), (next_start, _) in zip(spans, spans[1:]):
-            assert next_start > prev_end, f"overlapping range fetches: {spans}"
-
-        bundle_size = os.path.getsize(
-            os.path.join(os.path.dirname(os.path.dirname(v2_tree)), self.BUNDLE)
-        )
-        assert stats["bytes"] < bundle_size / 2
