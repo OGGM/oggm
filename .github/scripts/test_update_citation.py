@@ -1,4 +1,15 @@
-from update_citation import changelog_contributors, merge_authors
+from update_citation import changelog_contributors, merge_authors, read_exclude
+
+
+def test_excluded_logins_are_never_added():
+    out = merge_authors([], [("jdoe", "Jane Doe"), ("Typo-Bot", None)],
+                        exclude=["typo-bot"])
+    assert out == [{"given-names": "Jane", "family-names": "Doe", "alias": "jdoe"}]
+
+
+def test_read_exclude_ignores_comments_and_blank_lines():
+    text = "# header\n\njdoe   # typo fixes only\n  jsmith\n"
+    assert read_exclude(text) == ["jdoe", "jsmith"]
 
 
 def test_new_contributor_is_appended_with_split_name():

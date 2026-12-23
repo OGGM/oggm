@@ -9,6 +9,7 @@ authors:
   alias: fmaussion
 - given-names: Anton
   family-names: Butenko
+  alias: anton-ub
 - given-names: Nicolas
   family-names: Champollion
   alias: nchampollion
@@ -83,8 +84,6 @@ authors:
 - given-names: Rebekka
   family-names: Neugebauer
   alias: rebneugebauer
-- family-names: monsterlag
-  alias: monsterlag
 - given-names: Ruitang
   family-names: Yang
   alias: Ruitangtang
@@ -106,12 +105,27 @@ authors:
 - given-names: Brandon S.
   family-names: Tober
   alias: btobers
-- given-names: Louis
-  family-names: Schlegel
-  alias: louisschlegel
 - given-names: Jan
   family-names: Malles
   alias: jmalles
+- given-names: Samar
+  family-names: Minallah
+  alias: minallah
+- given-names: Hongyu
+  family-names: Zhao
+  alias: giser-zhy
+- given-names: Schmitty
+  family-names: Thompson
+  alias: sumnonpuella
+- given-names: Lizz
+  family-names: Ultee
+  alias: ehultee
+- given-names: Jordi
+  family-names: Bolibar
+  alias: JordiBolibar
+- given-names: David
+  family-names: Loibl
+  alias: David-Loibl
 license: BSD-3-Clause
 url: https://oggm.org
 repository-code: https://github.com/OGGM/oggm

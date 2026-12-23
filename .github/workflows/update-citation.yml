@@ -47,5 +47,5 @@ jobs:
           if [ -z "$(gh pr list --head update-citation --state open --json number --jq '.[]')" ]; then
             gh pr create --base "$GITHUB_REF_NAME" --head update-citation \
               --title "Add new contributors to CITATION.cff" \
-              --body "New contributors from whats-new.rst and GitHub, found via the *Update citation* workflow. Please check names before merging: entries are matched by \`alias\` (GitHub login), so edits made here are kept on later runs."
+              --body "New contributors from whats-new.rst and GitHub, found via the *Update citation* workflow. Please check names before merging: entries are matched by \`alias\` (GitHub login), so edits made here are kept on later runs. To leave someone out for good, add their login to \`.github/scripts/citation_exclude.txt\` instead of only deleting their entry."
           fi
