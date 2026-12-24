@@ -66,6 +66,8 @@ Input/Output
     utils.copy_to_basedir
     utils.gdir_to_tar
     utils.base_dir_to_tar
+    utils.gdir_to_archive
+    utils.base_dir_to_bundles
     utils.write_addon
     utils.bundle_addon
     utils.apply_addon

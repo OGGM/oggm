@@ -674,6 +674,18 @@ def test_intersects_argument(tmp_path):
     assert not gdir.has_file('intersects')
 
 
+def test_existing_v2_gdirs_found_without_rgidf(tmp_path):
+    # v2 directories hold outlines.parquet, not outlines.shp/.tar.gz
+    cfg.initialize()
+    cfg.PATHS['working_dir'] = str(tmp_path)
+    hef = gpd.read_file(get_demo_file('rgi7g_hef.shp'))
+    inter = get_demo_file('rgi7g_hef_intersects.shp')
+    gdir = workflow.init_glacier_directories(hef, intersects=inter)[0]
+    assert os.path.exists(os.path.join(gdir.dir, 'outlines.parquet'))
+    found = workflow.init_glacier_directories()
+    assert [g.rgi_id for g in found] == [gdir.rgi_id]
+
+
 def test_existing_gdir_opened_as_is(tmp_path):
     # Outlines and intersects are only written at creation (#1981)
     cfg.initialize()

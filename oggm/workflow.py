@@ -8,6 +8,7 @@ import shutil
 import warnings
 import tarfile
 import multiprocessing
+import zipfile
 from collections.abc import Sequence
 
 # External libs
@@ -287,12 +288,14 @@ def execute_parallel_tasks(gdir, tasks):
 
 
 def _peek_level_manifest(tar_base: str, rgi_id: str, label: str) -> dict | None:
-    """Read a glacier's level manifest from inside a cached bundle tar.
+    """Read a glacier's level manifest from inside a cached bundle.
 
     Parameters
     ----------
     tar_base : str
-        Path to the cached bundle tar file.
+        Path to the cached bundle file, a tar or a zip.
+        Also the glacier's own zip (``{rgi_id}.zip``), when it was fetched
+        alone out of a zip bundle.
     rgi_id : str
         The glacier's RGI ID.
     label : str
@@ -302,11 +305,31 @@ def _peek_level_manifest(tar_base: str, rgi_id: str, label: str) -> dict | None:
     -------
     dict | None
         The parsed ``{label}.manifest.json`` of the glacier's member
-        tarfile, or None for legacy (pre-manifest) bundles.
+        archive, or None for legacy (pre-manifest) bundles.
     """
     bundle_dir = os.path.basename(tar_base)
-    if bundle_dir.endswith(".tar"):
+    if bundle_dir == f"{rgi_id}.zip":
+        # the glacier's own zip
+        try:
+            with zipfile.ZipFile(tar_base) as inner:
+                with inner.open(f"{rgi_id}/{label}.manifest.json") as mf:
+                    return json.load(mf)
+        except (KeyError, zipfile.BadZipFile, OSError):
+            return None
+    if bundle_dir.endswith((".tar", ".zip")):
         bundle_dir = bundle_dir[:-4]
+    if tar_base.endswith(".zip"):
+        # zip-of-zip bundle; member names always use '/'
+        try:
+            with zipfile.ZipFile(tar_base) as outer:
+                with outer.open(f"{bundle_dir}/{rgi_id}.zip") as fobj:
+                    with zipfile.ZipFile(fobj) as inner:
+                        with inner.open(f"{rgi_id}/{label}.manifest.json") as mf:
+                            return json.load(mf)
+        # KeyError means a bundle without a manifest
+        # BadZipFile means a possible truncated download
+        except (KeyError, zipfile.BadZipFile, OSError):
+            return None
     try:
         with tarfile.open(tar_base, "r") as tf:
             member = tf.getmember(os.path.join(bundle_dir, rgi_id + ".tar.gz"))
@@ -399,16 +422,30 @@ def _stamp_fetched_from(dirpath: str, sources: dict[str, str | None]):
 
 
 def _member_tars(tars, rgi_id):
-    """Per-glacier member paths of bundle tars, as one path if alone."""
+    """Per-glacier member paths of bundles, as one path if alone.
+
+    A glacier's own zip, fetched alone out of a zip bundle, is its own
+    member path.
+    """
     out = [
-        os.path.join(tb.replace(".tar", ""), rgi_id + ".tar.gz") for tb in tars
+        tb if os.path.basename(tb) == rgi_id + ".zip" else
+        os.path.join(
+            tb[:-4], rgi_id + (".zip" if tb.endswith(".zip") else ".tar.gz")
+        )
+        for tb in tars
     ]
     return out[0] if len(out) == 1 else out
 
 
 def gdir_from_prepro(entity, from_prepro_level=None,
                      prepro_border=None, prepro_rgi_version=None,
-                     base_url=None):
+                     base_url=None, single_ids=None):
+    """A glacier directory from a preprocessed level.
+
+    The glaciers listed in ``single_ids`` are fetched alone out of their
+    bundles, if the dataset allows it (see ``utils.get_prepro_gdir``). The
+    bundles of the others are downloaded whole.
+    """
 
     if prepro_border is None:
         prepro_border = int(cfg.PARAMS['border'])
@@ -416,9 +453,11 @@ def gdir_from_prepro(entity, from_prepro_level=None,
         prepro_rgi_version = cfg.PARAMS['rgi_version']
 
     rid = _rgi_id_of(entity)
+    single = single_ids is not None and rid in single_ids
 
     tar_base = utils.get_prepro_gdir(prepro_rgi_version, rid, prepro_border,
-                                     from_prepro_level, base_url=base_url)
+                                     from_prepro_level, base_url=base_url,
+                                     single=single)
 
     # Legacy bundles without manifest are cumulative so one fetch is enough
     tars, sources = _layered_level_tars(
@@ -428,7 +467,8 @@ def gdir_from_prepro(entity, from_prepro_level=None,
         base_url,
         lambda url, lbl: (
             utils.get_prepro_gdir(
-                prepro_rgi_version, rid, prepro_border, lbl[1:], base_url=url
+                prepro_rgi_version, rid, prepro_border, lbl[1:], base_url=url,
+                single=single,
             ),
             url,
         ),
@@ -450,14 +490,15 @@ def gdir_from_tar(entity, from_tar, base_url=None, prepro_border=None,
     new_bundle = f"{region}.{rgi_id[-5:-2]}"
 
     def locate(level_dir):
-        new_path = os.path.join(level_dir, region, new_bundle + ".tar")
-        old_path = os.path.join(level_dir, region, rgi_id[:-3] + ".tar")
-        if os.path.exists(new_path):
-            return new_path
-        if os.path.exists(old_path):
-            return old_path
+        for path in (
+            os.path.join(level_dir, region, new_bundle + ".zip"),
+            os.path.join(level_dir, region, new_bundle + ".tar"),
+            os.path.join(level_dir, region, rgi_id[:-3] + ".tar"),
+        ):
+            if os.path.exists(path):
+                return path
         raise FileNotFoundError(
-            "Cannot find bundle tar for {} in {}".format(rgi_id, level_dir)
+            "Cannot find bundle for {} in {}".format(rgi_id, level_dir)
         )
 
     tar_base = locate(from_tar)
@@ -537,6 +578,27 @@ def _check_rgi_input(rgidf=None, err_on_lvl2=False):
     if len(u) < len(rgi_ids):
         raise InvalidWorkflowError('Found duplicates in the list of '
                                    'RGI IDs: {}'.format(u[c > 1]))
+
+
+# With fewer glaciers than this in a 100-glacier bundle, each is fetched
+# alone out of the bundle instead of downloading the bundle
+_SINGLE_FETCH_MAX = 10
+
+
+def _single_fetch_ids(entities):
+    """The glaciers to fetch alone out of their bundles.
+
+    Fetching one glacier takes three requests and its own size, a bundle
+    one request and the size of 100 glaciers: for a few glaciers of a
+    bundle the first is cheaper, and what tutorials and single-glacier
+    studies need. Only datasets with zip bundles allow it.
+    """
+    rids = [_rgi_id_of(e) for e in entities]
+    # the 100-glacier bundle of each glacier, e.g. RGI60-07.000
+    bundles = [f"{rid[:-6]}.{rid[-5:-2]}" for rid in rids]
+    counts = pd.Series(bundles).value_counts()
+    return frozenset(rid for rid, b in zip(rids, bundles)
+                     if counts[b] < _SINGLE_FETCH_MAX)
 
 
 def _rgi_id_of(entity):
@@ -773,7 +835,8 @@ def init_glacier_directories(rgidf=None, *, reset=False, force=False,
         gl_dir = os.path.join(cfg.PATHS['working_dir'], 'per_glacier')
         gdirs = []
         for root, _, files in os.walk(gl_dir):
-            if files and ('outlines.shp' in files or
+            if files and ('outlines.parquet' in files or
+                          'outlines.shp' in files or
                           'outlines.tar.gz' in files):
                 gdirs.append(oggm.GlacierDirectory(os.path.basename(root)))
     else:
@@ -794,7 +857,8 @@ def init_glacier_directories(rgidf=None, *, reset=False, force=False,
                                         from_prepro_level=from_prepro_level,
                                         prepro_border=prepro_border,
                                         prepro_rgi_version=prepro_rgi_version,
-                                        base_url=prepro_base_url)
+                                        base_url=prepro_base_url,
+                                        single_ids=_single_fetch_ids(entities))
         else:
             # The intersects are only needed to create new directories from
             # RGI entities (existing directories are opened as they are)
@@ -853,11 +917,23 @@ def apply_addons(gdirs, addons, base_urls=None, bin=True):
         not in ``utils.ADDON_URLS``
     bin : bool, default True
         bin the variables onto the elevation band flowlines
+
+    Notes
+    -----
+    As :py:func:`init_glacier_directories`, this fetches the glaciers alone
+    out of their 100-glacier bundle when only a few glaciers of a bundle
+    are asked for, and downloads the bundle otherwise.
     """
     base_urls = base_urls or {}
+    single_ids = _single_fetch_ids([g.rgi_id for g in gdirs])
     for addon in utils.tolist(addons):
-        execute_entity_task(tasks.apply_addon, gdirs, addon=addon,
-                            base_url=base_urls.get(addon), bin=bin)
+        # the same call for all, unless only some are fetched alone
+        for single in (True, False):
+            sel = [g for g in gdirs if (g.rgi_id in single_ids) == single]
+            if sel:
+                execute_entity_task(tasks.apply_addon, sel, addon=addon,
+                                    base_url=base_urls.get(addon), bin=bin,
+                                    single=single)
 
 
 @global_task(log)
