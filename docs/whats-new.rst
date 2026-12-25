@@ -561,24 +561,14 @@ Enhancements
   single glacier can therefore be fetched out of a bundle on the server
   without downloading the bundle. ``workflow.init_glacier_directories`` and
   ``workflow.apply_addons`` do so when fewer than 10 glaciers of a bundle
-  are asked for (as in tutorials and single-glacier studies): for one
-  glacier at level 5 this is about 0.2 MB in three requests, where a
-  12 MB bundle was downloaded before. The glacier's zip is kept in the
-  download cache. For more glaciers of a bundle, when the bundle is in the
-  download cache already, or when the server does not serve HTTP range
-  requests, the bundle is downloaded as before. Glacier directories
-  published as tar bundles are still read. New functions:
-  ``utils.gdir_to_archive`` and ``utils.base_dir_to_bundles`` (which
-  ``run_prepro_levels`` now uses), ``utils.robust_archive_extract``,
-  ``utils.fetch_bundle_member`` and ``utils.get_bundle_member``
-  (:pull:`1966`).
+  are asked for. The glacier's zip is kept in the download cache.
+  Glacier directories published as tar bundles are still read (:pull:`2093`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_ and
   `Fabien Maussion <https://github.com/fmaussion>`_
 - The shapefiles of a glacier directory (``outlines``, ``intersects``...) are
   now written as GeoParquet files (e.g. ``outlines.parquet``): one file
   instead of a tar of five, which keeps the column types and long column
-  names. ``gdir.read_shapefile`` reads both formats, and ``gdir.has_file``
-  knows both (:pull:`1966`).
+  names. ``gdir.read_shapefile`` reads both formats (:pull:`2093`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_
 
 Bug fixes
@@ -987,16 +977,14 @@ Breaking changes
 - OGGM no longer uses or requires the ``test_dir`` entry in ``~/.oggm_config``.
   Test helpers marked ``init_*`` in ``oggm.tests.funcs`` now require the keyword argument ``base_dir``, and ``get_test_dir`` has been removed (:pull:`2022`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_
-- ``gdir.write_shapefile`` writes GeoParquet files (see above).
-  ``gdir.get_filepath`` still returns the ``.shp`` path: code opening that
-  path itself has to use ``gdir.read_shapefile`` instead.
-  ``use_tar_shapefiles`` only matters for reading older directories. This
-  needs geopandas 1.0 or later (:pull:`1966`).
+- ``gdir.write_shapefile`` now writes GeoParquet files: read them with
+  ``gdir.read_shapefile``. ``use_tar_shapefiles`` is only used to read
+  older directories. This needs geopandas 1.0 or later (:pull:`2093`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_
 - ``run_prepro_levels`` writes zip bundles, with manifest schema ``2.0``.
   Earlier OGGM versions cannot read them (they say so). The add-on trees
   have to be zip bundles: add-ons published as tar bundles are not read
-  any more (:pull:`1966`).
+  any more (:pull:`2093`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_ and
   `Fabien Maussion <https://github.com/fmaussion>`_
 

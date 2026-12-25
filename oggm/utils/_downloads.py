@@ -279,6 +279,73 @@ def _is_cache_hit(path: str) -> bool:
     return False
 
 
+def _cache_dirs() -> tuple[str, bool, str, bool]:
+    """The folders of the download cache.
+
+    Returns
+    -------
+    tuple
+        ``(cache_dir, cache_ro, fb_cache_dir, check_fb_dir)``: the cache
+        directory and whether it is read-only, the fallback cache
+        directory (written to when the cache is read-only), and whether
+        only the sample data may be written to the fallback directory.
+
+    Raises
+    ------
+    InvalidParamsError
+        If there is no cache directory and no working directory.
+    """
+    cache_dir = cfg.PATHS['dl_cache_dir']
+    cache_ro = cfg.PARAMS['dl_cache_readonly']
+
+    # A lot of logic below could be simplified but it's also not too important
+    wd = cfg.PATHS.get('working_dir')
+    if wd:
+        # this is for real runs
+        fb_cache_dir = os.path.join(wd, 'cache')
+        check_fb_dir = False
+    else:
+        # Nothing have been set up yet, this is bad - find a place to write
+        # This should happen on read-only cluster only but still
+        wd = os.environ.get('OGGM_WORKDIR')
+        if wd is not None and os.path.isdir(wd):
+            fb_cache_dir = os.path.join(wd, 'cache')
+        else:
+            fb_cache_dir = os.path.join(cfg.CACHE_DIR, 'cache')
+        check_fb_dir = True
+
+    if not cache_dir:
+        # Defaults to working directory: it must be set!
+        if not cfg.PATHS['working_dir']:
+            raise InvalidParamsError("Need a valid PATHS['working_dir']!")
+        cache_dir = fb_cache_dir
+        cache_ro = False
+
+    return cache_dir, cache_ro, fb_cache_dir, check_fb_dir
+
+
+def _cached_file(url: str) -> str | None:
+    """The path of a URL's file in the download cache, if it is there.
+
+    Only looks: nothing is downloaded and nothing is written.
+
+    Returns
+    -------
+    str | None
+        The path to the complete cached file, or None.
+    """
+    try:
+        cache_dir, _, fb_cache_dir, _ = _cache_dirs()
+    except InvalidParamsError:
+        return None
+    name = _get_url_cache_name(url)
+    for d in (fb_cache_dir, cache_dir):
+        path = os.path.join(d, name)
+        if _is_cache_hit(path):
+            return path
+    return None
+
+
 def _cached_download_helper(
     cache_obj_name: str,
     dl_func: Callable[[str], str | None],
@@ -319,31 +386,7 @@ def _cached_download_helper(
         Anything ``dl_func`` raises propagates once the temporary file
         is removed.
     """
-    cache_dir = cfg.PATHS['dl_cache_dir']
-    cache_ro = cfg.PARAMS['dl_cache_readonly']
-
-    # A lot of logic below could be simplified but it's also not too important
-    wd = cfg.PATHS.get('working_dir')
-    if wd:
-        # this is for real runs
-        fb_cache_dir = os.path.join(wd, 'cache')
-        check_fb_dir = False
-    else:
-        # Nothing have been set up yet, this is bad - find a place to write
-        # This should happen on read-only cluster only but still
-        wd = os.environ.get('OGGM_WORKDIR')
-        if wd is not None and os.path.isdir(wd):
-            fb_cache_dir = os.path.join(wd, 'cache')
-        else:
-            fb_cache_dir = os.path.join(cfg.CACHE_DIR, 'cache')
-        check_fb_dir = True
-
-    if not cache_dir:
-        # Defaults to working directory: it must be set!
-        if not cfg.PATHS['working_dir']:
-            raise InvalidParamsError("Need a valid PATHS['working_dir']!")
-        cache_dir = fb_cache_dir
-        cache_ro = False
+    cache_dir, cache_ro, fb_cache_dir, check_fb_dir = _cache_dirs()
 
     fb_path = os.path.join(fb_cache_dir, cache_obj_name)
     if not reset and _is_cache_hit(fb_path):
@@ -1539,8 +1582,22 @@ def _get_prepro_gdir_unlocked(
     # simply missing), so caching it could wrongly downgrade sibling glaciers.
     fmt = _prepro_bundle_format.get(url)
 
-    # Newer datasets publish zip bundles, so probe those first
     zip_url = f"{url}{region}/{new_bundle}.zip"
+    new_url = f"{url}{region}/{new_bundle}.tar"
+    old_url = f"{url}{region}/{old_bundle}.tar"
+
+    # A bundle which is in the download cache needs no request at all. This
+    # also makes cached datasets work offline, whatever their layout.
+    for bundle_url in (zip_url, new_url, old_url):
+        try:
+            _assert_url_in_allowlist(bundle_url)
+        except InvalidParamsError:
+            continue
+        cached = _cached_file(bundle_url)
+        if cached is not None:
+            return cached
+
+    # Newer datasets publish zip bundles, so probe those first
     if single and fmt in (None, "zip"):
         # Only this glacier's zip, if the bundle is not in the cache yet.
         # If that does not work (a tar dataset, a server without ranges)
@@ -1562,8 +1619,6 @@ def _get_prepro_gdir_unlocked(
             # confirmed zip dataset, so this glacier is simply missing
             raise RuntimeError(f"Could not find file at {zip_url}")
 
-    new_url = f"{url}{region}/{new_bundle}.tar"
-
     # Try the new 100-glacier bundle first, unless we already know this dataset
     # is legacy.
     if fmt in (None, "new"):
@@ -1580,7 +1635,6 @@ def _get_prepro_gdir_unlocked(
             raise RuntimeError(f"Could not find file at {new_url}")
 
     # Fall back to the old 1000-glacier bundle for legacy base_urls.
-    old_url = f"{url}{region}/{old_bundle}.tar"
     tar_base = file_downloader(old_url)
     if tar_base is None:
         raise RuntimeError(f"Could not find file at {old_url}")
@@ -1635,12 +1689,12 @@ class _HTTPRangeFile(io.RawIOBase):
             self._session.close()
             raise
 
-    def _request(self, method, headers=None):
+    def _request(self, method, headers=None, stream=False):
         """One request, tried again after a transient error."""
         for attempt in range(1, self._RETRIES + 1):
             try:
                 req = self._session.request(method, self._url, timeout=120,
-                                            headers=headers)
+                                            headers=headers, stream=stream)
                 if req.status_code < 500:
                     req.raise_for_status()
                     return req
@@ -1687,8 +1741,12 @@ class _HTTPRangeFile(io.RawIOBase):
                 j += 1
             lo = i * self._bs
             hi = min((j + 1) * self._bs, self._size) - 1
-            req = self._request("GET", headers={"Range": f"bytes={lo}-{hi}"})
+            # stream: a server which ignores the range answers with the
+            # whole file, which must not be read
+            req = self._request("GET", headers={"Range": f"bytes={lo}-{hi}"},
+                                stream=True)
             if req.status_code != 206:
+                req.close()
                 raise IOError(
                     f"server did not honor the range request "
                     f"(HTTP {req.status_code}): {self._url}"
@@ -1818,10 +1876,10 @@ def get_bundle_member(zip_url: str, rgi_id: str) -> str | None:
         :py:func:`fetch_bundle_member`). In both cases the caller goes on
         with the whole bundle.
     """
+    if _cached_file(zip_url) is not None:
+        return None
     cache_name = _get_url_cache_name(zip_url)
     try:
-        if _cached_download_helper(cache_name, lambda _: None) is not None:
-            return None
         return _cached_download_helper(
             f"{cache_name[:-4]}/{rgi_id}.zip",
             partial(fetch_bundle_member, zip_url, rgi_id),

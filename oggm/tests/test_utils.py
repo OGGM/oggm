@@ -3,6 +3,7 @@ import datetime
 import glob
 import json
 import logging
+import io
 import os
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ import sys
 import time
 import hashlib
 import tarfile
+import zipfile
 import platform
 import pytest
 import itertools
@@ -2168,6 +2170,49 @@ def test_get_prepro_gdir_bundle_cache(monkeypatch):
         f"{prefix}RGI60-11.00.tar",   # 2nd glacier: straight to old, no probe
     ]
     assert _downloads._prepro_bundle_format[f"{base_url}RGI62/b_080/L2/"] == "old"
+
+
+@pytest.mark.parametrize("bundle", ["RGI60-11.008.zip", "RGI60-11.008.tar",
+                                    "RGI60-11.00.tar"])
+def test_get_prepro_gdir_cached_bundle_offline(bundle, tmp_path, monkeypatch):
+    # A bundle in the download cache is found without any request, whatever
+    # the layout of the dataset: cached datasets work offline
+    from oggm.utils import _downloads
+
+    cfg.initialize()
+    base_url = "https://example.com/gdirs/"
+    url = f"{base_url}RGI62/b_080/L2/RGI60-11/{bundle}"
+    cache = tmp_path / "dl_cache"
+    fp = cache / _downloads._get_url_cache_name(url)
+    fp.parent.mkdir(parents=True)
+    if bundle.endswith(".zip"):
+        with zipfile.ZipFile(fp, "w") as zf:
+            zf.writestr("a.txt", "a")
+    else:
+        with tarfile.open(fp, "w") as tf:
+            ti = tarfile.TarInfo("a.txt")
+            ti.size = 1
+            tf.addfile(ti, io.BytesIO(b"a"))
+
+    def no_request(*args, **kwargs):
+        raise AssertionError("no request expected")
+
+    monkeypatch.setitem(cfg.PATHS, "dl_cache_dir", str(cache))
+    monkeypatch.setitem(cfg.PATHS, "working_dir", str(tmp_path / "wd"))
+    monkeypatch.setitem(cfg.PARAMS, "dl_cache_readonly", True)
+    monkeypatch.setitem(cfg.PARAMS, "has_internet", False)
+    monkeypatch.setitem(cfg.PARAMS, "download_url_allowlist", [base_url])
+    monkeypatch.setattr(_downloads, "_prepro_bundle_format", {})
+    monkeypatch.setattr(_downloads, "file_downloader", no_request)
+    monkeypatch.setattr(_downloads, "_HTTPRangeFile", no_request)
+
+    for single in (False, True):
+        out = _downloads._get_prepro_gdir_unlocked(
+            "62", "RGI60-11.00897", 80, 2, base_url=base_url, single=single)
+        assert out == str(fp)
+    # nothing was written to the caches
+    assert [p.name for p in cache.rglob("*") if p.is_file()] == [bundle]
+    assert not (tmp_path / "wd").exists()
 
 
 class TestPreproCLI:

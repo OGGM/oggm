@@ -3507,6 +3507,14 @@ def robust_archive_extract(
         os.remove(from_archive)
 
 
+def _default_archive(gdir_dir: str) -> str:
+    """The archive next to a glacier directory: its zip (see
+    :func:`gdir_to_archive`) if there is one, its tar otherwise."""
+    if os.path.isfile(gdir_dir + '.zip'):
+        return gdir_dir + '.zip'
+    return gdir_dir + '.tar.gz'
+
+
 def _extract_tars(from_tar: str, to_dir: str, delete_tar: bool = False):
     """Extract one archive or layer several level archives into a directory.
 
@@ -3711,12 +3719,13 @@ class GlacierDirectory(object):
         reset : bool, default=False
             empties the directory at construction (careful!)
         from_tar : str, list of str or bool, default=False
-            path to a tar file to extract the gdir data from. If set to
-            `True`, will check for a tar file at the expected location
-            in `base_dir`. A list of paths (the level tars of a chain, root
-            first) are layered into the directory in ascending order.
+            path to a tar or zip file to extract the gdir data from. If set
+            to `True`, will check for a zip file, then for a tar file, at
+            the expected location in `base_dir`. A list of paths (the level
+            archives of a chain, root first) are layered into the directory
+            in ascending order.
         delete_tar : bool, default=False
-            delete the original tar file after extraction.
+            delete the original archive after extraction.
         settings_filesuffix : str, default=''
             a filesuffix for a settings file to use
         observations_filesuffix : str, default=''
@@ -3758,7 +3767,7 @@ class GlacierDirectory(object):
                 if os.path.exists(_dir):
                     shutil.rmtree(_dir)
                 if from_tar is True:
-                    from_tar = _dir + '.tar.gz'
+                    from_tar = _default_archive(_dir)
                 _extract_tars(from_tar, _dir, delete_tar=delete_tar)
                 from_tar = False  # to not re-unpack later below
                 _shp = os.path.join(_dir, 'outlines.shp')
@@ -3805,7 +3814,7 @@ class GlacierDirectory(object):
 
         if from_tar:
             if from_tar is True:
-                from_tar = self.dir + '.tar.gz'
+                from_tar = _default_archive(self.dir)
             _extract_tars(from_tar, self.dir, delete_tar=delete_tar)
             write_shp = False
         else:
@@ -7020,6 +7029,10 @@ def gdir_to_archive(
             else [os.path.join(source_dir, rel) for rel in sorted(set(include))]
         )
         for root in roots:
+            if not os.path.exists(root):
+                raise FileNotFoundError(
+                    f"{root} is listed in `include` but does not exist."
+                )
             if os.path.isfile(root):
                 yield root, os.path.join(
                     arcbase, os.path.relpath(root, source_dir)

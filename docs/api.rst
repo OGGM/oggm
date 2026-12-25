@@ -230,6 +230,7 @@ the majority of OGGM's tasks). They are parallelizable.
     tasks.run_dynamic_melt_f_calibration
     tasks.copy_to_basedir
     tasks.gdir_to_tar
+    tasks.gdir_to_archive
     tasks.merge_consecutive_run_outputs
 
 .. _apiglobaltasks:

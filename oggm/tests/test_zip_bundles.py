@@ -171,6 +171,18 @@ class TestZipContainers:
             n == f"{rid}/inversion_flowlines.npz" for n in names
         )
 
+    @pytest.mark.parametrize("fmt", ["zip", "tar"])
+    def test_gdir_to_archive_include_missing(self, tmp_path, fmt):
+        # e.g. a manifest listing a file which is not there
+        rid = "RGI60-07.00001"
+        gdir_dir = _make_fake_gdir_dir(str(tmp_path / rid))
+        fake = _FakeGdir(gdir_dir, str(tmp_path))
+        with pytest.raises(FileNotFoundError, match="not_there.json"):
+            utils.gdir_to_archive.unwrapped(
+                fake, delete=False, fmt=fmt,
+                include=["diagnostics.json", "not_there.json"],
+            )
+
     def test_gdir_to_archive_tar_delegation(self, tmp_path):
         # fmt='tar' keeps the old behavior, but gdir_to_tar still works
         rid = "RGI60-07.00001"
@@ -708,6 +720,36 @@ class TestSingleFetch:
             f"{url}/{self.BUNDLE[:-4]}9.zip", self.RID, out) is None
         assert not os.path.exists(out)
 
+    def test_fetch_bundle_member_server_without_ranges(
+        self, zip_tree, tmp_path, monkeypatch
+    ):
+        # A server which ignores `Range` answers with the whole bundle:
+        # no file, and the caller downloads the bundle
+        import threading
+        from functools import partial
+        from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+        from oggm.utils._downloads import fetch_bundle_member
+
+        class Quiet(SimpleHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(
+            ("127.0.0.1", 0), partial(Quiet, directory=zip_tree.root)
+        )
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        monkeypatch.setitem(cfg.PARAMS, "download_url_allowlist", [url])
+        out = str(tmp_path / "member.zip")
+        try:
+            assert fetch_bundle_member(
+                f"{url}/{self.BUNDLE}", self.RID, out) is None
+        finally:
+            server.shutdown()
+            server.server_close()
+        assert not os.path.exists(out)
+
     def test_init_fetches_single_glaciers(
         self, range_server, tmp_path, monkeypatch
     ):
@@ -785,3 +827,11 @@ class TestArchiveTask:
         assert os.path.isfile(opath)
         assert not os.path.exists(gdir_dir)
         assert "Could not write to logfile" not in caplog.text
+
+        # and the directory comes back from its zip
+        import oggm
+        gdir = oggm.GlacierDirectory(
+            hef_gdir.rgi_id, base_dir=hef_gdir.base_dir, from_tar=True
+        )
+        assert gdir.has_file("gridded_data")
+        assert gdir.read_shapefile("outlines").crs is not None
