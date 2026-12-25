@@ -772,3 +772,16 @@ class TestSingleFetch:
         rgi7 = ["RGI2000-v7.0-G-11-00897"]
         # fewer than 10 glaciers of a bundle are fetched one by one
         assert _single_fetch_ids(few + many + rgi7) == frozenset(few + rgi7)
+
+
+class TestArchiveTask:
+
+    def test_archive_as_task_deletes_the_directory(self, hef_gdir, caplog):
+        # Called as a task (not `.unwrapped`), with the default
+        # delete=True: nothing is logged into the deleted directory
+        gdir_dir = hef_gdir.dir
+        with caplog.at_level("WARNING", logger="oggm.utils._workflow"):
+            opath = utils.gdir_to_archive(hef_gdir)
+        assert os.path.isfile(opath)
+        assert not os.path.exists(gdir_dir)
+        assert "Could not write to logfile" not in caplog.text

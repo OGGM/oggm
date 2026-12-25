@@ -557,7 +557,8 @@ class entity_task(object):
                 ex_t = time.time() - ex_t
                 if gdir.settings['task_timeout'] > 0:
                     signal.alarm(0)
-                if task_name != 'gdir_to_tar':
+                # these delete the directory: there is nothing to log to
+                if task_name not in ('gdir_to_tar', 'gdir_to_archive'):
                     if add_to_log_file:
                         gdir.log(task_name, task_time=ex_t)
             except Exception as err:
