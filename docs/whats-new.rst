@@ -992,7 +992,8 @@ Breaking changes
   any more (:pull:`2093`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_ and
   `Fabien Maussion <https://github.com/fmaussion>`_
-
+- Added AI contributions policy (:pull:`2087`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_
 
 v1.6.3 (April 13, 2026)
 -----------------------
