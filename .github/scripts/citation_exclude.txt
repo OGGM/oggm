@@ -1,0 +1,10 @@
+# GitHub logins that update_citation.py never adds to the authors of
+# CITATION.cff. One login per line, then the reason after a "#".
+# Removing someone from CITATION.cff by hand is not enough: the next run of
+# the "Update citation" workflow adds them back unless they are listed here.
+
+luzpaz        # typo fixes only (#1312, #1317, #1454)
+omahs         # typo fixes only (#1634)
+shuoer86      # typo fixes only (#1656)
+monsterlag    # fully AI-generated contribution (#2019)
+louisschlegel # fully AI-generated, unmerged PR (#2010)

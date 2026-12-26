@@ -35,6 +35,8 @@ Release steps
    - Make sure "What's New" is complete (check the date!)
    - Add a brief summary note describing the release at the top.
    - Check index.rst and update the version.
+   - Run the "Update citation" workflow from the Actions tab. If it opens a PR,
+     check the new names, then merge and pull master again.
 3. If you have any doubts, run the full test suite one final time!
       ``pytest --run-slow --mpl .``
 4. On the master branch, commit the release in git.

@@ -569,6 +569,11 @@ Enhancements
   now written as GeoParquet files (e.g. ``outlines.parquet``): one file
   instead of a tar of five, which keeps the column types and long column
   names. ``gdir.read_shapefile`` reads both formats (:pull:`2093`).
+- Adds a ``CITATION.cff`` for Zenodo. Adds an action to automatically update
+  with new contributor names via the `Update citation` workflow. It reads the
+  contributors credited in this changelog as well as those on GitHub, except
+  the logins listed in ``.github/scripts/citation_exclude.txt``
+  (:pull:`2088`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_
 
 Bug fixes
