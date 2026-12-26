@@ -70,8 +70,10 @@ The profiles are optional and **not used by default**. To use them:
    the daily climate data is processed. They are written to the glacier
    directory (``mb_profiles_climate_historical_daily.nc``).
 2. create the model with ``use_mb_profiles=True``, or set
-   ``cfg.PARAMS['use_mb_profiles']`` (for all glaciers) or
-   ``gdir.settings['use_mb_profiles']`` (for one glacier) to ``True``.
+   ``cfg.PARAMS['use_mb_profiles']`` to ``True`` (for all glaciers, before
+   the first model is created), or write it to the settings file of the
+   model (for one glacier:
+   ``gdir.create_new_settings('_daily', data={'use_mb_profiles': True})``).
 
 .. code-block:: python
 

@@ -594,14 +594,13 @@ Bug fixes
   (``settings.yml``, ``observations.yml``) can now be written by several
   processes at the same time. Before, a file was emptied and rewritten in
   place without a lock: with several tasks running in parallel in one
-  glacier directory (e.g. ensemble members with
-  ``add_parent_values_to_settings=True``), a task could read a half-written
+  glacier directory (e.g. ensemble members), a task could read a half-written
   file and fail, ``execute_entity_task`` could wait forever for a worker
   which had died, and values could get lost without an error. The files are
   now written atomically (a temporary file moved in place) and changed under
   a file lock (``.yml.lock`` in the glacier directory). The new
   ``setdefault`` method stores a value only if the key is not in the file
-  yet, and is used when a parent value is added to a settings file. The new
+  yet. The new
   ``update`` method stores several values with one write, and is now used
   by the tasks which store several values at once (mass balance
   calibration, inversion, dynamic spinup) and by ``write_to_settings``,
@@ -780,6 +779,14 @@ Bug fixes
 Breaking changes
 ~~~~~~~~~~~~~~~~
 
+- A glacier directory now remembers the parameters it was built with, and
+  OGGM raises an error instead of silently continuing with other values
+  (:issue:`2018`). See :ref:`parameters` for the details. This applies to
+  the glacier directories created from now on: existing ones have no
+  record and behave as before.
+  ``cfg.PARAMS['check_settings_against_params'] = False`` switches the
+  recording and the checks off.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - The default map projection of the glacier directories
   (``cfg.PARAMS['map_proj']``) is now ``'utm'`` instead of ``'tmerc'``.
   This is what the preprocessed directories have been using for a while.
@@ -788,7 +795,6 @@ Breaking changes
   ``map_proj`` back to ``'tmerc'``. Many tests still use ``'tmerc'`` so
   that their reference values stay the same.
   By `Fabien Maussion <https://github.com/fmaussion>`_
-
 - The shop products are not part of the prepro levels anymore: they are
   add-ons (see above). The ``--add-consensus-thickness``,
   ``--add-itslive-velocity``, ``--add-millan-thickness``,
