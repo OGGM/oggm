@@ -3,6 +3,7 @@ import datetime
 import glob
 import json
 import logging
+import io
 import os
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ import sys
 import time
 import hashlib
 import tarfile
+import zipfile
 import platform
 import pytest
 import itertools
@@ -2638,11 +2640,55 @@ def test_get_prepro_gdir_bundle_cache(monkeypatch):
     assert p1 == "/fake/RGI60-11.00.tar"
     assert p2 == "/fake/RGI60-11.00.tar"
     assert calls == [
+        f"{prefix}RGI60-11.000.zip",  # 1st glacier: v2 zip probe (404)
         f"{prefix}RGI60-11.000.tar",  # 1st glacier: new probe (404)
         f"{prefix}RGI60-11.00.tar",   # 1st glacier: old fallback (hit)
         f"{prefix}RGI60-11.00.tar",   # 2nd glacier: straight to old, no probe
     ]
     assert _downloads._prepro_bundle_format[f"{base_url}RGI62/b_080/L2/"] == "old"
+
+
+@pytest.mark.parametrize("bundle", ["RGI60-11.008.zip", "RGI60-11.008.tar",
+                                    "RGI60-11.00.tar"])
+def test_get_prepro_gdir_cached_bundle_offline(bundle, tmp_path, monkeypatch):
+    # A bundle in the download cache is found without any request, whatever
+    # the layout of the dataset: cached datasets work offline
+    from oggm.utils import _downloads
+
+    cfg.initialize()
+    base_url = "https://example.com/gdirs/"
+    url = f"{base_url}RGI62/b_080/L2/RGI60-11/{bundle}"
+    cache = tmp_path / "dl_cache"
+    fp = cache / _downloads._get_url_cache_name(url)
+    fp.parent.mkdir(parents=True)
+    if bundle.endswith(".zip"):
+        with zipfile.ZipFile(fp, "w") as zf:
+            zf.writestr("a.txt", "a")
+    else:
+        with tarfile.open(fp, "w") as tf:
+            ti = tarfile.TarInfo("a.txt")
+            ti.size = 1
+            tf.addfile(ti, io.BytesIO(b"a"))
+
+    def no_request(*args, **kwargs):
+        raise AssertionError("no request expected")
+
+    monkeypatch.setitem(cfg.PATHS, "dl_cache_dir", str(cache))
+    monkeypatch.setitem(cfg.PATHS, "working_dir", str(tmp_path / "wd"))
+    monkeypatch.setitem(cfg.PARAMS, "dl_cache_readonly", True)
+    monkeypatch.setitem(cfg.PARAMS, "has_internet", False)
+    monkeypatch.setitem(cfg.PARAMS, "download_url_allowlist", [base_url])
+    monkeypatch.setattr(_downloads, "_prepro_bundle_format", {})
+    monkeypatch.setattr(_downloads, "file_downloader", no_request)
+    monkeypatch.setattr(_downloads, "_HTTPRangeFile", no_request)
+
+    for single in (False, True):
+        out = _downloads._get_prepro_gdir_unlocked(
+            "62", "RGI60-11.00897", 80, 2, base_url=base_url, single=single)
+        assert out == str(fp)
+    # nothing was written to the caches
+    assert [p.name for p in cache.rglob("*") if p.is_file()] == [bundle]
+    assert not (tmp_path / "wd").exists()
 
 
 class TestPreproCLI:
@@ -3230,7 +3276,7 @@ class TestPreproCLI:
         df = pd.read_csv(os.path.join(tree, 'summary',
                                       'fake_statistics_11.csv'))
         assert df['n'].iloc[0] == 4
-        assert glob.glob(os.path.join(tree, 'RGI60-11', 'RGI60-11.*.tar'))
+        assert glob.glob(os.path.join(tree, 'RGI60-11', 'RGI60-11.*.zip'))
         index = pd.read_csv(os.path.join(tree, 'index', 'RGI60-11.csv'),
                             keep_default_na=False)
         assert sorted(index.rgi_id) == rids
@@ -3246,8 +3292,10 @@ class TestPreproCLI:
         assert index.variables.iloc[0] == ''
 
         def lev_tars(*levels, rgi_id=rid):
+            # v2 levels: the member of the 100-glacier zip bundle
+            bundle = f'{rgi_id[:8]}.{rgi_id[-5:-2]}'
             return [os.path.join(odir, 'RGI61', 'b_020', f'L{lev}',
-                                 rgi_id[:8], rgi_id[:11], rgi_id + '.tar.gz')
+                                 rgi_id[:8], bundle, rgi_id + '.zip')
                     for lev in levels]
 
         # The elevation band L2 ships no gridded data
@@ -3411,8 +3459,8 @@ class TestPreproCLI:
                     "b_020",
                     f"L{lev}",
                     rid[:8],
-                    rid[:11],
-                    rid + ".tar.gz",
+                    f"{rid[:-6]}.{rid[-5:-2]}",  # zip bundle
+                    rid + ".zip",
                 )
                 for lev in levels
             ]
@@ -3666,7 +3714,7 @@ class TestPreproCLI:
                 assert_array_equal(ref.rgi_id, new.rgi_id)
                 assert_allclose(ref.volume, new.volume)
 
-        # The tar files of the chunks add up to what one job would write
+        # The bundles of the chunks add up to what one job would write
         for lev in ['L3', 'L4', 'L5']:
             ref = sorted(os.listdir(os.path.join(ref_dir, 'RGI61', 'b_020',
                                                  lev, 'RGI60-11')))
@@ -3679,7 +3727,7 @@ class TestPreproCLI:
         def manifest(root, lev, rgi_id):
             bundle = glob.glob(
                 os.path.join(
-                    root, 'RGI61', 'b_020', f'L{lev}', 'RGI60-11', '*.tar'
+                    root, 'RGI61', 'b_020', f'L{lev}', 'RGI60-11', '*.zip'
                 )
             )
             for tar_base in bundle:
@@ -3997,8 +4045,8 @@ class TestPreproCLI:
                     "b_020",
                     f"L{lev}",
                     rid[:8],
-                    rid[:11],
-                    rid + ".tar.gz",
+                    f"{rid[:-6]}.{rid[-5:-2]}",  # zip bundle
+                    rid + ".zip",
                 )
                 for lev in levels
             ]
@@ -4169,8 +4217,8 @@ class TestPreproCLI:
                         bstr,
                         f"L{lev}",
                         rid[:8],
-                        rid[:11],
-                        rid + ".tar.gz",
+                        f"{rid[:-6]}.{rid[-5:-2]}",  # zip bundle
+                        rid + ".zip",
                     )
                     for lev in levels
                 ]
@@ -4331,8 +4379,8 @@ class TestPreproCLI:
                     "b_020",
                     f"L{lev}",
                     rid[:8],
-                    rid[:11],
-                    rid + ".tar.gz",
+                    f"{rid[:-6]}.{rid[-5:-2]}",  # zip bundle
+                    rid + ".zip",
                 )
                 for lev in levels
             ]
@@ -4462,13 +4510,13 @@ class TestPreproCLI:
             "b_020",
             "L1",
             rid[:8],
-            rid[:8] + f".{rid[-5:-2]}.tar",  # bundle_size=100
+            rid[:8] + f".{rid[-5:-2]}.zip",  # bundle_size=100
         )
         assert os.path.isfile(tarf)
 
         # L1 is the root, like with a single DEM
         tarf = os.path.join(odir, 'RGI61', 'b_020', 'L1',
-                            rid[:8], rid[:11], rid + '.tar.gz')
+                            rid[:8], rid[:11], rid + '.zip')
         assert not os.path.isfile(tarf)
 
         entity = rgidf.iloc[0]
@@ -7003,8 +7051,11 @@ class TestShapefileTar:
             with open(os.path.join(gdir.dir, 'outlines' + ext), 'w') as f:
                 f.write('sibling')
 
-        with mock.patch.dict(cfg.PARAMS, {'use_tar_shapefiles': True}):
-            gdir.write_shapefile(outlines, 'outlines')
+        # write_shapefile writes geoparquet, the v1.6 tar is written by
+        # the converter's helper
+        from oggm.utils._workflow import _write_shape_to_disk
+        _write_shape_to_disk(outlines, gdir.get_filepath('outlines'),
+                             to_tar=True)
 
         for ext in ('.npz', '.parquet'):
             assert os.path.isfile(os.path.join(gdir.dir, 'outlines' + ext))

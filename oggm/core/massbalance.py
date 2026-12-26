@@ -1542,8 +1542,9 @@ class MonthlyTIModel(MassBalanceModel):
             raise InvalidParamsError('prcp_fac has to be above zero!')
 
         if len(np.atleast_1d(new_prcp_fac)) == 12:
-            # OK so that's monthly stuff
-            new_prcp_fac = np.tile(new_prcp_fac, len(self.prcp) // 12)
+            # OK so that's monthly stuff: the value of the month of each
+            # time step (also for the days of the DailyTIModel)
+            new_prcp_fac = np.asarray(new_prcp_fac)[self.months - 1]
 
         self.prcp *= new_prcp_fac / self._prcp_fac
         self._prcp_fac = new_prcp_fac
@@ -1557,8 +1558,9 @@ class MonthlyTIModel(MassBalanceModel):
     def temp_bias(self, new_temp_bias):
 
         if len(np.atleast_1d(new_temp_bias)) == 12:
-            # OK so that's monthly stuff
-            new_temp_bias = np.tile(new_temp_bias, len(self.temp) // 12)
+            # OK so that's monthly stuff: the value of the month of each
+            # time step (also for the days of the DailyTIModel)
+            new_temp_bias = np.asarray(new_temp_bias)[self.months - 1]
 
         self.temp += new_temp_bias - self._temp_bias
         self._temp_bias = new_temp_bias
@@ -2900,6 +2902,24 @@ class SfcTypeTIModel(MassBalanceModel):
     system.
 
     Adapted from OGGM/massbalance-sandbox and explained in Schuster et al. 2023.
+
+    Each grid point has buckets of snow and firn of different age. A climate
+    step adds the solid precipitation to the youngest bucket and melts the
+    buckets from the youngest to the oldest, each one with its own melt
+    factor, and then the ice. At the aging dates (each month or each year)
+    all buckets get one step older, and the oldest one becomes ice.
+
+    Between two aging dates nothing moves between the buckets. The climate
+    steps of a mass balance call are therefore not computed one after the
+    other, but all steps between two aging dates at once (the days of a
+    month, or the days or months of a year), and their climate is read with
+    one call. The results are the same as with single steps up to round-off
+    (which stay available as ``_apply_climate_step_and_aging_to_buckets``,
+    and are used for calls of one climate step and for annual climate), but
+    with daily climate the model is more than ten times faster. The mass
+    balance and the melt of each climate step, the buckets (``store_buckets``,
+    ``store_buckets_dates``) and the snowline (``store_snowline``,
+    ``store_snowline_dates``) are stored as with single steps.
     """
 
     def __init__(
@@ -2924,9 +2944,10 @@ class SfcTypeTIModel(MassBalanceModel):
         store_buckets_dates: ArrayLike = None,
         use_previous_mbs: bool = False,
         store_snowline: bool = False,
-        store_snowline_start_month: str = 'Oct',
         snow_density: float = 300,
         density_change: str = "neg_exp",
+        store_snowline_dates: ArrayLike = None,
+        snowline_interpolation: bool = True,
         **kwargs,
     ):
         """Surface type temperature index model.
@@ -3026,15 +3047,25 @@ class SfcTypeTIModel(MassBalanceModel):
             memory of the past. If False and you try to revisit a past year and
             error is raised.
         store_snowline: bool, default False
-            Experimental: save the snowline in the climate_resolution. For this
-            the lowest elevation where the bucket is not zero is set as the
-            snowline. Older buckets are considered starting from
-            store_snowline_start_month.
-        store_snowline_start_month: str, default 'Oct'
-            Experimental: the start month of buckets used for the derivation of
-            the snowline. E.g. with the default 'Oct', if you want to derive the
-            snowline at Mar, all buckets starting from the previous Oct are
-            considered.
+            Save the snowline in the climate_resolution. The
+            snowline is the lowest elevation with snow (interpolated between
+            two grid points, see ``snowline_interpolation``). Snow is what is in
+            the snow buckets, the same ones as for the melt factor of snow
+            and for ``snow_melt``. Older buckets are firn.
+
+            - ``aging_frequency='monthly'``: the snow of the current and of
+              the last 11 calendar months (at most 12 months old: on the
+              first of a month the snow of the same month of the year
+              before is firn already). No start date of a mass balance year
+              is used.
+            - ``aging_frequency='annual'``: the snow of the current calendar
+              year. On the 1st of January there is no snow at all, and
+              until it has snowed everywhere the snowline is the edge of
+              the snow of this year. Take this into account where the 1st
+              of January is in the ablation season (southern hemisphere).
+            - ``climate_resolution='annual'``: not useful. All dates are a
+              1st of January right after the aging, the stored snowline is
+              always ``inf`` (no snow).
         snow_density: float, default 300
             The assumed density of fresh snow.
         density_change: str, default "neg_exp"
@@ -3043,6 +3074,29 @@ class SfcTypeTIModel(MassBalanceModel):
             mimik the implementations for melt_f (assuming a one to one relation
             between melt_f and density). This is currently experimental and
             needs further research.
+        store_snowline_dates: ArrayLike, default None
+            Float years for which the snowline is stored. If
+            given, ``store_snowline`` is switched on and the snowline is
+            stored for these dates only, and not for every climate step.
+            As for ``store_buckets_dates``, the dates are the dates of the
+            buckets, which is one climate step after the applied climate
+            (e.g. after the climate of the 31st of January the date is the
+            1st of February).
+        snowline_interpolation: bool, default True
+            If True, the stored snowline is not the height of the lowest
+            grid point with snow, but a height between this grid point and
+            the next one below (which is snow free). It is where
+            the "snow margin" is zero on a line between the two grid points.
+            The snow margin is the melt temperature (the sum of the positive
+            temperatures the model melts with) which is still needed to melt
+            the snow of a grid point (positive), or the melt temperature
+            which a snow free grid point got since it last had snow
+            (negative). Without it the snowline only takes the heights of
+            the grid points and is on average too high by half the distance
+            between them. A model which starts from ``spinup_buckets`` does
+            not know the second part: its snow free grid points count as
+            just snow free, until they had snow once (a model loaded from a
+            file knows it).
         **kwargs:
             keyword arguments to pass to the mb_model_class
         """
@@ -3052,6 +3106,12 @@ class SfcTypeTIModel(MassBalanceModel):
 
         super(SfcTypeTIModel, self).__init__(gdir=gdir,
                                              use_leap_years=use_leap_years)
+
+        if 'store_snowline_start_month' in kwargs:
+            raise InvalidParamsError(
+                '`store_snowline_start_month` was removed: the snowline now '
+                'uses the snow buckets of the model, the snow of the last 12 '
+                'months (see `store_snowline`).')
 
         # the mass balance model we use to get the climate data, as well as
         # melt_f, prcp_fac and temp_bias
@@ -3077,6 +3137,13 @@ class SfcTypeTIModel(MassBalanceModel):
 
         # cache for the timeseries of float years, see _float_years
         self._float_years_cache = {}
+        # caches for the climate steps of a call (see _plan_steps and
+        # _get_climate_of_steps). They only depend on the calendar, the
+        # climate file and the storage options, not on the parameters of the
+        # model: they are kept after a reset_state
+        self._plan_cache = {}
+        self._time_index_cache = {}
+        self._days_in_month_cache = {}
 
         # check compatibility of aging_frequency and climate_resolution: aging
         # can not happen at higher temporal resolution than the climate steps
@@ -3208,6 +3275,10 @@ class SfcTypeTIModel(MassBalanceModel):
                                               len(self.buckets)))
 
         # stuff related to varying melt_f for each bucket
+        if melt_f_ratio <= 0:
+            # the melt of the buckets divides by their melt factors
+            raise InvalidParamsError('`melt_f_ratio` must be above zero, '
+                                     f'you provided {melt_f_ratio}.')
         self.tau_e = tau_e
         self.melt_f_ratio = melt_f_ratio
         self.melt_f_change = melt_f_change
@@ -3243,12 +3314,20 @@ class SfcTypeTIModel(MassBalanceModel):
 
         # snowline stuff
         self.store_snowline = store_snowline
+        self.store_snowline_dates = store_snowline_dates
+        self._snowline_dates = None
+        if store_snowline_dates is not None:
+            # specific dates switch the snowline on, only they are stored
+            self.store_snowline = True
+            self._snowline_dates = set(
+                np.asarray(store_snowline_dates, dtype=float).tolist())
+        # the dates which are stored already, see _append_snowlines
+        self._snowline_stored_dates = set()
+        self.snowline_interpolation = bool(snowline_interpolation)
+        # the melt temperature each grid point got since it last had snow,
+        # see _get_snowline_excess
+        self._snowline_excess = None
         if self.store_snowline:
-            # how many buckets we need to add for the snowline buckets
-            self._snowline_start_month = {
-                "Jan": 11, "Feb": 10, "Mar": 9, "Apr": 8, "May": 7, "Jun": 6,
-                "Jul": 5, "Aug": 4, "Sep": 3, "Oct": 2, "Nov": 1, "Dec": 0,
-            }[store_snowline_start_month]
             self._snowline = []
             self._snowline_year = []
             # this are the height values for the special cases fully snow
@@ -3328,6 +3407,15 @@ class SfcTypeTIModel(MassBalanceModel):
             # date and the buckets saved as pandas dataframes
             self.mb_buckets_stored = {}
 
+        if self.store_snowline:
+            # the snowlines stored so far belong to the old state of the
+            # buckets (e.g. to other parameters)
+            self._snowline = []
+            self._snowline_year = []
+            self._snowline_stored_dates = set()
+            self.snowline_inf_values = {}
+            self._snowline_excess = None
+
         # now define the initial buckets
         if self.spinup_buckets is not None:
             # ok user provided the initial buckets, check shape and use
@@ -3349,9 +3437,13 @@ class SfcTypeTIModel(MassBalanceModel):
                 # ice bucket (ice formed by the last aging step, which is
                 # only accounted for in the next climate step) and a date
                 # which is not necessarily the start of a year
-                saved_mb_buckets, saved_mb_buckets_year = self._restart_state
+                (saved_mb_buckets, saved_mb_buckets_year,
+                 saved_snowline_excess) = self._restart_state
                 self.mb_buckets_np[:] = saved_mb_buckets
                 self.mb_buckets_year = saved_mb_buckets_year
+                if saved_snowline_excess is not None:
+                    # (for snowline_interpolation)
+                    self._snowline_excess = saved_snowline_excess.copy()
 
         else:
             # we need to make a spinup
@@ -3370,10 +3462,9 @@ class SfcTypeTIModel(MassBalanceModel):
                     f"climate_resolution {self.climate_resolution}")
 
             # do the actual spinup
-            for yr in spinup_steps:
-                self._apply_climate_step_and_aging_to_buckets(
-                    heights=self.spinup_heights, year=yr,
-                    save_mbs=self.save_spinup_mbs)
+            self._apply_climate_steps(heights=self.spinup_heights,
+                                      years=spinup_steps,
+                                      save_mbs=self.save_spinup_mbs)
 
             assert self.mb_buckets_year == self.ys
 
@@ -3653,6 +3744,17 @@ class SfcTypeTIModel(MassBalanceModel):
                                        ).cumsum(axis=1) - tmelt) *
                                      melt_f_buckets_firn)
 
+        if self.store_snowline and self.snowline_interpolation:
+            # The melt temperature which is left after melting the snow
+            # buckets is added to the excess, which starts again at zero
+            # where snow is left (see _get_snowline_excess)
+            last_snow = min(self._nr_snow_buckets, nr_buckets) - 1
+            tmelt_left = (-buckets_kg_m2_cumsum_left[:, last_snow] /
+                          melt_f_buckets_firn[last_snow])
+            excess = self._get_snowline_excess()
+            excess += clip_min(tmelt_left, 0)
+            excess[tmelt_left < 0] = 0.
+
         # when the cumsum is negative this bucket and all above have melted
         # completely, (nr_grid_points, nr_buckets)
         melted_buckets = buckets_kg_m2_cumsum_left < 0
@@ -3832,32 +3934,618 @@ class SfcTypeTIModel(MassBalanceModel):
 
         # store snowline
         if self.store_snowline:
-            if self.mb_buckets_year not in self._snowline_year:
-                number_buckets = buckets_month + self._snowline_start_month
-                # + 1 is for the snow bucket
-                not_melted_layers = np.any(
-                    self.mb_buckets_np[:, :number_buckets + 1] > 0, axis=1)
-
-                # check if completely snow free
-                if not np.any(not_melted_layers):
-                    self._snowline.append(np.inf)
-                    # store a height value for snow free case
-                    if np.inf not in self.snowline_inf_values:
-                        self.snowline_inf_values[np.inf] = np.max(heights) + 50
-                # check if fully snow covered
-                elif np.all(not_melted_layers):
-                    self._snowline.append(-np.inf)
-
-                    if -np.inf not in self.snowline_inf_values:
-                        # store a height value for fully snow covered case
-                        self.snowline_inf_values[-np.inf] = np.min(heights) - 50
-                # otherwise get the lowest elevation band with snow cover
-                else:
-                    self._snowline.append(heights[not_melted_layers][-1])
-                self._snowline_year.append(self.mb_buckets_year)
+            self._append_snowline_of_buckets(heights)
 
         # nothing to return as every thing is stored is some variables
         return None
+
+    def _append_snowline_of_buckets(self, heights):
+        """Stores the snowline of the current buckets (see _append_snowlines).
+
+        Parameters
+        ----------
+        heights : array_like
+            the heights of the grid points
+        """
+        if (self._snowline_dates is not None and
+                self.mb_buckets_year not in self._snowline_dates):
+            # not a date which is wanted
+            return
+        # snow is what is in the snow buckets (younger than 12 months)
+        snow_buckets = self.mb_buckets_np[:, :self._nr_snow_buckets]
+        not_melted_layers = np.any(snow_buckets > 0, axis=1)
+        margin = None
+        if self.snowline_interpolation:
+            # the melt temperature needed to melt the snow, or minus the
+            # one the grid point got since it last had snow
+            melt_f = self._melt_f_buckets_np[0, :snow_buckets.shape[1]]
+            margin = np.where(not_melted_layers,
+                              (snow_buckets / melt_f).sum(axis=1),
+                              -self._get_snowline_excess())[:, None]
+        self._append_snowlines(heights, not_melted_layers[:, None],
+                               [self.mb_buckets_year], margin=margin)
+
+    def _get_snowline_excess(self):
+        """The melt temperature each grid point got since it last had snow.
+
+        Only used with ``snowline_interpolation``. It is the sum over the
+        climate steps of the melt temperature which was left after melting
+        the snow buckets, since the last step after which the grid point
+        had snow. For a grid point with snow it is zero. It tells how far
+        below the snowline a snow free grid point is, and no date is needed
+        for it.
+        """
+        if self._snowline_excess is None:
+            self._snowline_excess = np.zeros(self.mb_buckets_np.shape[0])
+        return self._snowline_excess
+
+    def _append_snowlines(self, heights, snow_covered, dates, margin=None):
+        """Stores the snowlines of one or several dates.
+
+        The snowline is the height of the lowest grid point with snow, in
+        whatever order the heights are given (from the top to the terminus
+        as on a flowline, from the bottom to the top, or not monotonic).
+        With ``snowline_interpolation`` it is between this grid point and
+        the next one below. Special cases are no snow at all (inf) and snow
+        everywhere (-inf). A date is only stored once, and with
+        ``store_snowline_dates`` only the given dates are stored.
+
+        Parameters
+        ----------
+        heights : array_like
+            the heights of the grid points
+        snow_covered : ndarray of bool
+            (grid points, dates), True where a grid point has snow
+        dates : array_like
+            the dates of the buckets as float years
+        margin : ndarray, optional
+            (grid points, dates), the snow margin for
+            ``snowline_interpolation``: above zero where a grid point has
+            snow (the melt temperature needed to melt it), zero or below
+            where it has none (minus the excess, see _get_snowline_excess)
+        """
+        heights = np.asarray(heights)
+        if np.any(heights[1:] > heights[:-1]):
+            # not from the top to the bottom: sort, so that the last grid
+            # point with snow is the lowest one
+            order = np.argsort(-heights, kind='stable')
+            heights = heights[order]
+            snow_covered = snow_covered[order]
+            if margin is not None:
+                margin = margin[order]
+        nr_grid_points = snow_covered.shape[0]
+        some_snow = snow_covered.any(axis=0)
+        all_snow = snow_covered.all(axis=0)
+        # the last grid point with snow
+        last_snow = (nr_grid_points - 1 -
+                     np.argmax(snow_covered[::-1], axis=0))
+        snowlines = np.where(all_snow, -np.inf, heights[last_snow])
+        snowlines[~some_snow] = np.inf
+        if margin is not None:
+            # between the last grid point with snow and the next one: where
+            # the margin is zero on a line between the two
+            cols = np.nonzero(some_snow & (last_snow < nr_grid_points - 1))[0]
+            if cols.size:
+                k = last_snow[cols]
+                m_snow, m_free = margin[k, cols], margin[k + 1, cols]
+                snowlines[cols] = heights[k] + (
+                    m_snow / (m_snow - m_free) * (heights[k + 1] - heights[k]))
+
+        stored = self._snowline_stored_dates
+        wanted = self._snowline_dates
+        for yr, snowline in zip(dates, snowlines):
+            if yr in stored or (wanted is not None and yr not in wanted):
+                continue
+            stored.add(yr)
+            self._snowline.append(snowline)
+            self._snowline_year.append(yr)
+            # store a height value for the special cases
+            if snowline == np.inf:
+                # snow free
+                if np.inf not in self.snowline_inf_values:
+                    self.snowline_inf_values[np.inf] = np.max(heights) + 50
+            elif snowline == -np.inf:
+                # fully snow covered
+                if -np.inf not in self.snowline_inf_values:
+                    self.snowline_inf_values[-np.inf] = np.min(heights) - 50
+
+    def _apply_climate_steps(self, heights, years, save_mbs=True):
+        """Applies several climate steps (with the aging) to the buckets.
+
+        The result is the same as calling
+        _apply_climate_step_and_aging_to_buckets for each step (up to
+        round-off), but faster: the climate of all steps is read at once,
+        and the steps between two aging dates are computed together (see
+        _apply_block_to_buckets).
+
+        Parameters
+        ----------
+        heights : array_like
+            heights used to get the climate input data, the same for all
+            steps (see _apply_climate_step_and_aging_to_buckets).
+        years : sequence of float
+            the climate steps as float years, sorted and following each
+            other
+        save_mbs : bool, default True
+            If True, the mass balance of each step is saved.
+        """
+        nr_steps = len(years)
+        if nr_steps == 0:
+            return
+
+        if nr_steps == 1 or self.climate_resolution == 'annual':
+            # each step is aged on its own: nothing to gain here, the single
+            # step is faster
+            for yr in years:
+                self._apply_climate_step_and_aging_to_buckets(
+                    heights=heights, year=yr, save_mbs=save_mbs)
+            return
+
+        if len(heights) != len(self.buckets_grid_point_label):
+            raise InvalidParamsError(f'Number of heights ({len(heights)}) does '
+                                     'not match number of grid points provided '
+                                     'on initialization '
+                                     f'({len(self.buckets_grid_point_label)}).')
+
+        # A call far ahead of the buckets (many years at once) is done in
+        # parts, to limit the memory of the arrays (grid points, steps)
+        max_steps = 1000
+        if nr_steps > max_steps:
+            for i in range(0, nr_steps, max_steps):
+                self._apply_climate_steps(heights, years[i:i + max_steps],
+                                          save_mbs=save_mbs)
+            return
+
+        heights = np.asarray(heights)
+        # (years outside of the climate period raise here, as with single
+        # steps)
+        tmelt, prcpsol = self._get_climate_of_steps(heights, years)
+        if save_mbs and self._current_index + nr_steps > self.nr_timesteps:
+            # only possible with a repeated climate
+            raise IndexError(
+                f'The climate steps {years[0]} to {years[-1]} are outside of '
+                'the period for which the mass balance can be stored (it '
+                f'ends with the year {self.ye}).')
+        # the local factor of the snow at the grid points. The one of the
+        # melt is for the ice only (see _apply_block_to_buckets)
+        if self.local_prcp_factors is not None:
+            prcpsol = prcpsol * self.local_prcp_factors[:, None]
+
+        for first, end, block in self._plan_steps(years):
+            index = self._current_index
+            self._apply_block_to_buckets(heights, tmelt[:, first:end],
+                                         prcpsol[:, first:end], block,
+                                         save_mbs=save_mbs)
+            if save_mbs:
+                self._mb_heights[index:self._current_index] = heights
+                self._year_to_index.update(
+                    zip(years[first:end], range(index, self._current_index)))
+
+    def _get_climate_of_steps(self, heights, years):
+        """Melt temperature and solid precipitation of several climate steps.
+
+        With one call of the climate where this is possible: the steps must
+        follow each other in the climate file. Otherwise step by step.
+
+        Returns
+        -------
+        (tmelt, prcpsol): arrays of shape (grid points, steps)
+        """
+        mbmod = self.mbmod
+        nr_steps = len(years)
+        daily = (self.climate_resolution == 'daily' and
+                 isinstance(mbmod, DailyTIModel))
+        # a DailyTIModel has its own monthly climate (the sum of the days)
+        monthly = (self.climate_resolution == 'monthly' and
+                   type(mbmod) is MonthlyTIModel)
+
+        if daily or monthly:
+            # the position of the first step in the climate file, or -1 if
+            # the steps do not follow each other there
+            key = (years[0], nr_steps)
+            first = self._time_index_cache.get(key)
+            if first is None:
+                y, m, d = floatyear_to_date(np.asarray(years, dtype=float),
+                                            return_day=True)
+                pok = mbmod.years == mbmod.validate_year(year=int(y[0]))
+                pok &= mbmod.months == m[0]
+                if daily:
+                    pok &= mbmod.days == d[0]
+                first = int(np.nonzero(pok)[0][0])
+                # The dates of all steps have to be the ones of the file
+                # (not only the first and the last one: with `repeat` a
+                # period can be mapped to years with the leap day at
+                # another place). The years only relative to the first one,
+                # which `repeat` may have mapped to another year
+                sel = slice(first, first + nr_steps)
+                if not (first + nr_steps <= len(mbmod.years) and
+                        np.array_equal(mbmod.years[sel] - mbmod.years[first],
+                                       y - y[0]) and
+                        np.array_equal(mbmod.months[sel], m) and
+                        (not daily or np.array_equal(mbmod.days[sel], d))):
+                    first = -1
+                self._time_index_cache[key] = first
+            if first >= 0:
+                # the steps follow each other
+                _, tmelt, _, prcpsol = mbmod._get_climate_for_index(
+                    heights=heights, pok=np.arange(first, first + nr_steps))
+                if monthly:
+                    # tmelt for the entire months
+                    days = self._days_in_month_cache.get(key)
+                    if days is None:
+                        days = np.array([mbmod.days_in_month(year=yr)
+                                         for yr in years])
+                        self._days_in_month_cache[key] = days
+                    tmelt = tmelt * days
+                return tmelt, prcpsol
+
+        if self.climate_resolution == 'monthly':
+            get_climate = mbmod.get_monthly_climate
+        elif self.climate_resolution == 'daily':
+            get_climate = mbmod.get_daily_climate
+        else:
+            raise NotImplementedError(
+                f"climate_resolution: {self.climate_resolution}")
+        tmelt = np.empty((len(heights), nr_steps))
+        prcpsol = np.empty((len(heights), nr_steps))
+        for i, yr in enumerate(years):
+            _, tmelt[:, i], _, prcpsol[:, i] = get_climate(heights, yr)
+        return tmelt, prcpsol
+
+    def _plan_steps(self, years):
+        """Splits climate steps into blocks without aging in between.
+
+        A block ends where the buckets age or where they are stored. The
+        dates of all steps are computed at once.
+
+        Returns
+        -------
+        a list with one tuple (first, end, block) per block: the steps of
+        the block are ``years[first:end]``, and ``block`` is what
+        _apply_block_to_buckets needs to know: (the date of the buckets
+        after the last step, if the buckets age then, if they are stored
+        then, the snowline information or None).
+        The snowline information is for the steps before the last one whose
+        snowline is stored (with ``store_snowline_dates`` only the ones of
+        these dates; None if the block has none): (the dates of the buckets
+        after these steps, the position of the steps in the block).
+        """
+        # with dates given by the user the dict could grow without limits
+        use_cache = self.store_buckets_dates is None
+        key = (years[0], len(years))
+        if use_cache and key in self._plan_cache:
+            return self._plan_cache[key]
+
+        # the dates of the buckets after each step: one timestep later than
+        # the applied climate step (see
+        # _apply_climate_step_and_aging_to_buckets)
+        years_np = np.asarray(years, dtype=float)
+        if self.climate_resolution == 'monthly':
+            buckets_yr, buckets_month = floatyear_to_date(years_np)
+            new_year = buckets_month == 12
+            buckets_yr = buckets_yr + new_year
+            buckets_month = np.where(new_year, 1, buckets_month + 1)
+            buckets_day = np.ones(len(years), dtype=int)
+            buckets_years = date_to_floatyear(buckets_yr, buckets_month)
+        elif self.climate_resolution == 'daily':
+            buckets_yr, buckets_month, buckets_day = floatyear_to_date(
+                years_np, return_day=True)
+            # date_to_floatyear can deal with monthly and yearly overflows
+            buckets_years = date_to_floatyear(buckets_yr, buckets_month,
+                                              buckets_day + 1)
+            buckets_yr, buckets_month, buckets_day = floatyear_to_date(
+                buckets_years, return_day=True)
+        else:
+            raise NotImplementedError(
+                f"climate_resolution: {self.climate_resolution}")
+
+        if self.aging_frequency == 'annual':
+            aging = (buckets_month == 1) & (buckets_day == 1)
+        elif self.aging_frequency == 'monthly':
+            aging = buckets_day == 1
+        else:
+            raise NotImplementedError(
+                f"aging_frequency: {self.aging_frequency} ")
+
+        store = np.zeros(len(years), dtype=bool)
+        if self.store_buckets:
+            if self.store_buckets_dates is not None:
+                store = np.array([yr in self.store_buckets_dates
+                                  for yr in buckets_years])
+            elif self.store_buckets == 'annual':
+                store = (buckets_month == 1) & (buckets_day == 1)
+            elif self.store_buckets == 'monthly':
+                store = buckets_day == 1
+            elif self.store_buckets == 'daily':
+                store[:] = True
+            else:
+                raise NotImplementedError(f"store_buckets: {self.store_buckets}")
+
+        wanted = None
+        if self.store_snowline and self._snowline_dates is not None:
+            # With store_snowline_dates the snow cover is only computed for
+            # these dates. (The dates are compared exactly, as in
+            # _append_snowlines; the loop is done once, the plan is cached)
+            wanted = np.array([yr in self._snowline_dates
+                               for yr in np.asarray(buckets_years).tolist()])
+
+        last_steps = np.nonzero(aging | store)[0]
+        if last_steps.size == 0 or last_steps[-1] != len(years) - 1:
+            last_steps = np.append(last_steps, len(years) - 1)
+        plan = []
+        first = 0
+        for last in last_steps.tolist():
+            snowline = None
+            if self.store_snowline and last > first:
+                # for the steps before the last one. The snowline after the
+                # last step is taken from the buckets after the aging
+                if wanted is None:
+                    # all of them
+                    steps = slice(0, last - first)
+                    in_years = slice(first, last)
+                else:
+                    steps = np.nonzero(wanted[first:last])[0]
+                    in_years = first + steps
+                if wanted is None or steps.size > 0:
+                    snowline = (buckets_years[in_years], steps)
+            plan.append((first, last + 1,
+                         (buckets_years[last], bool(aging[last]),
+                          bool(store[last]), snowline)))
+            first = last + 1
+
+        if use_cache:
+            self._plan_cache[key] = plan
+        return plan
+
+    def _apply_block_to_buckets(self, heights, tmelt, prcpsol, block,
+                                save_mbs=True):
+        """Applies the climate steps of one block to the buckets.
+
+        Within a block nothing moves between the buckets (the aging is done
+        after the last step), which allows to compute all steps at once:
+
+        - The fresh snow bucket gets the solid precipitation and looses
+          ``melt_f_snow * tmelt`` at each step, but can not be negative: its
+          value after each step is a cumulative sum minus its running
+          minimum.
+        - What the fresh snow can not deliver (the "deficit") goes, as melt
+          temperature, to the older buckets from the youngest to the oldest
+          and then to the ice. The older buckets get nothing new within a
+          block, so their state after each step only depends on the
+          cumulative melt temperature which reached them so far.
+
+        Parameters
+        ----------
+        heights : ndarray
+            the heights of the grid points
+        tmelt, prcpsol : ndarray
+            the climate of the steps, (grid points, steps)
+        block : tuple
+            see _plan_steps
+        save_mbs : bool, default True
+            If True, the mass balance of each step is saved.
+        """
+        buckets_year, aging, store, snowline = block
+        nr_grid_points, nr_steps = tmelt.shape
+
+        mb_buckets_np = self.mb_buckets_np
+        # number of snow and firn buckets (without ice)
+        nr_buckets = mb_buckets_np.shape[1] - 1
+        melt_f_buckets = self._melt_f_buckets_np[0]
+        melt_f_snow = melt_f_buckets[0]
+        melt_f_ice = melt_f_buckets[-1]
+
+        # The fresh snow bucket after each step, (nr_grid_points, nr_steps)
+        snow_start = mb_buckets_np[:, 0].copy()
+        snow = prcpsol - tmelt * melt_f_snow
+        if nr_steps > 1:
+            np.cumsum(snow, axis=1, out=snow)
+        snow += snow_start[:, None]
+        # the melt the fresh snow could not deliver so far, in kg m-2 of snow
+        if nr_steps > 1:
+            deficit = np.minimum.accumulate(snow, axis=1)
+            np.negative(deficit, out=deficit)
+        else:
+            deficit = -snow
+        clip_min(deficit, 0, out=deficit)
+        snow += deficit
+        # the clip removes tiny negative values caused by round-off
+        clip_min(snow, 0, out=snow)
+
+        interpolation = self.store_snowline and self.snowline_interpolation
+        if snowline is not None or interpolation:
+            nr_snow = min(self._nr_snow_buckets, nr_buckets)
+            # the melt temperature needed to melt the older snow buckets
+            tmelt_to_melt = (mb_buckets_np[:, 1:nr_snow] /
+                             melt_f_buckets[1:nr_snow]).sum(axis=1)
+        if interpolation:
+            # The excess after each step (see _get_snowline_excess). Only
+            # for the grid points which lose their older snow in this block:
+            # the others have snow after each step, their excess is zero
+            excess = self._get_snowline_excess()
+            excess_steps = None
+            rows = np.nonzero(deficit[:, -1] / melt_f_snow >=
+                              tmelt_to_melt)[0]
+            if rows.size == 0:
+                excess[:] = 0.
+            else:
+                # the melt temperature which was left so far in this block
+                # after melting the snow buckets (it never goes down) ...
+                tmelt_left = deficit[rows] / melt_f_snow
+                tmelt_left -= tmelt_to_melt[rows, None]
+                has_snow = (snow[rows] > 0) | (tmelt_left < 0)
+                clip_min(tmelt_left, 0, out=tmelt_left)
+                # ... and its value at the last step with snow: a running
+                # maximum (-1: no snow so far in this block)
+                at_snow = np.where(has_snow, tmelt_left, -1.)
+                np.maximum.accumulate(at_snow, axis=1, out=at_snow)
+                # without snow so far the excess goes on from the one
+                # before the block
+                excess_rows = np.where(at_snow < 0,
+                                       tmelt_left + excess[rows, None],
+                                       tmelt_left - at_snow)
+                excess[:] = 0.
+                excess[rows] = excess_rows[:, -1]
+                if snowline is not None:
+                    excess_steps = excess_rows[:, snowline[1]]
+        if snowline is not None:
+            # The snowline after each step but the last one: there is snow
+            # in the fresh snow bucket, or the melt temperature which went to
+            # the older buckets has not melted all the ones which count as
+            # snow (younger than 12 months)
+            # (only for the steps whose snowline is stored, see _plan_steps)
+            snowline_dates, steps = snowline
+            snow_steps = snow[:, steps]
+            # what is left of the melt temperature the older snow needs
+            margin = tmelt_to_melt[:, None] - deficit[:, steps] / melt_f_snow
+            snow_covered = (snow_steps > 0) | (margin > 0)
+            if interpolation:
+                # the snow margin, see _append_snowlines
+                clip_min(margin, 0, out=margin)
+                margin += snow_steps / melt_f_snow
+                if excess_steps is not None:
+                    margin[rows] = np.where(snow_covered[rows], margin[rows],
+                                            -excess_steps)
+            else:
+                margin = None
+            self._append_snowlines(heights, snow_covered, snowline_dates,
+                                   margin=margin)
+
+        if save_mbs:
+            # change of the fresh snow bucket at each step
+            delta_snow = np.empty_like(snow)
+            delta_snow[:, 0] = snow[:, 0] - snow_start
+            if nr_steps > 1:
+                delta_snow[:, 1:] = snow[:, 1:] - snow[:, :-1]
+            snow_melt = prcpsol - delta_snow
+            clip_min(snow_melt, 0, out=snow_melt)
+            climatic_mb = delta_snow
+            firn_melt = np.zeros((nr_grid_points, nr_steps))
+            ice_melt = np.zeros((nr_grid_points, nr_steps))
+
+        # The older buckets and the ice, only where the fresh snow has
+        # melted completely at some step
+        rows = np.nonzero(deficit[:, -1] > 0)[0]
+        if rows.size:
+            # cumulative melt temperature left for the older buckets
+            tmelt_left = deficit[rows] / melt_f_snow  # (nr_rows, nr_steps)
+            old_buckets = mb_buckets_np[rows, 1:nr_buckets]  # a copy
+            has_old_buckets = old_buckets.any(axis=1)
+
+            if save_mbs:
+                # cumulative melt after each step: of everything older than
+                # the fresh snow, of the ice only and of the older buckets
+                # which count as snow
+                melt_cum = np.empty_like(tmelt_left)
+                ice_melt_cum = np.empty_like(tmelt_left)
+                old_snow_melt_cum = np.zeros_like(tmelt_left)
+                if not has_old_buckets.all():
+                    # no snow and firn left: everything melts ice
+                    bare = ~has_old_buckets
+                    ice_melt_cum[bare] = tmelt_left[bare] * melt_f_ice
+                    melt_cum[bare] = ice_melt_cum[bare]
+
+            if has_old_buckets.any():
+                sub = np.nonzero(has_old_buckets)[0]
+                # only the buckets which are not empty everywhere
+                cols = np.nonzero(old_buckets[sub].any(axis=0))[0]
+                nr_cols = cols.size
+                mass = old_buckets[np.ix_(sub, cols)]  # (nr_sub, nr_cols)
+                tmelt_sub = tmelt_left[sub]  # (nr_sub, nr_steps)
+                # melt_f of these buckets, and the one of ice at the end
+                melt_f = np.append(melt_f_buckets[1 + cols], melt_f_ice)
+                # melt temperature needed and mass down to the bottom of
+                # each bucket, starting with zero, (nr_sub, nr_cols + 1)
+                tmelt_cum = np.zeros((sub.size, nr_cols + 1))
+                mass_cum = np.zeros((sub.size, nr_cols + 1))
+                np.cumsum(mass / melt_f[:-1], axis=1, out=tmelt_cum[:, 1:])
+                np.cumsum(mass, axis=1, out=mass_cum[:, 1:])
+                # number of completely melted buckets after each step,
+                # (nr_sub, nr_steps)
+                nr_melted = (tmelt_cum[:, None, 1:] <
+                             tmelt_sub[:, :, None]).sum(axis=2)
+
+                if save_mbs:
+                    i_sub = np.arange(sub.size)[:, None]
+                    # the completely melted buckets, and a part of the next
+                    # one (which is ice if all buckets have melted)
+                    melt_sub = (mass_cum[i_sub, nr_melted] +
+                                (tmelt_sub - tmelt_cum[i_sub, nr_melted]) *
+                                melt_f[nr_melted])
+                    melt_cum[sub] = melt_sub
+                    ice_melt_cum[sub] = np.where(
+                        nr_melted == nr_cols,
+                        (tmelt_sub - tmelt_cum[:, -1:]) * melt_f_ice, 0.)
+                    # "snow" are the buckets younger than one year
+                    nr_snow = np.searchsorted(cols, self._nr_snow_buckets - 1)
+                    old_snow_melt_cum[sub] = np.where(
+                        nr_melted >= nr_snow,
+                        mass_cum[:, nr_snow:nr_snow + 1], melt_sub)
+
+                # the buckets after the last step
+                nr_melted_end = nr_melted[:, -1]
+                mass[np.arange(nr_cols)[None, :] < nr_melted_end[:, None]] = 0.
+                some_left = np.nonzero(nr_melted_end < nr_cols)[0]
+                if some_left.size:
+                    partly_melted = nr_melted_end[some_left]
+                    mass[some_left, partly_melted] = clip_min(
+                        (tmelt_cum[some_left, partly_melted + 1] -
+                         tmelt_sub[some_left, -1]) * melt_f[partly_melted], 0)
+                old_buckets[np.ix_(sub, cols)] = mass
+                mb_buckets_np[rows, 1:nr_buckets] = old_buckets
+
+            if save_mbs:
+                firn_melt_cum = melt_cum - ice_melt_cum
+                firn_melt_cum -= old_snow_melt_cum
+                if self.local_melt_f_factors is not None:
+                    # the local factor of the melt is the one of the ice
+                    # surface (e.g. debris cover): snow and firn melt as
+                    # everywhere
+                    local_ice_melt = ice_melt_cum * (
+                        self.local_melt_f_factors[rows, None] - 1)
+                    ice_melt_cum += local_ice_melt
+                    melt_cum += local_ice_melt
+                # from the cumulative values to the ones of each step. The
+                # clips remove tiny negative values caused by round-off
+                for cum in [melt_cum, old_snow_melt_cum, firn_melt_cum,
+                            ice_melt_cum]:
+                    if nr_steps > 1:
+                        cum[:, 1:] -= cum[:, :-1].copy()
+                climatic_mb[rows] -= melt_cum
+                snow_melt[rows] += old_snow_melt_cum
+                firn_melt[rows] = clip_min(firn_melt_cum, 0)
+                ice_melt[rows] = clip_min(ice_melt_cum, 0)
+
+        if save_mbs:
+            steps = slice(self._current_index, self._current_index + nr_steps)
+            self._climatic_mb[steps] = climatic_mb.T
+            self._snow_melt[steps] = snow_melt.T
+            self._firn_melt[steps] = firn_melt.T
+            self._ice_melt[steps] = ice_melt.T
+            # the mb of ice: the melt, and in the first step the ice which
+            # was formed by the last aging
+            np.negative(ice_melt.T, out=self._ice_mb[steps])
+            self._ice_mb[self._current_index] += mb_buckets_np[:, -1]
+            self._current_index += nr_steps
+
+        mb_buckets_np[:, 0] = snow[:, -1]
+        # we empty the ice bucket after saving to avoid any double counting
+        mb_buckets_np[:, -1] = 0.
+
+        # the date of the buckets, the aging and what should be stored: as
+        # in _apply_climate_step_and_aging_to_buckets
+        self.mb_buckets_year = buckets_year
+        if aging:
+            self._bucket_aging()
+
+        if store:
+            self.mb_buckets_stored[self.mb_buckets_year] = pd.DataFrame(
+                self.mb_buckets_np[:, :-1].copy(),
+                index=self.buckets_grid_point_label,
+                columns=self.buckets[:-1],)
+
+        if self.store_snowline:
+            self._append_snowline_of_buckets(heights)
 
     def _bucket_aging(self):
         """In this function the aging of buckets happens.
@@ -3941,12 +4629,12 @@ class SfcTypeTIModel(MassBalanceModel):
             missing_float_years = steps[start:end]
 
         # if use_previous_mbs=True it could be there are no missing_float_years
-        for yr in missing_float_years:
-            if yr < self.mb_buckets_year:
-                continue
+        if len(missing_float_years) and (missing_float_years[0] <
+                                         self.mb_buckets_year):
+            missing_float_years = [yr for yr in missing_float_years
+                                   if yr >= self.mb_buckets_year]
 
-            self._apply_climate_step_and_aging_to_buckets(heights=heights,
-                                                          year=yr)
+        self._apply_climate_steps(heights=heights, years=missing_float_years)
 
     def _float_years(self, y0, y1, include_last_year=False, daily=False):
         """float_years_timeseries as a tuple, cached per instance.
@@ -4414,6 +5102,21 @@ class SfcTypeTIModel(MassBalanceModel):
                 attrs={'long_name': 'float years for which buckets are stored'},
             )
 
+        if self.store_snowline_dates is not None:
+            data_vars['store_snowline_dates_arr'] = xr.DataArray(
+                np.array(self.store_snowline_dates, dtype=float),
+                dims=['snowline_date'],
+                attrs={'long_name': 'float years for which the snowline is '
+                                    'stored'},
+            )
+
+        if self.snowline_interpolation and self._snowline_excess is not None:
+            data_vars['snowline_excess'] = xr.DataArray(
+                self._snowline_excess, dims=['grid_point'],
+                attrs={'units': 'K d',
+                       'long_name': 'melt temperature since the grid point '
+                                    'last had snow'})
+
         # the local factors the buckets were computed with
         for name in LOCAL_FACTOR_SWITCHES.values():
             fac = getattr(self, name, None)
@@ -4430,15 +5133,6 @@ class SfcTypeTIModel(MassBalanceModel):
             )
 
         # attributes (scalars / strings)
-        _snowline_month_to_str = {
-            11: 'Jan', 10: 'Feb', 9: 'Mar', 8: 'Apr', 7: 'May', 6: 'Jun',
-            5: 'Jul', 4: 'Aug', 3: 'Sep', 2: 'Oct', 1: 'Nov', 0: 'Dec',
-        }
-        store_snowline_start_month_str = (
-            _snowline_month_to_str[self._snowline_start_month]
-            if self.store_snowline else 'Oct'
-        )
-
         attrs = {
             # model class
             'mb_model_class': self.mb_model_class,
@@ -4455,7 +5149,7 @@ class SfcTypeTIModel(MassBalanceModel):
             'save_spinup_mbs': int(self.save_spinup_mbs),
             'use_previous_mbs': int(self.use_previous_mbs),
             'store_snowline': int(self.store_snowline),
-            'store_snowline_start_month': store_snowline_start_month_str,
+            'snowline_interpolation': int(self.snowline_interpolation),
             'store_buckets': str(self.store_buckets),
             'snow_density': float(self.snow_density),
             'ice_density': float(self.ice_density),
@@ -4587,10 +5281,19 @@ class SfcTypeTIModel(MassBalanceModel):
                 store_buckets_dates = list(
                     ds['store_buckets_dates_arr'].values.tolist())
 
+            # store_snowline_dates
+            store_snowline_dates = None
+            if 'store_snowline_dates_arr' in ds:
+                store_snowline_dates = list(
+                    ds['store_snowline_dates_arr'].values.tolist())
+
             # saved arrays
             saved_mb_buckets = ds['mb_buckets'].values      # (n_pts, n_buckets)
             saved_spinup_heights = ds['spinup_heights'].values  # (n_pts,)
             saved_grid_label = ds['buckets_grid_point_label'].values  # (n_pts,)
+            saved_snowline_excess = None
+            if 'snowline_excess' in ds:
+                saved_snowline_excess = ds['snowline_excess'].values.copy()
 
             # fl_id
             fl_id = int(attrs['fl_id'])
@@ -4646,7 +5349,10 @@ class SfcTypeTIModel(MassBalanceModel):
                 store_buckets_dates=store_buckets_dates,
                 use_previous_mbs=bool(attrs['use_previous_mbs']),
                 store_snowline=bool(attrs['store_snowline']),
-                store_snowline_start_month=attrs['store_snowline_start_month'],
+                # (files written before the option existed: without)
+                snowline_interpolation=bool(
+                    attrs.get('snowline_interpolation', 0)),
+                store_snowline_dates=store_snowline_dates,
                 snow_density=float(attrs['snow_density']),
                 density_change=attrs['density_change'],
                 # mbmod kwargs (passed through **kwargs to mb_model_class)
@@ -4675,9 +5381,12 @@ class SfcTypeTIModel(MassBalanceModel):
             # Override with the full saved array (ice column included).
             # Also after a reset_state, e.g. when a parameter is changed.
             model._restart_state = (saved_mb_buckets.copy(),
-                                    saved_mb_buckets_year)
+                                    saved_mb_buckets_year,
+                                    saved_snowline_excess)
             model.mb_buckets_np[:] = saved_mb_buckets
             model.mb_buckets_year = saved_mb_buckets_year
+            if saved_snowline_excess is not None:
+                model._snowline_excess = saved_snowline_excess.copy()
 
         return model
 
@@ -4766,12 +5475,10 @@ class ConstantMassBalance(MassBalanceModel):
         self.years = np.arange(y0-halfsize, y0+halfsize+1)
         self.hemisphere = gdir.hemisphere
 
-        if isinstance(mb_model_class, partial):
-            mb_model_name = mb_model_class.func.__name__
-        else:
-            mb_model_name = mb_model_class.__name__
-
-        if mb_model_name in ['SfcTypeTIModel']:
+        # (also subclasses of the SfcTypeTIModel)
+        _class = (mb_model_class.func if isinstance(mb_model_class, partial)
+                  else mb_model_class)
+        if isinstance(_class, type) and issubclass(_class, SfcTypeTIModel):
             # on height bins the buckets have no grid points of a flowline:
             # the local factors of the flowline are mapped to the heights
             self.mbmod = mb_model_class(gdir=gdir, hbins=self.hbins, fl=fl,

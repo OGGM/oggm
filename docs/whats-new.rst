@@ -9,6 +9,46 @@ v1.x (unreleased)
 Enhancements
 ~~~~~~~~~~~~
 
+- The ``SfcTypeTIModel`` is much faster with daily climate
+  (``climate_resolution='daily'``): 15 to 19 times on a fixed geometry
+  (e.g. a calibration), and 10 to 13 times in a dynamic run of 100 years,
+  which now takes about 7 to 9 times as long as with the
+  ``MonthlyTIModel`` (about 85 to 95 times before). The climate steps
+  between two aging dates of the buckets are computed at once, and their
+  climate is read with one call. The results are the same up to round-off
+  (at most 1e-9 kg m-2 per climate step). With monthly climate the gain is
+  small. Storing the snowline of every day (``store_snowline=True``) got
+  faster by the same factor and still adds about 40 % to the run time.
+  The new option ``store_snowline_dates`` stores it for given dates only,
+  which adds about 1 %: the snow cover is only computed for these dates
+  (:pull:`2085`).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
+- The snowline of the ``SfcTypeTIModel`` (``store_snowline=True``) has a
+  new definition of snow: what is in the snow buckets
+  of the model, as for the melt factor of snow and for ``snow_melt``. With
+  monthly aging this is the snow of the current and the last 11 calendar
+  months, with annual aging the snow of the current calendar year. The
+  option ``store_snowline_start_month`` is removed (passing it raises an
+  error): with monthly aging no date is needed anymore (the default start
+  month was wrong in the southern hemisphere), and no snowline product
+  defines snow with a date. With monthly aging the snowline differs from
+  the one before on some dates in July, August and October (it can be
+  lower: snow of the last late summer which survived still counts). With
+  annual aging the firn of earlier years does not count as snow anymore;
+  the snow year still starts on the 1st of January there, and with annual
+  climate steps the stored snowline is always ``inf`` (:pull:`2084`).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
+- The snowline of the ``SfcTypeTIModel`` is now interpolated between the
+  lowest grid point with snow and the next one below (new option
+  ``snowline_interpolation``, on by default). Without it the snowline
+  only takes the heights of the grid points and is on average too high by
+  half the distance between them. The model keeps for this, per grid
+  point, the melt temperature since the grid point last had snow; it is
+  part of the model state in a file. This costs run time when a snowline
+  is stored (about 15 to 25 % of the run for some dates, more for every
+  climate step); ``snowline_interpolation=False`` switches it off
+  (:pull:`2084`).
+  By `Patrick Schmitt <https://github.com/pat-schmitt>`_
 - Optional local factors in the TI models (``MonthlyTIModel`` and
   ``DailyTIModel``, also within ``ConstantMassBalance`` and
   ``RandomMassBalance``): ``local_prcp_factors`` for the solid precipitation
@@ -516,10 +556,40 @@ Enhancements
   test has no ``test_env`` marker. These tests were silently skipped in every
   CI job before (:issue:`2058`, :pull:`2064`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
+- Preprocessed glacier directories and add-ons are now published as zip
+  bundles: a 100-glacier bundle stores one compressed zip per glacier. A
+  single glacier can therefore be fetched out of a bundle on the server
+  without downloading the bundle. ``workflow.init_glacier_directories`` and
+  ``workflow.apply_addons`` do so when fewer than 10 glaciers of a bundle
+  are asked for. The glacier's zip is kept in the download cache.
+  Glacier directories published as tar bundles are still read (:pull:`2093`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_ and
+  `Fabien Maussion <https://github.com/fmaussion>`_
+- The shapefiles of a glacier directory (``outlines``, ``intersects``...) are
+  now written as GeoParquet files (e.g. ``outlines.parquet``): one file
+  instead of a tar of five, which keeps the column types and long column
+  names. ``gdir.read_shapefile`` reads both formats (:pull:`2093`).
+- Adds a ``CITATION.cff`` for Zenodo. Adds an action to automatically update
+  with new contributor names via the `Update citation` workflow. It reads the
+  contributors credited in this changelog as well as those on GitHub, except
+  the logins listed in ``.github/scripts/citation_exclude.txt``
+  (:pull:`2088`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_
 
 Bug fixes
 ~~~~~~~~~
 
+- With 12 monthly values for ``temp_bias`` or ``prcp_fac``, the
+  ``DailyTIModel`` repeated the 12 values along the days instead of using
+  the value of the month of each day (and raised an error if the number of
+  days was not a multiple of 12). Each day now gets the value of its month.
+  Results of the ``DailyTIModel`` with 12 monthly values change, the
+  ``MonthlyTIModel`` and single values are not affected (:pull:`2080`).
+- ``SfcTypeTIModel.reset_state`` (also called when ``melt_f``, ``prcp_fac``
+  or ``temp_bias`` are set) did not empty the stored snowlines
+  (``store_snowline=True``): the snowlines of the dates which were stored
+  before were kept, computed with the old parameters. They are now emptied
+  with the other stored values and computed again (:pull:`2085`).
 - The settings and observations files of a glacier directory
   (``settings.yml``, ``observations.yml``) can now be written by several
   processes at the same time. Before, a file was emptied and rewritten in
@@ -918,7 +988,18 @@ Breaking changes
 - OGGM no longer uses or requires the ``test_dir`` entry in ``~/.oggm_config``.
   Test helpers marked ``init_*`` in ``oggm.tests.funcs`` now require the keyword argument ``base_dir``, and ``get_test_dir`` has been removed (:pull:`2022`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_
-
+- ``gdir.write_shapefile`` now writes GeoParquet files: read them with
+  ``gdir.read_shapefile``. ``use_tar_shapefiles`` is only used to read
+  older directories. This needs geopandas 1.0 or later (:pull:`2093`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_
+- ``run_prepro_levels`` writes zip bundles, with manifest schema ``2.0``.
+  Earlier OGGM versions cannot read them (they say so). The add-on trees
+  have to be zip bundles: add-ons published as tar bundles are not read
+  any more (:pull:`2093`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_ and
+  `Fabien Maussion <https://github.com/fmaussion>`_
+- Added AI contributions policy (:pull:`2087`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_
 
 v1.6.3 (April 13, 2026)
 -----------------------

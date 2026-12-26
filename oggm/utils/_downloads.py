@@ -2,6 +2,7 @@
 
 # Builtins
 import glob
+import io
 import os
 import gzip
 import bz2
@@ -278,6 +279,73 @@ def _is_cache_hit(path: str) -> bool:
     return False
 
 
+def _cache_dirs() -> tuple[str, bool, str, bool]:
+    """The folders of the download cache.
+
+    Returns
+    -------
+    tuple
+        ``(cache_dir, cache_ro, fb_cache_dir, check_fb_dir)``: the cache
+        directory and whether it is read-only, the fallback cache
+        directory (written to when the cache is read-only), and whether
+        only the sample data may be written to the fallback directory.
+
+    Raises
+    ------
+    InvalidParamsError
+        If there is no cache directory and no working directory.
+    """
+    cache_dir = cfg.PATHS['dl_cache_dir']
+    cache_ro = cfg.PARAMS['dl_cache_readonly']
+
+    # A lot of logic below could be simplified but it's also not too important
+    wd = cfg.PATHS.get('working_dir')
+    if wd:
+        # this is for real runs
+        fb_cache_dir = os.path.join(wd, 'cache')
+        check_fb_dir = False
+    else:
+        # Nothing have been set up yet, this is bad - find a place to write
+        # This should happen on read-only cluster only but still
+        wd = os.environ.get('OGGM_WORKDIR')
+        if wd is not None and os.path.isdir(wd):
+            fb_cache_dir = os.path.join(wd, 'cache')
+        else:
+            fb_cache_dir = os.path.join(cfg.CACHE_DIR, 'cache')
+        check_fb_dir = True
+
+    if not cache_dir:
+        # Defaults to working directory: it must be set!
+        if not cfg.PATHS['working_dir']:
+            raise InvalidParamsError("Need a valid PATHS['working_dir']!")
+        cache_dir = fb_cache_dir
+        cache_ro = False
+
+    return cache_dir, cache_ro, fb_cache_dir, check_fb_dir
+
+
+def _cached_file(url: str) -> str | None:
+    """The path of a URL's file in the download cache, if it is there.
+
+    Only looks: nothing is downloaded and nothing is written.
+
+    Returns
+    -------
+    str | None
+        The path to the complete cached file, or None.
+    """
+    try:
+        cache_dir, _, fb_cache_dir, _ = _cache_dirs()
+    except InvalidParamsError:
+        return None
+    name = _get_url_cache_name(url)
+    for d in (fb_cache_dir, cache_dir):
+        path = os.path.join(d, name)
+        if _is_cache_hit(path):
+            return path
+    return None
+
+
 def _cached_download_helper(
     cache_obj_name: str,
     dl_func: Callable[[str], str | None],
@@ -318,31 +386,7 @@ def _cached_download_helper(
         Anything ``dl_func`` raises propagates once the temporary file
         is removed.
     """
-    cache_dir = cfg.PATHS['dl_cache_dir']
-    cache_ro = cfg.PARAMS['dl_cache_readonly']
-
-    # A lot of logic below could be simplified but it's also not too important
-    wd = cfg.PATHS.get('working_dir')
-    if wd:
-        # this is for real runs
-        fb_cache_dir = os.path.join(wd, 'cache')
-        check_fb_dir = False
-    else:
-        # Nothing have been set up yet, this is bad - find a place to write
-        # This should happen on read-only cluster only but still
-        wd = os.environ.get('OGGM_WORKDIR')
-        if wd is not None and os.path.isdir(wd):
-            fb_cache_dir = os.path.join(wd, 'cache')
-        else:
-            fb_cache_dir = os.path.join(cfg.CACHE_DIR, 'cache')
-        check_fb_dir = True
-
-    if not cache_dir:
-        # Defaults to working directory: it must be set!
-        if not cfg.PATHS['working_dir']:
-            raise InvalidParamsError("Need a valid PATHS['working_dir']!")
-        cache_dir = fb_cache_dir
-        cache_ro = False
+    cache_dir, cache_ro, fb_cache_dir, check_fb_dir = _cache_dirs()
 
     fb_path = os.path.join(fb_cache_dir, cache_obj_name)
     if not reset and _is_cache_hit(fb_path):
@@ -1464,10 +1508,19 @@ def _download_mapzen_file_unlocked(zone):
     return file_downloader(url, timeout=180)
 
 
-def get_prepro_gdir(rgi_version, rgi_id, border, prepro_level, base_url=None):
+def get_prepro_gdir(rgi_version, rgi_id, border, prepro_level, base_url=None,
+                    single=False):
+    """Path to the downloaded bundle holding a preprocessed glacier directory.
+
+    With ``single``, and if the dataset has zip bundles which are not in the
+    download cache yet, only the glacier's own zip is fetched out of the
+    bundle (see :py:func:`fetch_bundle_member`) and its path is returned
+    instead of the path of the bundle.
+    """
     with get_lock():
         return _get_prepro_gdir_unlocked(rgi_version, rgi_id, border,
-                                         prepro_level, base_url=base_url)
+                                         prepro_level, base_url=base_url,
+                                         single=single)
 
 
 def get_prepro_base_url(base_url=None, rgi_version=None, border=None,
@@ -1503,6 +1556,7 @@ def _get_prepro_gdir_unlocked(
     border: int,
     prepro_level,
     base_url: str = None,
+    single: bool = False,
 ) -> str:
 
     url = get_prepro_base_url(
@@ -1527,7 +1581,43 @@ def _get_prepro_gdir_unlocked(
     # the new-format url is ambiguous (legacy dataset vs. a glacier that is
     # simply missing), so caching it could wrongly downgrade sibling glaciers.
     fmt = _prepro_bundle_format.get(url)
+
+    zip_url = f"{url}{region}/{new_bundle}.zip"
     new_url = f"{url}{region}/{new_bundle}.tar"
+    old_url = f"{url}{region}/{old_bundle}.tar"
+
+    # A bundle which is in the download cache needs no request at all. This
+    # also makes cached datasets work offline, whatever their layout.
+    for bundle_url in (zip_url, new_url, old_url):
+        try:
+            _assert_url_in_allowlist(bundle_url)
+        except InvalidParamsError:
+            continue
+        cached = _cached_file(bundle_url)
+        if cached is not None:
+            return cached
+
+    # Newer datasets publish zip bundles, so probe those first
+    if single and fmt in (None, "zip"):
+        # Only this glacier's zip, if the bundle is not in the cache yet.
+        # If that does not work (a tar dataset, a server without ranges)
+        # the bundles are downloaded as usual below.
+        member = get_bundle_member(zip_url, rgi_id)
+        if member is not None:
+            _prepro_bundle_format[url] = "zip"
+            return member
+    if fmt in (None, "zip"):
+        try:
+            zip_base = file_downloader(zip_url)
+        except InvalidParamsError:
+            # zip URL not in allowlist -> fall back to tar layouts
+            zip_base = None
+        if zip_base is not None:
+            _prepro_bundle_format[url] = "zip"
+            return zip_base
+        if fmt == "zip":
+            # confirmed zip dataset, so this glacier is simply missing
+            raise RuntimeError(f"Could not find file at {zip_url}")
 
     # Try the new 100-glacier bundle first, unless we already know this dataset
     # is legacy.
@@ -1545,13 +1635,258 @@ def _get_prepro_gdir_unlocked(
             raise RuntimeError(f"Could not find file at {new_url}")
 
     # Fall back to the old 1000-glacier bundle for legacy base_urls.
-    old_url = f"{url}{region}/{old_bundle}.tar"
     tar_base = file_downloader(old_url)
     if tar_base is None:
         raise RuntimeError(f"Could not find file at {old_url}")
 
     _prepro_bundle_format[url] = "old"
     return tar_base
+
+
+class _HTTPRangeFile(io.RawIOBase):
+    """Seekable read-only file over HTTP range requests.
+
+    Reads are block-aligned and cached in memory, so every byte region of
+    the remote file is fetched at most once; contiguous runs of missing
+    blocks are coalesced into a single range request. All requests of a
+    file share one connection, and transient errors (connection errors,
+    timeouts, 5xx) are tried again.
+
+    The cache has no size limit: this is for reading the index and a few
+    members of a bundle, not for reading a whole bundle.
+
+    Raises
+    ------
+    InvalidParamsError
+        If the URL is not in ``cfg.PARAMS['download_url_allowlist']``.
+    NoInternetException
+        If ``cfg.PARAMS['has_internet']`` is False.
+    OSError
+        If the file is not there, or if the server does not serve ranges
+        (the errors of ``requests`` are OSErrors).
+    """
+
+    _RETRIES = 3
+
+    def __init__(self, url, block_size=8192):
+        _assert_url_in_allowlist(url)
+        if not cfg.PARAMS['has_internet']:
+            raise NoInternetException("Download required, but "
+                                      "`has_internet` is False.")
+        self._url = url
+        self._bs = block_size
+        self._pos = 0
+        self._blocks = {}
+        self._session = requests.Session()
+        self._size = 0
+        try:
+            req = self._request("HEAD")
+            self._size = int(req.headers["Content-Length"])
+        except KeyError:
+            self._session.close()
+            raise IOError(f"server sent no Content-Length: {url}") from None
+        except BaseException:
+            self._session.close()
+            raise
+
+    def _request(self, method, headers=None, stream=False):
+        """One request, tried again after a transient error."""
+        for attempt in range(1, self._RETRIES + 1):
+            try:
+                req = self._session.request(method, self._url, timeout=120,
+                                            headers=headers, stream=stream)
+                if req.status_code < 500:
+                    req.raise_for_status()
+                    return req
+                err = IOError(f"HTTP {req.status_code}: {self._url}")
+            except (requests.ConnectionError, requests.Timeout) as e:
+                err = e
+            if attempt == self._RETRIES:
+                raise err
+            time.sleep(attempt)
+
+    def close(self):
+        # also called when __init__ raised before there was a session
+        if getattr(self, "_session", None) is not None:
+            self._session.close()
+        super().close()
+
+    def seekable(self):
+        return True
+
+    def readable(self):
+        return True
+
+    def tell(self):
+        return self._pos
+
+    def seek(self, offset, whence=io.SEEK_SET):
+        if whence == io.SEEK_SET:
+            self._pos = offset
+        elif whence == io.SEEK_CUR:
+            self._pos += offset
+        elif whence == io.SEEK_END:
+            self._pos = self._size + offset
+        return self._pos
+
+    def _fetch(self, first, last):
+        """Ensure blocks [first, last] are cached (coalesced requests)."""
+        i = first
+        while i <= last:
+            if i in self._blocks:
+                i += 1
+                continue
+            j = i
+            while j < last and (j + 1) not in self._blocks:
+                j += 1
+            lo = i * self._bs
+            hi = min((j + 1) * self._bs, self._size) - 1
+            # stream: a server which ignores the range answers with the
+            # whole file, which must not be read
+            req = self._request("GET", headers={"Range": f"bytes={lo}-{hi}"},
+                                stream=True)
+            if req.status_code != 206:
+                req.close()
+                raise IOError(
+                    f"server did not honor the range request "
+                    f"(HTTP {req.status_code}): {self._url}"
+                )
+            data = req.content
+            for k in range(i, j + 1):
+                off = (k - i) * self._bs
+                self._blocks[k] = data[off : off + self._bs]
+            i = j + 1
+
+    def prefetch(self, start, stop):
+        """Fetch the bytes [start, stop) ahead of the reads, in as few
+        requests as possible (one if none of them is cached yet)."""
+        start = max(0, min(start, self._size))
+        stop = max(0, min(stop, self._size))
+        if stop > start:
+            self._fetch(start // self._bs, (stop - 1) // self._bs)
+
+    def read(self, size=-1):
+        if size is None or size < 0:
+            size = self._size - self._pos
+        size = max(0, min(size, self._size - self._pos))
+        if size == 0:
+            return b""
+        start, end = self._pos, self._pos + size - 1
+        first, last = start // self._bs, end // self._bs
+        self._fetch(first, last)
+        data = b"".join(self._blocks[k] for k in range(first, last + 1))
+        off = start - first * self._bs
+        self._pos += size
+        return data[off : off + size]
+
+
+# The index of a 100-glacier bundle is about 10 kB, at the end of the file
+_BUNDLE_INDEX_BYTES = 32768
+
+
+def _open_remote_bundle(bundle_url, block_size=8192):
+    """Open a remote zip bundle over HTTP range requests.
+
+    Returns ``(http_file, outer_zip)``. The index of the bundle (at the end
+    of the file) is fetched in one request.
+    """
+    http_file = _HTTPRangeFile(bundle_url, block_size=block_size)
+    try:
+        size = http_file.seek(0, io.SEEK_END)
+        http_file.prefetch(size - _BUNDLE_INDEX_BYTES, size)
+        http_file.seek(0)
+        return http_file, zipfile.ZipFile(http_file)
+    except BaseException:
+        http_file.close()
+        raise
+
+
+def fetch_bundle_member(bundle_url: str, rgi_id: str, path: str) -> str | None:
+    """Download one glacier's zip out of a remote zip bundle.
+
+    Only the index of the bundle and the glacier's zip are fetched, over
+    HTTP range requests (three requests in all): the bundle itself is not
+    downloaded. Works because the per-glacier zips are STORED in the
+    bundle.
+
+    Parameters
+    ----------
+    bundle_url : str
+        URL of the bundle zip, e.g. ``.../L3/RGI60-07/RGI60-07.000.zip``.
+    rgi_id : str
+        The glacier's RGI ID.
+    path : str
+        Where to write the glacier's zip.
+
+    Returns
+    -------
+    str | None
+        ``path``, or None if the glacier's zip could not be fetched this
+        way: the bundle or the glacier is not there, or the server does
+        not serve ranges. The caller then downloads the whole bundle.
+
+    Raises
+    ------
+    InvalidParamsError
+        If the URL is not in ``cfg.PARAMS['download_url_allowlist']``.
+    NoInternetException
+        If ``cfg.PARAMS['has_internet']`` is False.
+    """
+    name = f"{os.path.basename(bundle_url)[:-4]}/{rgi_id}.zip"
+    try:
+        http_file, outer = _open_remote_bundle(bundle_url)
+        with http_file, outer:
+            zi = outer.getinfo(name)
+            # The member's header (30 bytes, its name, and an extra field
+            # of unknown but small size) and its data, in one request
+            http_file.prefetch(
+                zi.header_offset,
+                zi.header_offset + 30 + len(name) + 1024 + zi.compress_size,
+            )
+            data = outer.read(name)  # checks the CRC
+    except (OSError, KeyError, zipfile.BadZipFile) as err:
+        logger.info("Can't fetch %s alone out of %s (%s).", rgi_id,
+                    bundle_url, err)
+        return None
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+
+
+def get_bundle_member(zip_url: str, rgi_id: str) -> str | None:
+    """One glacier's zip of a zip bundle, without downloading the bundle.
+
+    Used for the preprocessed glacier directories and for the add-ons. The
+    glacier's zip is kept in the download cache, next to where the bundle
+    would be: ``<bundle name>/<rgi_id>.zip``.
+
+    Parameters
+    ----------
+    zip_url : str
+        URL of the bundle zip, e.g. ``.../L3/RGI60-07/RGI60-07.000.zip``.
+    rgi_id : str
+        The glacier's RGI ID.
+
+    Returns
+    -------
+    str | None
+        The path to the glacier's zip. None if the bundle is in the
+        download cache already (there is nothing to fetch then), or if
+        the glacier's zip can't be fetched alone (see
+        :py:func:`fetch_bundle_member`). In both cases the caller goes on
+        with the whole bundle.
+    """
+    if _cached_file(zip_url) is not None:
+        return None
+    cache_name = _get_url_cache_name(zip_url)
+    try:
+        return _cached_download_helper(
+            f"{cache_name[:-4]}/{rgi_id}.zip",
+            partial(fetch_bundle_member, zip_url, rgi_id),
+        )
+    except (InvalidParamsError, NoInternetException):
+        # not in the allowlist, or offline: as when downloading the bundle
+        return None
 
 
 def get_dataframe_from_file(file_path: Path | str, **kwargs) -> pd.DataFrame:
