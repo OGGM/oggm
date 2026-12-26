@@ -785,7 +785,7 @@ Breaking changes
   the glacier directories created from now on: existing ones have no
   record and behave as before.
   ``cfg.PARAMS['check_settings_against_params'] = False`` switches the
-    recording and the checks off.
+  recording and the checks off.
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - The default map projection of the glacier directories
   (``cfg.PARAMS['map_proj']``) is now ``'utm'`` instead of ``'tmerc'``.
