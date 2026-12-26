@@ -556,6 +556,19 @@ Enhancements
   test has no ``test_env`` marker. These tests were silently skipped in every
   CI job before (:issue:`2058`, :pull:`2064`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
+- Preprocessed glacier directories and add-ons are now published as zip
+  bundles: a 100-glacier bundle stores one compressed zip per glacier. A
+  single glacier can therefore be fetched out of a bundle on the server
+  without downloading the bundle. ``workflow.init_glacier_directories`` and
+  ``workflow.apply_addons`` do so when fewer than 10 glaciers of a bundle
+  are asked for. The glacier's zip is kept in the download cache.
+  Glacier directories published as tar bundles are still read (:pull:`2093`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_ and
+  `Fabien Maussion <https://github.com/fmaussion>`_
+- The shapefiles of a glacier directory (``outlines``, ``intersects``...) are
+  now written as GeoParquet files (e.g. ``outlines.parquet``): one file
+  instead of a tar of five, which keeps the column types and long column
+  names. ``gdir.read_shapefile`` reads both formats (:pull:`2093`).
 - Adds a ``CITATION.cff`` for Zenodo. Adds an action to automatically update
   with new contributor names via the `Update citation` workflow. It reads the
   contributors credited in this changelog as well as those on GitHub, except
@@ -969,9 +982,18 @@ Breaking changes
 - OGGM no longer uses or requires the ``test_dir`` entry in ``~/.oggm_config``.
   Test helpers marked ``init_*`` in ``oggm.tests.funcs`` now require the keyword argument ``base_dir``, and ``get_test_dir`` has been removed (:pull:`2022`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_
+- ``gdir.write_shapefile`` now writes GeoParquet files: read them with
+  ``gdir.read_shapefile``. ``use_tar_shapefiles`` is only used to read
+  older directories. This needs geopandas 1.0 or later (:pull:`2093`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_
+- ``run_prepro_levels`` writes zip bundles, with manifest schema ``2.0``.
+  Earlier OGGM versions cannot read them (they say so). The add-on trees
+  have to be zip bundles: add-ons published as tar bundles are not read
+  any more (:pull:`2093`).
+  By `Nicolas Gampierakis <https://github.com/gampnico>`_ and
+  `Fabien Maussion <https://github.com/fmaussion>`_
 - Added AI contributions policy (:pull:`2087`).
   By `Nicolas Gampierakis <https://github.com/gampnico>`_
-
 
 v1.6.3 (April 13, 2026)
 -----------------------

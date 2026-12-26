@@ -19,10 +19,12 @@ import logging
 import pickle
 import warnings
 import itertools
+import zipfile
 import threading
 from contextlib import contextmanager
 from collections import OrderedDict
 from functools import partial, wraps, lru_cache
+from types import SimpleNamespace
 from time import gmtime, strftime
 import fnmatch
 import platform
@@ -555,7 +557,8 @@ class entity_task(object):
                 ex_t = time.time() - ex_t
                 if gdir.settings['task_timeout'] > 0:
                     signal.alarm(0)
-                if task_name != 'gdir_to_tar':
+                # these delete the directory: there is nothing to log to
+                if task_name not in ('gdir_to_tar', 'gdir_to_archive'):
                     if add_to_log_file:
                         gdir.log(task_name, task_time=ex_t)
             except Exception as err:
@@ -3436,25 +3439,101 @@ def robust_tar_extract(
         os.remove(from_tar)
 
 
+def robust_archive_extract(
+    from_archive: str, to_dir: str, delete_archive: bool = False
+) -> None:
+    """Extract a per-glacier archive, including bundle members.
+
+    The zip analog of :func:`robust_tar_extract`, to which non-zip paths
+    are delegated. A path pointing inside a 100-glacier bundle
+    (``.../RGI60-07.000/RGI60-07.00001.zip``) is resolved to the bundle
+    zip and the member is extracted from it (zip-in-zip; the per-glacier
+    zips are STORED in the bundle, so they can be read in place).
+
+    Parameters
+    ----------
+    from_archive : str
+        Path to the archive to extract.
+    to_dir : str
+        Path to the output extraction directory.
+    delete_archive : bool, default False
+        Whether to delete the archive after extraction.
+    """
+    if not str(from_archive).endswith(".zip"):
+        return robust_tar_extract(
+            from_archive, to_dir, delete_tar=delete_archive
+        )
+
+    if os.path.isfile(from_archive):
+
+        def func():
+            with zipfile.ZipFile(from_archive) as zf:
+                if not zf.namelist():
+                    raise RuntimeError("Empty zipfile")
+                zf.extractall(os.path.dirname(to_dir))
+
+        _back_up_retry(func, FileExistsError)
+    else:
+        # maybe a zip in a bundle zip
+        bname = os.path.basename(from_archive)
+        rgi_id = bname[:-4]
+        # member path from gdir_from_prepro, so parent dir is the bundle name
+        base_zip = os.path.dirname(from_archive) + ".zip"
+        dirbname = os.path.basename(os.path.dirname(from_archive))
+        if not os.path.isfile(base_zip) and len(rgi_id) in (14, 23):
+            # 100-glacier bundle in the region dir, e.g. RGI60-07.000.zip
+            dirbname = f"{rgi_id[:-6]}.{rgi_id[-5:-2]}"
+            region_dir = os.path.dirname(os.path.dirname(from_archive))
+            base_zip = os.path.join(region_dir, dirbname + ".zip")
+        if not os.path.isfile(base_zip):
+            raise FileNotFoundError(
+                f"Could not find a zipfile with path: {from_archive}"
+            )
+        if delete_archive:
+            raise InvalidParamsError("Cannot delete zip in zip.")
+
+        def func():
+            with zipfile.ZipFile(base_zip) as outer:
+                # zip member names always use '/'
+                with outer.open(f"{dirbname}/{bname}") as fobj:
+                    with zipfile.ZipFile(fobj) as inner:
+                        if not inner.namelist():
+                            raise RuntimeError("Empty zipfile")
+                        inner.extractall(os.path.dirname(to_dir))
+
+        _back_up_retry(func, RuntimeError)
+
+    if delete_archive:
+        os.remove(from_archive)
+
+
+def _default_archive(gdir_dir: str) -> str:
+    """The archive next to a glacier directory: its zip (see
+    :func:`gdir_to_archive`) if there is one, its tar otherwise."""
+    if os.path.isfile(gdir_dir + '.zip'):
+        return gdir_dir + '.zip'
+    return gdir_dir + '.tar.gz'
+
+
 def _extract_tars(from_tar: str, to_dir: str, delete_tar: bool = False):
-    """Extract one tar or layer several level tars into a directory.
+    """Extract one archive or layer several level archives into a directory.
 
     Lists are extracted in order (root first), later members overwriting
     earlier ones, after which the merged directory is finalised by
-    checking the level manifests.
+    checking the level manifests. Tar and zip archives can be mixed.
 
     Parameters
     ----------
     from_tar : str or list of str
-        Path(s) to the tar file(s) to extract.
+        Path(s) to the tar or zip file(s) to extract.
     to_dir : str
-        Path to the directory where to extract the tar file(s).
+        Path to the directory where to extract the archive(s).
     delete_tar : bool, default False
-        Whether to delete the tar file(s) after extraction.
+        Whether to delete the archive(s) after extraction.
     """
     tars = from_tar if isinstance(from_tar, (list, tuple)) else [from_tar]
     for ft in tars:
-        robust_tar_extract(ft, to_dir, delete_tar=delete_tar)
+        robust_archive_extract(ft, to_dir, delete_archive=delete_tar)
     if len(tars) > 1:
         _finalize_merged_dir(to_dir)
 
@@ -3640,12 +3719,13 @@ class GlacierDirectory(object):
         reset : bool, default=False
             empties the directory at construction (careful!)
         from_tar : str, list of str or bool, default=False
-            path to a tar file to extract the gdir data from. If set to
-            `True`, will check for a tar file at the expected location
-            in `base_dir`. A list of paths (the level tars of a chain, root
-            first) are layered into the directory in ascending order.
+            path to a tar or zip file to extract the gdir data from. If set
+            to `True`, will check for a zip file, then for a tar file, at
+            the expected location in `base_dir`. A list of paths (the level
+            archives of a chain, root first) are layered into the directory
+            in ascending order.
         delete_tar : bool, default=False
-            delete the original tar file after extraction.
+            delete the original archive after extraction.
         settings_filesuffix : str, default=''
             a filesuffix for a settings file to use
         observations_filesuffix : str, default=''
@@ -3687,7 +3767,7 @@ class GlacierDirectory(object):
                 if os.path.exists(_dir):
                     shutil.rmtree(_dir)
                 if from_tar is True:
-                    from_tar = _dir + '.tar.gz'
+                    from_tar = _default_archive(_dir)
                 _extract_tars(from_tar, _dir, delete_tar=delete_tar)
                 from_tar = False  # to not re-unpack later below
                 _shp = os.path.join(_dir, 'outlines.shp')
@@ -3734,7 +3814,7 @@ class GlacierDirectory(object):
 
         if from_tar:
             if from_tar is True:
-                from_tar = self.dir + '.tar.gz'
+                from_tar = _default_archive(self.dir)
             _extract_tars(from_tar, self.dir, delete_tar=delete_tar)
             write_shp = False
         else:
@@ -4190,12 +4270,17 @@ class GlacierDirectory(object):
             append a suffix to the filename (useful for model runs). Note
             that the BASENAME remains same.
         """
+        filesuffix = filesuffix or ''
         fp = self.get_filepath(filename, filesuffix=filesuffix,
                                _deprecation_check=_deprecation_check)
-        if '.shp' in fp and cfg.PARAMS['use_tar_shapefiles']:
-            fp = fp.replace('.shp', '.tar')
-            if cfg.PARAMS['use_compression']:
-                fp += '.gz'
+        if '.shp' in fp:
+            # GeoParquet first, as in `_read_shapefile_from_path`
+            if os.path.exists(fp.replace('.shp', '.parquet')):
+                return True
+            if cfg.PARAMS['use_tar_shapefiles']:
+                fp = fp.replace('.shp', '.tar')
+                if cfg.PARAMS['use_compression']:
+                    fp += '.gz'
         if os.path.exists(fp):
             return True
 
@@ -4385,6 +4470,7 @@ class GlacierDirectory(object):
             append a suffix to the filename (useful for experiments).
         """
 
+        filesuffix = filesuffix or ''  # avoid issues with None
         use_comp = (use_compression if use_compression is not None
                     else cfg.PARAMS['use_compression'])
         _open = gzip.open if use_comp else open
@@ -4461,6 +4547,7 @@ class GlacierDirectory(object):
             ``write_npz()`` or ``write_pickle()``.
         """
 
+        filesuffix = filesuffix or ''
         if not use_pickle:
             try:
                 self.write_npz(
@@ -4642,6 +4729,9 @@ class GlacierDirectory(object):
     @staticmethod
     def _shapefile_exists(fp):
         """If a shapefile is there, in the format we are told to use."""
+        # GeoParquet first, as in `_read_shapefile_from_path`
+        if os.path.exists(fp.replace('.shp', '.parquet')):
+            return True
         if cfg.PARAMS['use_tar_shapefiles']:
             fp = fp.replace('.shp', '.tar')
             if cfg.PARAMS['use_compression']:
@@ -4652,6 +4742,11 @@ class GlacierDirectory(object):
     def _read_shapefile_from_path(cls, fp):
         if '.shp' not in fp:
             raise ValueError('File ending not that of a shapefile')
+
+        # GeoParquet first; tar and shapefiles for older directories
+        fp_parquet = fp.replace('.shp', '.parquet')
+        if os.path.exists(fp_parquet):
+            return gpd.read_parquet(fp_parquet)
 
         if cfg.PARAMS['use_tar_shapefiles']:
             fp = 'tar://' + fp.replace('.shp', '.tar')
@@ -4685,8 +4780,8 @@ class GlacierDirectory(object):
         fp = self.get_filepath(filename, filesuffix=filesuffix)
         return self._read_shapefile_from_path(fp)
 
-    def write_shapefile(self, var, filename, filesuffix=''):
-        """ Writes a variable to a shapefile on disk.
+    def write_shapefile(self, var, filename, filesuffix=""):
+        """Writes a variable to a shapefile on disk.
 
         Parameters
         ----------
@@ -4696,9 +4791,18 @@ class GlacierDirectory(object):
             file name (must be listed in cfg.BASENAME)
         filesuffix : str
             append a suffix to the filename (useful for experiments).
+
+        The file is written as GeoParquet. `use_tar_shapefiles` only affects
+        the reading of older directories.
         """
         fp = self.get_filepath(filename, filesuffix=filesuffix)
-        _write_shape_to_disk(var, fp, to_tar=cfg.PARAMS['use_tar_shapefiles'])
+        # index=False mimics shapefiles, which never stored the index
+        var.to_parquet(
+            fp.replace(".shp", ".parquet"),
+            engine="pyarrow",
+            compression="zstd",  # brotli is smaller but slower to write
+            index=False,
+        )
 
     def write_climate_file(self, time, prcp, temp,
                            ref_pix_hgt, ref_pix_lon, ref_pix_lat, *,
@@ -5733,8 +5837,11 @@ def initialize_merged_gdir(main, tribs=[], glcdf=None,
 
 
 # Readers compare the major part only: a minor bump stays readable, a major
-# bump raises in `_finalize_merged_dir`.
-_MANIFEST_SCHEMA = "1.1"
+# bump raises in `_finalize_merged_dir`. Major 2 is for the directories
+# shipped as zip bundles, with the outlines as GeoParquet (which an older
+# OGGM can't read). Major 1 is for the tar bundles, with the outlines as
+# tarred shapefiles; "1.1" added `grid_id` and the add-ons.
+_MANIFEST_SCHEMA = "2.0"
 _MANIFEST_KINDS = ("delta", "standalone", "addon")
 
 
@@ -5766,6 +5873,11 @@ def manifest_id(manifest: dict) -> str:
         key["grid_id"] = manifest["grid_id"]
     blob = json.dumps(key, sort_keys=True).encode()
     return hashlib.sha256(blob).hexdigest()
+
+
+def _schema_major(manifest: dict) -> int:
+    """The major part of a manifest's ``schema_version``."""
+    return int(str(manifest.get("schema_version", 1)).split(".")[0])
 
 
 def grid_id(grid) -> str:
@@ -6033,7 +6145,8 @@ def _finalize_merged_dir(dirpath: str):
     ------
     InvalidWorkflowError
         If a manifest's schema major version or its kind is unknown to
-        this OGGM version, or if the manifests do not form one chain.
+        this OGGM version, if the manifests do not form one chain, or if
+        the chain mixes schema majors (levels from tar and zip bundles).
         Also raised if a parent manifest is missing, or its ``id``
         differs from the child's ``parent.id``. This happens with a
         stale download cache or a regenerated parent. Either way the
@@ -6045,7 +6158,7 @@ def _finalize_merged_dir(dirpath: str):
         with open(fp) as f:
             m = json.load(f)
         version = str(m.get("schema_version", 1))
-        if int(version.split(".")[0]) > int(_MANIFEST_SCHEMA.split(".")[0]):
+        if _schema_major(m) > _schema_major({"schema_version": _MANIFEST_SCHEMA}):
             raise InvalidWorkflowError(
                 f"{os.path.basename(fp)} uses manifest schema {version}, "
                 f"but this OGGM version reads schema {_MANIFEST_SCHEMA}. "
@@ -6090,6 +6203,15 @@ def _finalize_merged_dir(dirpath: str):
                 f"{child['label']}."
             )
         chain.append(found)
+
+    majors = sorted({_schema_major(m) for m in chain})
+    if len(majors) > 1:
+        raise InvalidWorkflowError(
+            f"({chain[0]['rgi_id']}) The levels layered in {dirpath} mix "
+            f"manifest schemas {' and '.join(map(str, majors))}, i.e. "
+            "levels from tar bundles and levels from zip bundles. Load "
+            "every level from trees of the same format."
+        )
 
     # The netCDF patches, in chain order. The tars were extracted on top of
     # each other, so a level which ships the whole file replaced it: only
@@ -6271,7 +6393,7 @@ def write_level_manifest(
     tuple[str, list[str]]
         Path to the written manifest and the list of changed relative
         paths, including the manifest itself, passed to
-        ``gdir_to_tar(include=...)``.
+        ``gdir_to_archive(include=...)``.
 
     Notes
     -----
@@ -6429,7 +6551,7 @@ def write_level_manifest(
 # so from L1 to L4) and/or whole files. Each add-on is published in its own
 # tree, laid out as the level trees, with an index per region of the
 # glaciers it has data for:
-# {base_url}/RGI{v}/b_{border:03d}/{region}/{region}.{xxx}.tar
+# {base_url}/RGI{v}/b_{border:03d}/{region}/{region}.{xxx}.zip
 # {base_url}/RGI{v}/b_{border:03d}/index/{region}.csv
 
 # The published add-ons, by name. Pass `base_url` to `apply_addon` for the
@@ -6477,7 +6599,7 @@ def write_addon(
     with :func:`apply_addon`, whatever chain it was built from. It holds
     variables of ``gridded_data`` (as a netCDF patch) and/or whole files,
     and an ``'addon'`` manifest holding the :func:`grid_id`. Writes them to
-    ``{output_dir}/RGI{v}/b_{border:03d}/{region}/{rid[:-3]}/{rid}.tar.gz``.
+    ``{output_dir}/RGI{v}/b_{border:03d}/{region}/{rid[:-3]}/{rid}.zip``.
     Bundle them, and write the index of the add-on, with
     :func:`bundle_addon`.
 
@@ -6522,7 +6644,7 @@ def write_addon(
     Returns
     -------
     str
-        The path to the glacier's add-on tar file.
+        The path to the glacier's add-on zip file.
     """
     if _LEVEL_LABEL.match(label):
         raise InvalidParamsError(f"An add-on can't be named like a level: "
@@ -6567,10 +6689,9 @@ def write_addon(
         root, label, {}, kind="addon", grid_id=gid,
         border=border, rgi_version=rgi_version, addon=meta,
     )
-    opath = root + ".tar.gz"
-    with tarfile.open(opath, "w:gz") as tar:
-        tar.add(root, arcname=rid)
-    shutil.rmtree(root)
+    # the same zip as a level's, so that a glacier can be fetched alone
+    # out of its bundle (see `apply_addon`)
+    opath = gdir_to_archive.unwrapped(SimpleNamespace(dir=root), fmt="zip")
 
     # This glacier's row of the add-on index, gathered by `bundle_addon`
     with open(root + ".index.json", "w") as f:
@@ -6583,8 +6704,8 @@ def write_addon(
 def bundle_addon(output_dir: str, regions: list | None = None) -> None:
     """Bundles an add-on tree and writes its index.
 
-    Groups the glacier tars written by :func:`write_addon` into bundles
-    (see :func:`base_dir_to_tar`), and writes the index of the glaciers
+    Groups the glacier zips written by :func:`write_addon` into bundles
+    (see :func:`base_dir_to_bundles`), and writes the index of the glaciers
     the add-on has data for, one file per region:
     ``RGI{v}/b_{border:03d}/index/{region}.csv``. :func:`apply_addon`
     reads it first, so that a glacier without data is skipped.
@@ -6624,7 +6745,7 @@ def bundle_addon(output_dir: str, regions: list | None = None) -> None:
         fp = os.path.join(index_dir, f"{region}.csv")
         df = pd.DataFrame(rr, columns=_ADDON_INDEX_COLUMNS)
         if os.path.exists(fp):
-            # A region made in several runs. `base_dir_to_tar` below writes
+            # A region made in several runs. `base_dir_to_bundles` below writes
             # the bundles of this run's glaciers again, so the earlier rows
             # of these bundles are gone with them
             old = pd.read_csv(fp, dtype=str, keep_default_na=False)
@@ -6633,7 +6754,7 @@ def bundle_addon(output_dir: str, regions: list | None = None) -> None:
             df = pd.concat([old, df])
         df.sort_values("rgi_id").to_csv(fp, index=False)
 
-    base_dir_to_tar(output_dir)
+    base_dir_to_bundles(output_dir, fmt="zip")
 
 
 def _bundle_name(rgi_id: str) -> str:
@@ -6661,6 +6782,7 @@ def apply_addon(
     addon: str,
     base_url: str | None = None,
     bin: bool = True,
+    single: bool = False,
 ) -> None:
     """Adds an add-on's data to a glacier directory.
 
@@ -6679,6 +6801,11 @@ def apply_addon(
     directory leave the add-on data out (see the notes of
     :func:`write_level_manifest` for the exceptions).
 
+    The add-on is read from the 100-glacier bundle of the glacier, which
+    is downloaded if needed. With ``single``, only the glacier's own zip
+    is fetched out of the bundle, as for the glacier directories (see
+    :py:func:`oggm.utils.get_prepro_gdir`).
+
     Parameters
     ----------
     gdir : GlacierDirectory
@@ -6692,6 +6819,11 @@ def apply_addon(
     bin : bool, default True
         Also bin the variables onto the elevation band flowline, if the
         directory has one (see :func:`bin_gridded_variables`).
+    single : bool, default False
+        Fetch only this glacier's zip out of the bundle, if the bundle is
+        not in the download cache yet. Cheaper for a few glaciers, more
+        requests for many: :py:func:`oggm.workflow.apply_addons` decides
+        it from the number of glaciers per bundle.
 
     Raises
     ------
@@ -6742,19 +6874,28 @@ def apply_addon(
             "to glacier directories from L1 to L4 (L5 has no gridded data)."
         )
 
-    tar_base = _addon_path(base_url,
-                           f"{tree}/{rid[:-6]}/{_bundle_name(rid)}.tar")
-    if tar_base is None:
-        raise RuntimeError(f"({rid}) the {addon} add-on bundle listed in its "
+    rel = f"{tree}/{rid[:-6]}/{_bundle_name(rid)}.zip"
+    missing = RuntimeError(f"({rid}) the {addon} add-on bundle listed in its "
                            f"index is missing at {base_url}.")
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = os.path.join(tmp, rid)
-        robust_tar_extract(os.path.join(tar_base[:-4], rid + ".tar.gz"), tmp)
+        member = None
+        if single and not os.path.isdir(base_url):
+            from oggm.utils import _downloads  # so that tests can patch
+            with _downloads.get_lock():
+                member = _downloads.get_bundle_member(
+                    base_url.rstrip("/") + "/" + rel, rid)
+        if member is None:
+            zip_fp = _addon_path(base_url, rel)
+            if zip_fp is None:
+                raise missing
+            member = os.path.join(zip_fp[:-4], rid + ".zip")
+        robust_archive_extract(member, tmp)
         mf = os.path.join(tmp, f"{addon}.manifest.json")
         if not os.path.exists(mf):
             raise InvalidWorkflowError(
-                f"({rid}) the tar at {base_url} holds no {addon!r} add-on."
+                f"({rid}) the zip at {base_url} holds no {addon!r} add-on."
             )
         with open(mf) as f:
             m = json.load(f)
@@ -6796,26 +6937,148 @@ def apply_addon(
                  "not binned.", rid, addon)
 
 
-def _tar_add_unstamped(tar: tarfile.TarFile, path: str, arcname: str):
-    """Adds a path to a tar, dropping a manifest's ``fetched_from``.
+def _unstamped_manifest(path: str) -> bytes | None:
+    """A manifest's content without its ``fetched_from`` field.
 
-    The ``fetched_from`` field shows which layer a tar is linked from,
-    which may be a local path. For security reasons, this field is
-    removed before adding the tar to published archives. Other paths,
-    and manifests without the field, are added unchanged.
+    The ``fetched_from`` field shows which layer an archive is linked
+    from, which may be a local path. For security reasons, this field is
+    removed before adding a manifest to published archives.
+
+    Returns
+    -------
+    bytes | None
+        The stripped manifest, or None for other paths and manifests
+        without the field, which are added unchanged.
     """
-    m = None
-    if path.endswith(".manifest.json") and os.path.isfile(path):
-        with open(path) as f:
-            m = json.load(f)
+    if not path.endswith(".manifest.json") or not os.path.isfile(path):
+        return None
+    with open(path) as f:
+        m = json.load(f)
     if not isinstance(m, dict) or "fetched_from" not in m:
-        tar.add(path, arcname=arcname)
-        return
+        return None
     del m["fetched_from"]
-    data = json.dumps(m, indent=2).encode()  # as `write_level_manifest`
-    ti = tar.gettarinfo(path, arcname=arcname)
-    ti.size = len(data)
-    tar.addfile(ti, io.BytesIO(data))
+    return json.dumps(m, indent=2).encode()  # as `write_level_manifest`
+
+
+@entity_task(log)
+def gdir_to_archive(
+    gdir: GlacierDirectory,
+    base_dir: str = None,
+    delete: bool = True,
+    include: list = None,
+    keep_fetched_from: bool = False,
+    fmt: str = "zip",
+) -> str:
+    """Writes the content of a glacier directory to an archive file.
+
+    The archive is located at the same location of the original directory.
+    The glacier directory objects are useless if deleted!
+
+    Parameters
+    ----------
+    gdir : :py:class:`oggm.GlacierDirectory`
+        The glacier directory to write to an archive.
+    base_dir : str, optional
+        Path to the basedir where to write the directory (defaults to
+        the same location of the original directory).
+    delete : bool, default True
+        Delete the original directory afterwards.
+    include : list of str, optional
+        Only add these paths (relative to the glacier directory) to the
+        archive, e.g. the changed paths from ``write_level_manifest``
+        when building a per-level delta, such as
+        ``<group>.npz``. Directories are added recursively.
+        The default adds the whole directory.
+    keep_fetched_from : bool, default False
+        Keep the ``fetched_from`` field of the manifests, which is
+        otherwise dropped. Only for archives which are never published,
+        since the field may hold local paths: the ``L3a`` directories of
+        a chunked run use it to tell the next stage where L2 came from.
+    fmt : str, default 'zip'
+        ``zip`` writes ``<rgi_id>.zip`` with compressed (deflated) members.
+        The bundles made of these zips store them uncompressed (see
+        :func:`base_dir_to_bundles`), so that one glacier can be fetched
+        out of a remote bundle with an HTTP range request.
+        ``tar`` writes the legacy ``<rgi_id>.tar.gz``.
+
+    Returns
+    -------
+    str
+        The path to the archive file.
+    """
+    if fmt not in ("zip", "tar"):
+        raise InvalidParamsError(f"fmt must be 'zip' or 'tar', got {fmt!r}")
+
+    source_dir = os.path.normpath(gdir.dir)
+    opath = source_dir + (".zip" if fmt == "zip" else ".tar.gz")
+    if base_dir is not None:
+        opath = os.path.join(base_dir, os.path.relpath(opath, gdir.base_dir))
+        mkdir(os.path.dirname(opath))
+
+    arcbase = os.path.basename(source_dir)
+
+    def _walk_paths():
+        """(abspath, arcname) pairs for the requested content.
+
+        Zipfile and tarfile have different APIs for adding files, and we
+        need to support both formats.
+        """
+        roots = (
+            [source_dir]
+            if include is None
+            else [os.path.join(source_dir, rel) for rel in sorted(set(include))]
+        )
+        for root in roots:
+            if not os.path.exists(root):
+                raise FileNotFoundError(
+                    f"{root} is listed in `include` but does not exist."
+                )
+            if os.path.isfile(root):
+                yield root, os.path.join(
+                    arcbase, os.path.relpath(root, source_dir)
+                )
+            else:
+                for dirpath, _, filenames in os.walk(root):
+                    for fname in sorted(filenames):
+                        # level patches are never shipped whole: their
+                        # level's archive holds them
+                        if dirpath == source_dir and fname.endswith(".patch.nc"):
+                            continue
+                        fp = os.path.join(dirpath, fname)
+                        yield fp, os.path.join(
+                            arcbase, os.path.relpath(fp, source_dir)
+                        )
+
+    def _content():
+        """(abspath, arcname, stripped manifest bytes or None) triples."""
+        for fp, arcname in _walk_paths():
+            data = None if keep_fetched_from else _unstamped_manifest(fp)
+            yield fp, arcname, data
+
+    if fmt == "zip":
+        with zipfile.ZipFile(
+            opath, "w", zipfile.ZIP_DEFLATED, allowZip64=True
+        ) as zf:
+            for fp, arcname, data in _content():
+                if data is None:
+                    zf.write(fp, arcname)
+                else:
+                    zf.writestr(zipfile.ZipInfo.from_file(fp, arcname), data,
+                                compress_type=zipfile.ZIP_DEFLATED)
+    else:
+        with tarfile.open(opath, "w:gz") as tar:
+            for fp, arcname, data in _content():
+                if data is None:
+                    tar.add(fp, arcname=arcname)
+                else:
+                    ti = tar.gettarinfo(fp, arcname=arcname)
+                    ti.size = len(data)
+                    tar.addfile(ti, io.BytesIO(data))
+
+    if delete:
+        shutil.rmtree(source_dir)
+
+    return opath
 
 
 @entity_task(log)
@@ -6828,70 +7091,17 @@ def gdir_to_tar(
 ) -> str:
     """Writes the content of a glacier directory to a tar file.
 
-    The tar file is located at the same location of the original directory.
-    The glacier directory objects are useless if deleted!
-
-    Parameters
-    ----------
-    gdir : :py:class:`oggm.GlacierDirectory`
-        The glacier directory to write to a tar file.
-    base_dir : str, optional
-        Path to the basedir where to write the directory (defaults to
-        the same location of the original directory).
-    delete : bool, default True
-        Delete the original directory afterwards.
-    include : list of str, optional
-        Only add these paths (relative to the glacier directory) to the
-        tar file, e.g. the changed paths from ``write_level_manifest``
-        when building a per-level delta, such as
-        ``<group>.npz``. Directories are added recursively.
-        The default adds the whole directory.
-    keep_fetched_from : bool, default False
-        Keep the ``fetched_from`` field of the manifests, which is
-        otherwise dropped. Only for tars which are never published, since
-        the field may hold local paths: the ``L3a`` directories of a
-        chunked run use it to tell the next stage where L2 came from.
-
-    Returns
-    -------
-    str
-        The path to the tar file.
+    Thin convenience wrapper around :func:`gdir_to_archive` with
+    ``fmt='tar'``. See there for the parameters.
     """
-
-    source_dir = os.path.normpath(gdir.dir)
-    opath = source_dir + '.tar.gz'
-    if base_dir is not None:
-        opath = os.path.join(base_dir, os.path.relpath(opath, gdir.base_dir))
-        mkdir(os.path.dirname(opath))
-
-    arcbase = os.path.basename(source_dir)
-
-    def skip_manifests(ti):
-        # the manifests are added below; level patches are never shipped
-        # whole, since their level's tar holds them
-        top = ti.name.count("/") == 1
-        skip = ti.name.endswith((".manifest.json", ".patch.nc"))
-        return None if top and skip else ti
-
-    with tarfile.open(opath, "w:gz") as tar:
-        if include is None:
-            tar.add(source_dir, arcname=arcbase, filter=skip_manifests)
-            include = [
-                os.path.basename(fp)
-                for fp in glob.glob(os.path.join(source_dir, "*.manifest.json"))
-            ]
-        for rel in sorted(set(include)):
-            path = os.path.join(source_dir, rel)
-            arcname = os.path.join(arcbase, rel)
-            if keep_fetched_from:
-                tar.add(path, arcname=arcname)
-            else:
-                _tar_add_unstamped(tar, path, arcname=arcname)
-
-    if delete:
-        shutil.rmtree(source_dir)
-
-    return opath
+    return gdir_to_archive.unwrapped(
+        gdir,
+        base_dir=base_dir,
+        delete=delete,
+        include=include,
+        keep_fetched_from=keep_fetched_from,
+        fmt="tar",
+    )
 
 
 def base_dir_to_tar(
@@ -6998,6 +7208,85 @@ def base_dir_to_tar(
 
     for dirname in to_delete:
         shutil.rmtree(dirname)
+
+
+def base_dir_to_bundles(
+    base_dir: Path | str | None = None,
+    delete: bool = True,
+    bundle_size: int = 100,
+    fmt: str = "zip",
+) -> None:
+    """Merge per-glacier archives into bundle files.
+
+    The format-dispatching successor of :func:`base_dir_to_tar` (to
+    which ``fmt='tar'`` delegates). ``fmt='zip'`` groups the per-glacier
+    ``<rgi_id>.zip`` files (from ``gdir_to_archive``) into 100-glacier
+    ``<bundle>.zip`` files. The per-glacier zips are compressed already
+    and are STORED as they are in the bundle, so that a remote client can
+    fetch one glacier out of a bundle with an HTTP range request.
+
+    Parameters
+    ----------
+    base_dir : Path | str | None
+        Path to the basedir to parse (defaults to the working directory)
+    delete : bool
+        Delete the original per-glacier archives afterwards (default)
+    bundle_size : int, default 100
+        Size of the glacier bundles. zip bundles only support 100.
+    fmt : str, default 'zip'
+        ``'zip'`` or ``'tar'``.
+    """
+    if fmt == "tar":
+        return base_dir_to_tar(base_dir, delete=delete, bundle_size=bundle_size)
+    if fmt != "zip":
+        raise InvalidParamsError(f"fmt must be 'zip' or 'tar', got {fmt!r}")
+    if bundle_size != 100:
+        raise InvalidParamsError(
+            "zip bundles only support bundle_size=100, got {}".format(
+                bundle_size
+            )
+        )
+
+    if base_dir is None:
+        if not cfg.PATHS.get("working_dir", None):
+            raise ValueError("Need a valid PATHS['working_dir']!")
+        base_dir = os.path.join(cfg.PATHS["working_dir"], "per_glacier")
+
+    # Same 100-glacier grouping as base_dir_to_tar, over .zip files
+    bundles = {}
+    src_dirs = set()
+    for dirpath, _, filenames in os.walk(base_dir):
+        for fname in sorted(filenames):
+            if not fname.endswith(".zip"):
+                continue
+            rgi_id = fname[:-4]
+            if not (len(rgi_id) in (14, 23) and "RGI" in rgi_id):
+                continue
+            bundle_name = f"{rgi_id[:-6]}.{rgi_id[-5:-2]}"
+            region_dir = os.path.dirname(dirpath)
+            if bundle_name not in bundles:
+                bundles[bundle_name] = (region_dir, [])
+            bundles[bundle_name][1].append(os.path.join(dirpath, fname))
+            src_dirs.add(dirpath)
+
+    to_delete = []
+    for bundle_name, (region_dir, zip_paths) in sorted(bundles.items()):
+        opath = os.path.join(region_dir, bundle_name + ".zip")
+        with zipfile.ZipFile(
+            opath, "w", zipfile.ZIP_STORED, allowZip64=True
+        ) as zf:
+            for zp in sorted(zip_paths):
+                # bundle_name/<rgi_id>.zip, mirroring the tar bundles
+                zf.write(zp, f"{bundle_name}/{os.path.basename(zp)}")
+        if delete:
+            to_delete.extend(zip_paths)
+
+    for zp in to_delete:
+        os.remove(zp)
+    if delete:
+        for d in src_dirs:
+            if os.path.isdir(d) and not os.listdir(d):
+                os.rmdir(d)
 
 
 def _write_yaml_atomic(path, data, dump=None):

@@ -66,6 +66,8 @@ Input/Output
     utils.copy_to_basedir
     utils.gdir_to_tar
     utils.base_dir_to_tar
+    utils.gdir_to_archive
+    utils.base_dir_to_bundles
     utils.write_addon
     utils.bundle_addon
     utils.apply_addon
@@ -228,6 +230,7 @@ the majority of OGGM's tasks). They are parallelizable.
     tasks.run_dynamic_melt_f_calibration
     tasks.copy_to_basedir
     tasks.gdir_to_tar
+    tasks.gdir_to_archive
     tasks.merge_consecutive_run_outputs
 
 .. _apiglobaltasks:

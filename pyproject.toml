@@ -47,7 +47,8 @@ full = [
     "bottleneck",
     "cartopy",
     "dask",
-    "geopandas",
+    # >=1.0 for GeoParquet (to_parquet/read_parquet)
+    "geopandas>=1.0",
     "ipython",
     "joblib",
     "motionless",
