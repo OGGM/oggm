@@ -95,6 +95,8 @@ named by ``gdir.settings_filesuffix``, which is ``settings.yml`` by default.
 Calling a task changes this selection. A task called with
 ``settings_filesuffix='_tm0'`` leaves ``gdir.settings`` on the file of this
 experiment, and a task called without it puts it back on ``settings.yml``.
+With multiprocessing the tasks run on copies of the glacier directory in
+other processes, and the selection in your script does not change at all.
 In your own code, do not rely on what the last task selected: set
 ``gdir.settings_filesuffix`` before you read or write settings, as in the
 example above.
