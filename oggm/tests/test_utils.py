@@ -1806,6 +1806,8 @@ class TestSettingsBuildParams:
                   'continue_on_error']:
             assert gdir.settings[k] == cfg.PARAMS[k]
         cfg.PARAMS['cfl_number'] = 0.01
+        # (a change of cfg.PARAMS is seen directly, without a task)
+        assert gdir.settings['cfl_number'] == 0.01
         _task_reading_settings(gdir, keys=['cfl_number', 'melt_f'])
         assert gdir.settings['cfl_number'] == 0.01
         data2 = gdir.read_yml('settings')

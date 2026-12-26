@@ -126,8 +126,8 @@ OGGM therefore keeps track of these **build parameters**:
 
   .. code-block:: none
 
-      InvalidWorkflowError: RGI60-11.00897: this glacier directory was built
-      with trapezoid_lambdas=1 (first used by the task
+      BuildParamsMismatchError: RGI60-11.00897: this glacier directory was
+      built with trapezoid_lambdas=1 (first used by the task
       mass_conservation_inversion), but cfg.PARAMS['trapezoid_lambdas'] is
       2.0. Set cfg.PARAMS['trapezoid_lambdas'] = 1 to work with this
       directory, or start again from a directory built before this task.
@@ -163,5 +163,20 @@ Good to know:
   with;
 - the error is raised also with ``cfg.PARAMS['continue_on_error']``: a
   wrong parameter is an error of the script, not of a glacier;
+- some parameters are read each time a glacier directory is opened
+  (``use_rgi_area``, ``tidewater_type``): with another value in
+  ``cfg.PARAMS``, opening the directory raises;
+- the preprocessed directories are built with a few values which are not
+  the defaults, e.g. ``border``, ``calving_line_extension`` (which follows
+  the border) and, for the centerlines, ``downstream_line_shape``. If you
+  run a task which uses them again (e.g. ``init_present_time_glacier``
+  after your own inversion), the error message tells you which value to
+  set in ``cfg.PARAMS``;
 - ``cfg.PARAMS['check_settings_against_params'] = False`` switches the
-  recording and the checks off.
+  recording and the checks off. The values which are in ``settings.yml``
+  already are still used, and not the ones of ``cfg.PARAMS``: as for any
+  other parameter, the settings of the glacier win. If you really need
+  another value in an existing directory (at your own risk: the record is
+  then no longer what the directory was built with), switch the check off
+  and write the value to the settings of the glacier
+  (``gdir.settings['tidewater_type'] = 4``).

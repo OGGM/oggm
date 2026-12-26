@@ -7603,7 +7603,9 @@ class ModelSettings(YAMLFileObject):
                     self, {'parent_filesuffix': parent_filesuffix})
 
         if self.is_root:
-            self.defaults = cfg.PARAMS.copy()
+            # not a copy: a change of cfg.PARAMS after the directory was
+            # opened is seen by the next read
+            self.defaults = cfg.PARAMS
         else:
             parent = self.data['parent_filesuffix']
             self.defaults = ModelSettings(gdir,
