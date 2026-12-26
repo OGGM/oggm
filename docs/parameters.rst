@@ -5,6 +5,12 @@
 Parameters and settings
 =======================
 
+.. admonition:: **New in version 1.7!**
+
+  ``cfg.PARAMS`` has been around since always. ``gdir.settings``
+  and the experiment settings are new in 1.7 and changed OGGM
+  behaviour somewhat (in fully backwards compatible ways).
+
 Almost everything OGGM does can be customised with parameters: the size of
 the maps, the shape of the glacier beds, the climate data, the mass balance
 model, the numerics of the runs, what is written to disk. You can set them
@@ -83,12 +89,15 @@ tell the tasks which one to use with ``settings_filesuffix``:
     gdir.settings_filesuffix = '_tm0'
     gdir.settings['melt_f']   # the calibration with temp_melt = 0
 
-``gdir.settings`` gives the settings file selected with
-``gdir.settings_filesuffix`` (``settings.yml`` by default). Each task
-selects the file it was called with, also on the way out: after a task
-called with ``settings_filesuffix='_tm0'``, ``gdir.settings`` is the file of
-this experiment, until the next task. Set ``gdir.settings_filesuffix``
-yourself before you read or write settings in your script, as above.
+``gdir.settings`` reads and writes one settings file at a time: the one
+named by ``gdir.settings_filesuffix``, which is ``settings.yml`` by default.
+
+Calling a task changes this selection. A task called with
+``settings_filesuffix='_tm0'`` leaves ``gdir.settings`` on the file of this
+experiment, and a task called without it puts it back on ``settings.yml``.
+In your own code, do not rely on what the last task selected: set
+``gdir.settings_filesuffix`` before you read or write settings, as in the
+example above.
 
 ``utils.create_new_settings(gdirs, ...)`` creates the file for a list of
 glacier directories.
