@@ -120,13 +120,14 @@ other's files.
 The parameters a directory was built with
 -----------------------------------------
 
-Some parameters cannot be changed halfway. The flowlines of a directory
-were computed on a map of a given size, the model geometry was created from
-an inversion with given bed shapes, the calibration was done with a given
-climate dataset. Continuing with other values would mix data which do not
-belong together, and OGGM would compute a result without complaining.
+Some parameters cannot be changed halfway through a workflow. The flowlines 
+of a directory were computed on a map of a given size, the model geometry 
+was created from an inversion with given bed shapes, the calibration was done 
+with a given climate dataset, etc. Continuing with other values would mix 
+data which do not belong together: this has been a constant problem in OGGM
+since the production of downloadable glacier directories.
 
-OGGM therefore keeps track of these **build parameters**:
+Since v1.7, OGGM now keeps track of **build parameters**:
 
 - the first time a task uses one, its value is written to ``settings.yml``,
   with the name of the task (under ``build_params_first_read_by``). You can
@@ -149,7 +150,7 @@ parameter:
 - for everything computed from the climate data onwards (climate, mass
   balance calibration, inversion, model geometry: the parameters of
   ``cfg.BUILD_PARAMS_SETTINGS``), use a settings file with a suffix as
-  above. The value you write there is yours, and is not checked;
+  above;
 - for the map and the flowlines (the parameters of
   ``cfg.BUILD_PARAMS_GDIR``), there is one of each per glacier directory:
   start from a directory built before the task which uses the parameter,
@@ -167,8 +168,8 @@ Good to know:
   ``prepro_border=160`` while ``cfg.PARAMS['border']`` is still 80. Nothing
   is computed with the wrong value, but ``cfg.PARAMS`` is not a description
   of your directories: ``settings.yml`` is;
-- the parameters are recorded in the glacier directories created with
-  this mechanism, from the start. In directories built with earlier OGGM
+- the parameters are recorded in the glacier directories created since 1.7.
+  In directories built with earlier OGGM
   versions (or with the recording switched off) nothing is recorded and
   nothing is checked, as before: OGGM cannot know what they were built
   with;
@@ -176,18 +177,4 @@ Good to know:
   wrong parameter is an error of the script, not of a glacier;
 - some parameters are read each time a glacier directory is opened
   (``use_rgi_area``, ``tidewater_type``): with another value in
-  ``cfg.PARAMS``, opening the directory raises;
-- the preprocessed directories are built with a few values which are not
-  the defaults, e.g. ``border``, ``calving_line_extension`` (which follows
-  the border) and, for the centerlines, ``downstream_line_shape``. If you
-  run a task which uses them again (e.g. ``init_present_time_glacier``
-  after your own inversion), the error message tells you which value to
-  set in ``cfg.PARAMS``;
-- ``cfg.PARAMS['check_settings_against_params'] = False`` switches the
-  recording and the checks off. The values which are in ``settings.yml``
-  already are still used, and not the ones of ``cfg.PARAMS``: as for any
-  other parameter, the settings of the glacier win. If you really need
-  another value in an existing directory (at your own risk: the record is
-  then no longer what the directory was built with), switch the check off
-  and write the value to the settings of the glacier
-  (``gdir.settings['tidewater_type'] = 4``).
+  ``cfg.PARAMS``, opening the directory raises.
