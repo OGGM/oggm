@@ -544,7 +544,9 @@ class TestStoreRoundTrip:
     )
     def test_store_matches_pickle(self, tmp_path, hef_gdir, name):
         """Each registry group round trips exactly as its pickle does."""
-        cfg.initialize()
+        # (no cfg.initialize() here: the hef_gdir fixture sets the
+        # parameters the directory was built with, and the task below
+        # needs them)
         cfg.PATHS["working_dir"] = str(tmp_path)
         gdir = hef_gdir
         if name == "model_flowlines":

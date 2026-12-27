@@ -7740,6 +7740,33 @@ def perturbate_mb_params(gdir, input_filesuffix='', perturbation=None,
     """
     df = gdir.read_yml('settings', filesuffix=input_filesuffix)
 
+    def _write(data):
+        """Copy ``data`` (the content of the input file) to the output file."""
+        # Keys which are not copied: the two which OGGM manages itself and,
+        # when the input is settings.yml, the recorded build parameters.
+        # The output file reads those from settings.yml (its parent), and a
+        # copy would make them values set for the output file.
+        skip = ['parent_filesuffix', ModelSettings.first_read_key]
+        if input_filesuffix == '':
+            skip += list(cfg.BUILD_PARAMS)
+        to_copy = {k: v for k, v in data.items() if k not in skip}
+
+        # When both files have a suffix, the output file gets the same
+        # parent as the input file, so that the keys which are not copied
+        # have the same values for both.
+        parent = None
+        if '' not in [input_filesuffix, output_filesuffix]:
+            parent = data.get('parent_filesuffix')
+            if parent in ['cfg.PARAMS', output_filesuffix]:
+                parent = None
+
+        # `update` adds the keys to the existing file under the file lock
+        # (instead of replacing the file), so that keys written by another
+        # process in the meantime are kept.
+        ModelSettings(gdir, filesuffix=output_filesuffix,
+                      parent_filesuffix=parent,
+                      reset_parent_filesuffix=True).update(to_copy)
+
     # Save original params if not there
     if 'bias_orig' not in df:
         for k in ['bias', 'melt_f', 'prcp_fac', 'temp_bias']:
@@ -7748,7 +7775,7 @@ def perturbate_mb_params(gdir, input_filesuffix='', perturbation=None,
     if reset_default:
         for k in ['bias', 'melt_f', 'prcp_fac', 'temp_bias']:
             df[k] = df[k + '_orig']
-        ModelSettings(gdir, filesuffix=output_filesuffix).update(df)
+        _write(df)
         return df
 
     for k, v in perturbation.items():
@@ -7759,10 +7786,7 @@ def perturbate_mb_params(gdir, input_filesuffix='', perturbation=None,
         else:
             raise InvalidParamsError(f'Perturbation not valid: {k}')
 
-    # update and not a plain write of the file: it is done under the lock of
-    # the settings files, and keeps keys which another process added to the
-    # file since we read it
-    ModelSettings(gdir, filesuffix=output_filesuffix).update(df)
+    _write(df)
     return df
 
 

@@ -359,24 +359,32 @@ class TestGIS:
     def test_dx_methods(self):
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
-        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
-                                     intersects=_oetztal_intersects())
+
+        def new_gdir():
+            # the grid parameters are build parameters: a new directory
+            # for each set of values
+            return oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                         intersects=_oetztal_intersects(),
+                                         reset=True)
 
         # Test fixed method
         cfg.PARAMS['grid_dx_method'] = 'fixed'
         cfg.PARAMS['fixed_dx'] = 50
+        gdir = new_gdir()
         gis.define_glacier_region(gdir)
         mygrid = salem.Grid.from_json(gdir.get_filepath('glacier_grid'))
         np.testing.assert_allclose(np.abs(mygrid.dx), 50.)
 
         # Test binned method
         cfg.PARAMS['grid_dx_method'] = 'by_bin'
+        gdir = new_gdir()
         gis.define_glacier_region(gdir)
         mygrid = salem.Grid.from_json(gdir.get_filepath('glacier_grid'))
         np.testing.assert_allclose(np.abs(mygrid.dx), 50.)
 
         cfg.PARAMS['grid_dx_method'] = 'by_bin'
         cfg.PARAMS['by_bin_dx'] = [25, 75, 100, 200]
+        gdir = new_gdir()
         gis.define_glacier_region(gdir)
         mygrid = salem.Grid.from_json(gdir.get_filepath('glacier_grid'))
         np.testing.assert_allclose(np.abs(mygrid.dx), 75.)
@@ -386,6 +394,7 @@ class TestGIS:
         cfg.PARAMS['d1'] = 5.
         cfg.PARAMS['d2'] = 10.
         cfg.PARAMS['dmax'] = 100.
+        gdir = new_gdir()
         gis.define_glacier_region(gdir)
         targetdx = np.rint(5. * gdir.rgi_area_km2 + 10.)
         targetdx = np.clip(targetdx, 10., 100.)
@@ -397,6 +406,7 @@ class TestGIS:
         cfg.PARAMS['d1'] = 5.
         cfg.PARAMS['d2'] = 10.
         cfg.PARAMS['dmax'] = 100.
+        gdir = new_gdir()
         gis.define_glacier_region(gdir)
         targetdx = np.rint(5. * np.sqrt(gdir.rgi_area_km2) + 10.)
         targetdx = np.clip(targetdx, 10., 100.)
@@ -488,7 +498,12 @@ class TestGIS:
             ref = ds.topo_smoothed.load()
         assert np.any(ref != np.round(ref))
 
+        # (a build parameter: a new directory for the other value)
         cfg.PARAMS['round_smoothed_dem'] = True
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
+                                     intersects=_oetztal_intersects(),
+                                     reset=True)
+        gis.define_glacier_region(gdir)
         gis.process_dem(gdir)
         with xr.open_dataset(gdir.get_filepath('gridded_data')) as ds:
             topo_smoothed = ds.topo_smoothed.load()
@@ -2888,9 +2903,12 @@ class TestInversion:
                 cl['volume'] / cl['dx'] * velocity, cl['flux'], atol=1e-8)
         assert n_reduced > 0
 
-        gdir.settings['trapezoid_lambdas'] = 1
+        # (a build parameter: another value than the one of the directory
+        # needs its own settings file)
+        gdir.create_new_settings('_lambda1', data={'trapezoid_lambdas': 1})
         inversion.prepare_for_inversion(gdir, invert_all_trapezoid=True)
-        vt2 = inversion.mass_conservation_inversion(gdir)
+        vt2 = inversion.mass_conservation_inversion(
+            gdir, settings_filesuffix='_lambda1')
 
         inversion.prepare_for_inversion(gdir, invert_all_rectangular=True)
         vr = inversion.mass_conservation_inversion(gdir)
@@ -3103,14 +3121,10 @@ class TestInversion:
                 maxs = _max
 
         # check that its not too sensitive to the dx
+        # (a build parameter: a new directory for the other value)
         cfg.PARAMS['flowline_dx'] = 1.
-        centerlines.initialize_flowlines(gdir)
-        centerlines.catchment_area(gdir)
-        centerlines.catchment_width_geom(gdir)
-        centerlines.catchment_width_correction(gdir)
-        climate.process_custom_climate_data(gdir)
-        massbalance.mb_calibration_from_wgms_mb(gdir, overwrite_gdir=True)
-        massbalance.apparent_mb_from_any_mb(gdir, mb_years=(1953, 2002))
+        gdir = self._hef_inversion_ready(os.path.join(self.testdir, 'dx1'),
+                                         hef_entity)
         inversion.prepare_for_inversion(gdir)
         v = inversion.mass_conservation_inversion(gdir, fs=fs,
                                                      glen_a=glen_a,

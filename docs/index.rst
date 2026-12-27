@@ -98,6 +98,7 @@ How to use the model, with concrete code examples and links to the tutorials.
     getting-started.rst
     Tutorials <https://tutorials.oggm.org/stable>
     api.rst
+    parameters.rst
     practicalities.rst
     faq.rst
 

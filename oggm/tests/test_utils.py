@@ -80,10 +80,15 @@ def _write_settings_keys(gdir, prefix='', n=10):
         gdir.settings[f'{prefix}_{i}'] = i
 
 
-def _read_settings_keys(gdir, settings_filesuffix='', keys=None):
-    # module-level so it can be pickled and sent to multiprocessing workers
-    # (the entity_task decorator sets the filesuffix the same way)
-    gdir.settings_filesuffix = settings_filesuffix
+@utils.entity_task(logging.getLogger(__name__))
+def _task_reading_settings(gdir, settings_filesuffix='', keys=None):
+    """Dummy task which reads parameters from the settings."""
+    return [gdir.settings[k] for k in keys]
+
+
+@utils.entity_task(logging.getLogger(__name__))
+def _other_task_reading_settings(gdir, settings_filesuffix='', keys=None):
+    """A second dummy task which reads parameters from the settings."""
     return [gdir.settings[k] for k in keys]
 
 
@@ -1607,57 +1612,52 @@ class TestWorkflowTools:
             with open(fp, 'w') as f:
                 f.write(orig)
 
-    def test_settings_parallel_reads_with_parent_values(self):
+    def test_settings_parallel_first_reads(self):
         # ensemble members in one gdir, each with its own settings file and
-        # settings.yml as parent. With add_parent_values_to_settings a read
-        # stores the value in settings.yml and in the file of the member, so
-        # that all members write to settings.yml at the same time
-        gdir = self.hef_gdir
-        fp = gdir.get_filepath('settings')
-        with open(fp) as f:
-            orig = f.read()
+        # settings.yml as parent. The build parameters are recorded in
+        # settings.yml at the first read: all members want to write them at
+        # the same time
+        hef_file = utils.get_demo_file('Hintereisferner_RGI6.shp')
+        entity = gpd.read_file(hef_file).iloc[0]
+        cfg.PARAMS['use_intersects'] = False
+        gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir)
         orig_data = gdir.read_yml('settings')
 
         cfg.PARAMS['use_multiprocessing'] = True
         cfg.PARAMS['mp_processes'] = 4
         cfg.PARAMS['use_mp_spawn'] = False
 
-        keys = ['cfl_number', 'cfl_min_dt', 'glen_n', 'ice_density',
-                'temp_melt', 'temp_all_liq', 'temp_all_solid',
-                'min_ice_thick_for_length', 'evolution_model',
-                'store_model_geometry']
+        build_keys = ['glen_n', 'ice_density', 'temp_melt', 'temp_all_liq',
+                      'temp_all_solid', 'border', 'flowline_dx', 'by_bin_dx']
+        free_keys = ['cfl_number', 'evolution_model', 'store_model_geometry']
+        keys = build_keys + free_keys
         for k in keys:
             assert k not in orig_data
         expected = [cfg.PARAMS[k] for k in keys]
         suffixes = [f'_member{i}' for i in range(8)]
-        try:
-            for i, s in enumerate(suffixes):
-                gdir.create_new_settings(filesuffix=s, parent_filesuffix='',
-                                         data={'melt_f': float(i)})
-            gdir.add_parent_values_to_settings = True
-            todo = [(gdir, dict(settings_filesuffix=s)) for s in suffixes]
-            out = workflow.execute_entity_task(_read_settings_keys, todo,
-                                               keys=keys)
-            assert out == [expected] * len(suffixes)
+        for i, s in enumerate(suffixes):
+            gdir.create_new_settings(filesuffix=s, data={'melt_f': float(i)})
+        todo = [(gdir, dict(settings_filesuffix=s)) for s in suffixes]
+        out = workflow.execute_entity_task(_task_reading_settings, todo,
+                                           keys=keys)
+        assert out == [expected] * len(suffixes)
 
-            # all values are recorded, and nothing else got lost
-            data = gdir.read_yml('settings')
-            assert [data[k] for k in keys] == expected
-            for k, v in orig_data.items():
+        # the build parameters are recorded in settings.yml, the others are
+        # not, and nothing else got lost
+        data = gdir.read_yml('settings')
+        for k in build_keys:
+            assert data[k] == cfg.PARAMS[k]
+            assert (data['build_params_first_read_by'][k] ==
+                    '_task_reading_settings')
+        for k in free_keys:
+            assert k not in data
+        for k, v in orig_data.items():
+            if k != 'build_params_first_read_by':
                 assert data[k] == v
-            for i, s in enumerate(suffixes):
-                data = gdir.read_yml('settings', filesuffix=s)
-                assert [data[k] for k in keys] == expected
-                assert data['melt_f'] == float(i)
-                assert data['parent_filesuffix'] == ''
-        finally:
-            gdir.add_parent_values_to_settings = False
-            for s in suffixes:
-                fp_s = gdir.get_filepath('settings', filesuffix=s)
-                if os.path.exists(fp_s):
-                    os.remove(fp_s)
-            with open(fp, 'w') as f:
-                f.write(orig)
+        # the files of the members only contain what was put there
+        for i, s in enumerate(suffixes):
+            data = gdir.read_yml('settings', filesuffix=s)
+            assert data == {'melt_f': float(i), 'parent_filesuffix': ''}
 
     def test_pool_workers_share_the_download_lock(self):
         # the workers must use the lock of the pool's manager, not one of
@@ -1723,6 +1723,484 @@ class TestWorkflowTools:
 
         # the default is unchanged for everything else
         assert tasks.glacier_masks.workflow_return_value is True
+
+
+def _same(a, b):
+    from oggm.utils._workflow import _same_param_value
+    return _same_param_value(a, b)
+
+
+class TestSettingsBuildParams:
+    """Recording of the build parameters in the settings of a gdir."""
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, tmp_path):
+        cfg.initialize()
+        cfg.PARAMS['use_intersects'] = False
+        self.testdir = str(tmp_path)
+        hef_file = utils.get_demo_file('Hintereisferner_RGI6.shp')
+        self.entity = gpd.read_file(hef_file).iloc[0]
+
+    def _new_gdir(self):
+        return oggm.GlacierDirectory(self.entity, base_dir=self.testdir)
+
+    def test_lists(self):
+        # each parameter is in exactly one of the three lists
+        lists = [cfg.BUILD_PARAMS_GDIR, cfg.BUILD_PARAMS_SETTINGS,
+                 cfg.FREE_PARAMS]
+        msg = ("Each key of cfg.PARAMS must be in exactly one of "
+               "cfg.BUILD_PARAMS_GDIR (the glacier directory is built with "
+               "it, in tasks without settings_filesuffix), "
+               "cfg.BUILD_PARAMS_SETTINGS (same, in tasks with a "
+               "settings_filesuffix) and cfg.FREE_PARAMS (can be changed "
+               "at any time). Wrong for: {}")
+        # the keys of params.cfg (without the paths), and the parameters
+        # which are not in this file
+        from configobj import ConfigObj
+        fp = os.path.join(os.path.dirname(cfg.__file__), 'params.cfg')
+        keys = set(ConfigObj(fp, file_error=True)) - set(cfg.PATHS)
+        keys |= {'has_internet', 'dl_cache_readonly'}
+        in_lists = set().union(*lists)
+        assert keys == in_lists, msg.format(keys ^ in_lists)
+        assert in_lists <= set(cfg.PARAMS)
+        assert sum(len(li) for li in lists) == len(in_lists), msg.format(
+            [k for k in in_lists if sum(k in li for li in lists) > 1])
+        assert cfg.BUILD_PARAMS == (cfg.BUILD_PARAMS_GDIR |
+                                    cfg.BUILD_PARAMS_SETTINGS)
+        # the parameters which tasks write under the same name cannot be
+        # build parameters
+        from oggm.core.massbalance import MB_GLOBAL_PARAMS
+        assert set(MB_GLOBAL_PARAMS) <= cfg.BUILD_PARAMS_SETTINGS
+        for k in ['melt_f', 'prcp_fac', 'temp_bias', 'bias',
+                  'inversion_glen_a', 'inversion_fs',
+                  'temp_lapserates_clim']:
+            assert k not in cfg.BUILD_PARAMS
+
+    def test_record_and_check(self):
+        gdir = self._new_gdir()
+        fr = utils.ModelSettings.first_read_key
+
+        # creating the directory reads some parameters
+        data = gdir.read_yml('settings')
+        assert data['parent_filesuffix'] == 'cfg.PARAMS'
+        assert data['use_intersects'] is False
+        assert data[fr]['use_intersects'] == ''
+        # the version of the outlines is a property of the directory
+        assert 'rgi_version' not in data
+        assert 'temp_melt' not in data
+
+        # the first read records, outside of a task without task name
+        assert gdir.settings['temp_melt'] == cfg.PARAMS['temp_melt']
+        assert gdir.settings['by_bin_dx'] == cfg.PARAMS['by_bin_dx']
+        # in a task with its name
+        _task_reading_settings(gdir, keys=['glen_n', 'temp_melt'])
+        data = gdir.read_yml('settings')
+        assert data['temp_melt'] == cfg.PARAMS['temp_melt']
+        assert data['by_bin_dx'] == cfg.PARAMS['by_bin_dx']
+        assert data['glen_n'] == cfg.PARAMS['glen_n']
+        assert data[fr]['temp_melt'] == ''
+        assert data[fr]['glen_n'] == '_task_reading_settings'
+
+        # free parameters are never recorded
+        for k in ['cfl_number', 'evolution_model', 'melt_f', 'glen_a',
+                  'continue_on_error']:
+            assert gdir.settings[k] == cfg.PARAMS[k]
+        cfg.PARAMS['cfl_number'] = 0.01
+        # (a change of cfg.PARAMS is seen directly, without a task)
+        assert gdir.settings['cfl_number'] == 0.01
+        _task_reading_settings(gdir, keys=['cfl_number', 'melt_f'])
+        assert gdir.settings['cfl_number'] == 0.01
+        data2 = gdir.read_yml('settings')
+        assert data2 == data
+
+        # a second read with the same cfg.PARAMS is fine, in any task and
+        # with a new object; the first task stays
+        assert gdir.settings['temp_melt'] == cfg.PARAMS['temp_melt']
+        _other_task_reading_settings(gdir, keys=['glen_n', 'temp_melt'])
+        assert utils.ModelSettings(gdir)['glen_n'] == cfg.PARAMS['glen_n']
+        assert gdir.read_yml('settings') == data
+        # values which are the same once written
+        cfg.PARAMS['by_bin_dx'] = tuple(cfg.PARAMS['by_bin_dx'])
+        cfg.PARAMS['glen_n'] = np.float64(cfg.PARAMS['glen_n'])
+        assert gdir.settings['glen_n'] == 3
+        assert gdir.settings['by_bin_dx'] == cfg.PARAMS['by_bin_dx']
+
+        # other values in cfg.PARAMS raise, also in the first task
+        cfg.PARAMS['glen_n'] = 4
+        cfg.PARAMS['temp_melt'] = 1
+        with pytest.raises(InvalidWorkflowError) as excinfo:
+            gdir.settings['glen_n']
+        msg = str(excinfo.value)
+        assert gdir.rgi_id in msg
+        assert 'built with glen_n=3.0 ' in msg
+        assert '(first used by the task _task_reading_settings)' in msg
+        assert "cfg.PARAMS['glen_n'] is 4" in msg
+        assert 'differ from cfg.PARAMS: temp_melt (-1.0, cfg.PARAMS: 1)' in msg
+        for task in [_task_reading_settings, _other_task_reading_settings]:
+            with pytest.raises(InvalidWorkflowError):
+                task(gdir, keys=['glen_n'])
+        with pytest.raises(InvalidWorkflowError) as excinfo:
+            gdir.settings['temp_melt']
+        assert 'first used' not in str(excinfo.value)
+        # same when the directory is opened again
+        with pytest.raises(InvalidWorkflowError):
+            oggm.GlacierDirectory(gdir.rgi_id,
+                                  base_dir=self.testdir).settings['glen_n']
+        # parameters which are not read do not raise
+        assert gdir.settings['ice_density'] == cfg.PARAMS['ice_density']
+        # nothing was changed
+        assert gdir.read_yml('settings')['glen_n'] == 3
+        cfg.PARAMS['glen_n'] = 3
+        assert gdir.settings['glen_n'] == 3
+
+        # unknown keys
+        with pytest.raises(KeyError):
+            gdir.settings['not_a_key']
+
+    def test_switch_off(self):
+        cfg.PARAMS['check_settings_against_params'] = False
+        gdir = self._new_gdir()
+        assert gdir.read_yml('settings') == {'parent_filesuffix':
+                                             'cfg.PARAMS'}
+        assert gdir.settings['temp_melt'] == -1
+        _task_reading_settings(gdir, keys=['glen_n', 'temp_melt'])
+        assert gdir.read_yml('settings') == {'parent_filesuffix':
+                                             'cfg.PARAMS'}
+        # values in the file win, as before, and can be written
+        gdir.settings['temp_melt'] = 0
+        cfg.PARAMS['temp_melt'] = 1
+        assert gdir.settings['temp_melt'] == 0
+        # A directory created without the recording stays without it, also
+        # with the switch on: a record started now could contain other
+        # values than the ones the directory was built with
+        cfg.PARAMS['check_settings_against_params'] = True
+        cfg.PARAMS['border'] = 123
+        gdir = oggm.GlacierDirectory(self.entity, base_dir=self.testdir)
+        assert gdir.settings['temp_melt'] == 0
+        assert gdir.settings['border'] == 123
+        cfg.PARAMS['border'] = 80
+        gdir = oggm.GlacierDirectory(self.entity, base_dir=self.testdir)
+        assert gdir.settings['border'] == 80
+        assert gdir.read_yml('settings') == {'parent_filesuffix':
+                                             'cfg.PARAMS', 'temp_melt': 0}
+        # same for a directory of an earlier OGGM version (no settings.yml)
+        os.remove(gdir.get_filepath('settings'))
+        gdir = oggm.GlacierDirectory(self.entity, base_dir=self.testdir)
+        assert gdir.settings['border'] == 80
+        assert gdir.read_yml('settings') == {'parent_filesuffix':
+                                             'cfg.PARAMS'}
+
+    def test_mismatch_raises_with_continue_on_error(self):
+        from oggm.exceptions import BuildParamsMismatchError
+        gdir = self._new_gdir()
+        _task_reading_settings(gdir, keys=['temp_melt'])
+        cfg.PARAMS['continue_on_error'] = True
+        # errors of a glacier are caught
+        assert _task_reading_settings(gdir, keys=['not_a_key']) is None
+        # the wrong parameter for this directory is not
+        cfg.PARAMS['temp_melt'] = 0
+        with pytest.raises(BuildParamsMismatchError,
+                           match='built with temp_melt'):
+            _task_reading_settings(gdir, keys=['temp_melt'])
+
+    def test_refused_writes(self):
+        gdir = self._new_gdir()
+        fr = utils.ModelSettings.first_read_key
+
+        # settings.yml: no build parameter
+        for k, v in [('temp_melt', 0.), ('border', 20)]:
+            with pytest.raises(InvalidWorkflowError,
+                               match=f'Cannot write `{k}` to settings.yml'):
+                gdir.settings[k] = v
+            with pytest.raises(InvalidWorkflowError):
+                gdir.write_to_settings({'melt_f': 3, k: v})
+            with pytest.raises(InvalidWorkflowError):
+                gdir.settings.setdefault(k, v)
+            with pytest.raises(InvalidWorkflowError):
+                gdir.create_new_settings('', data={k: v},
+                                         ignore_existing=True)
+        assert 'melt_f' not in gdir.read_yml('settings')
+        with pytest.raises(InvalidWorkflowError, match='managed by OGGM'):
+            gdir.settings[fr] = {}
+        # the recorded value can be written again (no change)
+        assert gdir.settings['temp_melt'] == -1
+        gdir.settings['temp_melt'] = -1
+        gdir.write_to_settings({'temp_melt': -1.}, overwrite=True)
+        # free parameters and results of tasks are written as before
+        gdir.settings['melt_f'] = 3
+        gdir.settings['glen_a'] = 1e-24
+        assert gdir.settings['melt_f'] == 3
+
+        # a settings file with a suffix: the parameters of the tasks with
+        # a settings_filesuffix can be set
+        with pytest.raises(InvalidWorkflowError,
+                           match='Cannot write `border` to settings_exp.yml'):
+            gdir.create_new_settings('_exp', data={'border': 20})
+        with pytest.raises(InvalidWorkflowError):
+            utils.create_new_settings([gdir], '_exp2', data={'q1': 1})
+        for suffix in ['_exp', '_exp2']:
+            # nothing is left of the refused files
+            assert not os.path.exists(gdir.get_filepath('settings',
+                                                        filesuffix=suffix))
+        gdir.create_new_settings('_exp', data={'temp_melt': 0., 'melt_f': 4})
+        out = _task_reading_settings(gdir, settings_filesuffix='_exp',
+                                     keys=['temp_melt', 'melt_f', 'glen_n',
+                                           'border'])
+        assert out == [0, 4, 3, cfg.PARAMS['border']]
+        # no check against cfg.PARAMS for the value set in the file
+        cfg.PARAMS['temp_melt'] = 5
+        assert gdir.settings['temp_melt'] == 0
+        gdir.settings['temp_melt'] = 0.5
+        assert gdir.settings['temp_melt'] == 0.5
+        # but the other ones are still checked
+        cfg.PARAMS['glen_n'] = 4
+        with pytest.raises(InvalidWorkflowError, match='built with glen_n'):
+            gdir.settings['glen_n']
+        # and settings.yml did not change
+        gdir.settings_filesuffix = ''
+        data = gdir.read_yml('settings')
+        assert data['temp_melt'] == -1
+        assert data['glen_n'] == 3
+        assert data[fr]['glen_n'] == '_task_reading_settings'
+        with pytest.raises(InvalidWorkflowError):
+            gdir.settings['temp_melt']
+
+        # a file with a suffix which has such a key anyway
+        gdir.write_yml({'parent_filesuffix': '', 'border': 20}, 'settings',
+                       filesuffix='_bad')
+        gdir.settings_filesuffix = '_bad'
+        with pytest.raises(InvalidWorkflowError,
+                           match='settings_bad.yml contains `border`'):
+            gdir.settings['border']
+
+        # all writes are possible without the check
+        cfg.PARAMS['check_settings_against_params'] = False
+        gdir.settings_filesuffix = ''
+        gdir.settings['border'] = 20
+        assert gdir.settings['border'] == 20
+
+    def test_new_gdir_with_settings_filesuffix(self):
+        # the settings file of a new directory can have a suffix:
+        # settings.yml, its parent, is created with it
+        gdir = oggm.GlacierDirectory(self.entity, base_dir=self.testdir,
+                                     settings_filesuffix='_x')
+        assert gdir.settings.filesuffix == '_x'
+        assert gdir.settings.data['parent_filesuffix'] == ''
+        assert os.path.exists(gdir.get_filepath('settings'))
+        assert gdir.settings['border'] == cfg.PARAMS['border']
+        # but a parent with a suffix has to exist
+        with pytest.raises(FileNotFoundError):
+            utils.ModelSettings(gdir, filesuffix='_y',
+                                parent_filesuffix='_typo')
+
+    def test_perturbate_mb_params_keeps_the_parent(self):
+        from oggm.core.massbalance import perturbate_mb_params
+        gdir = self._new_gdir()
+        calib = {'bias': 0, 'melt_f': 5., 'prcp_fac': 2., 'temp_bias': 0.}
+        gdir.create_new_settings('_b', data={'prcp_fac_min': 0.5})
+        gdir.create_new_settings('_a', parent_filesuffix='_b', data=calib)
+
+        perturbate_mb_params(gdir, input_filesuffix='_a',
+                             output_filesuffix='_c',
+                             perturbation={'melt_f': 1.})
+        s = utils.ModelSettings(gdir, filesuffix='_c')
+        assert s.data['parent_filesuffix'] == '_b'
+        assert s['prcp_fac_min'] == 0.5
+        assert s['melt_f'] == 6.
+        # in place: nothing changes for the parent
+        perturbate_mb_params(gdir, input_filesuffix='_a',
+                             output_filesuffix='_a',
+                             perturbation={'melt_f': 2.})
+        s = utils.ModelSettings(gdir, filesuffix='_a')
+        assert s.data['parent_filesuffix'] == '_b'
+        assert s['melt_f'] == 7.
+
+        # from settings.yml: the parent is settings.yml and the recorded
+        # build parameters are not copied
+        gdir.settings.update(calib)
+        assert gdir.settings['temp_melt'] == cfg.PARAMS['temp_melt']
+        perturbate_mb_params(gdir, output_filesuffix='_d',
+                             perturbation={'melt_f': 1.})
+        s = utils.ModelSettings(gdir, filesuffix='_d')
+        assert s.data['parent_filesuffix'] == ''
+        assert 'temp_melt' not in s.data
+        assert s['melt_f'] == 6.
+
+    def test_chain(self):
+        gdir = self._new_gdir()
+
+        # settings.yml is the only file with cfg.PARAMS as parent
+        with pytest.raises(InvalidWorkflowError):
+            utils.ModelSettings(gdir, parent_filesuffix='_a')
+        with pytest.raises(InvalidWorkflowError):
+            gdir.create_new_settings('_a', parent_filesuffix='cfg.PARAMS')
+        with pytest.raises(InvalidWorkflowError):
+            gdir.create_new_settings('_a', parent_filesuffix='_a')
+        assert not os.path.exists(gdir.get_filepath('settings',
+                                                    filesuffix='_a'))
+
+        # the default parent of a file with a suffix is settings.yml, and
+        # another file with a suffix is possible
+        gdir.settings['melt_f'] = 3
+        gdir.settings['prcp_fac'] = 2
+        gdir.create_new_settings('_a', data={'melt_f': 4, 'temp_melt': 0.})
+        gdir.create_new_settings('_b', parent_filesuffix='_a',
+                                 data={'ice_density': 850.})
+        assert gdir.read_yml('settings', filesuffix='_a') == {
+            'parent_filesuffix': '', 'melt_f': 4, 'temp_melt': 0.}
+        assert gdir.read_yml('settings', filesuffix='_b') == {
+            'parent_filesuffix': '_a', 'ice_density': 850.}
+        keys = ['melt_f', 'prcp_fac', 'temp_melt', 'ice_density', 'glen_n',
+                'cfl_number']
+        assert _task_reading_settings(gdir, keys=keys) == [
+            3, 2, -1, 900, 3, cfg.PARAMS['cfl_number']]
+        assert _task_reading_settings(
+            gdir, settings_filesuffix='_a', keys=keys) == [
+            4, 2, 0, 900, 3, cfg.PARAMS['cfl_number']]
+        assert _task_reading_settings(
+            gdir, settings_filesuffix='_b', keys=keys) == [
+            4, 2, 0, 850, 3, cfg.PARAMS['cfl_number']]
+        # the files with a suffix did not change, settings.yml records
+        assert gdir.read_yml('settings', filesuffix='_b') == {
+            'parent_filesuffix': '_a', 'ice_density': 850.}
+        data = gdir.read_yml('settings')
+        assert data['temp_melt'] == -1
+        assert data['ice_density'] == 900
+        # a build parameter which is not in the files is checked via
+        # settings.yml
+        cfg.PARAMS['glen_n'] = 4
+        with pytest.raises(InvalidWorkflowError, match='built with glen_n'):
+            utils.ModelSettings(gdir, filesuffix='_b')['glen_n']
+        cfg.PARAMS['glen_n'] = 3
+
+        # the parent must exist
+        with pytest.raises(FileNotFoundError):
+            gdir.create_new_settings('_c', parent_filesuffix='_nope')
+        assert not os.path.exists(gdir.get_filepath('settings',
+                                                    filesuffix='_c'))
+
+        # files of development versions with cfg.PARAMS as parent now have
+        # settings.yml as parent
+        gdir.write_yml({'parent_filesuffix': 'cfg.PARAMS', 'fs': 1.},
+                       'settings', filesuffix='_old')
+        settings = utils.ModelSettings(gdir, filesuffix='_old')
+        assert settings['fs'] == 1
+        assert settings['melt_f'] == 3
+        assert gdir.read_yml('settings', filesuffix='_old') == {
+            'parent_filesuffix': '', 'fs': 1.}
+
+        # a settings.yml with another parent is not valid
+        data = gdir.read_yml('settings')
+        data['parent_filesuffix'] = '_a'
+        gdir.write_yml(data, 'settings')
+        with pytest.raises(InvalidWorkflowError):
+            utils.ModelSettings(gdir)
+
+    def test_first_task_and_nested_tasks(self):
+        gdir = self._new_gdir()
+        fr = utils.ModelSettings.first_read_key
+        # the name of the running task is removed when it ends or fails
+        with pytest.raises(KeyError):
+            _task_reading_settings(gdir, keys=['temp_melt', 'not_a_key'])
+        assert gdir._running_tasks == []
+        assert gdir.settings['glen_n'] == 3
+        _other_task_reading_settings(gdir, keys=['temp_melt', 'ice_density'])
+        assert gdir._running_tasks == []
+        data = gdir.read_yml('settings')
+        assert data[fr]['temp_melt'] == '_task_reading_settings'
+        assert data[fr]['glen_n'] == ''
+        assert data[fr]['ice_density'] == '_other_task_reading_settings'
+
+    @pytest.mark.skipif(os.name == 'nt' or os.geteuid() == 0,
+                        reason='needs file permissions')
+    def test_read_only_directory(self):
+        gdir = self._new_gdir()
+        assert gdir.settings['temp_melt'] == -1
+        data = gdir.read_yml('settings')
+        os.chmod(gdir.dir, 0o555)
+        try:
+            # not recorded yet: the value of cfg.PARAMS, nothing is written
+            assert gdir.settings['glen_n'] == 3
+            assert gdir.settings['border'] == cfg.PARAMS['border']
+            assert gdir.read_yml('settings') == data
+            # recorded values are still checked
+            cfg.PARAMS['temp_melt'] = 0
+            with pytest.raises(InvalidWorkflowError):
+                gdir.settings['temp_melt']
+            cfg.PARAMS['temp_melt'] = -1
+            # the directory can be opened
+            gdir = oggm.GlacierDirectory(gdir.rgi_id, base_dir=self.testdir)
+            assert gdir.settings['ice_density'] == 900
+        finally:
+            os.chmod(gdir.dir, 0o755)
+
+
+class TestBuildParamsOfRealDirectory:
+    """The build parameters of a directory built with the standard tasks."""
+
+    def test_record_and_check(self, hef_gdir, tmp_path):
+        # (the fixture sets the parameters the directory was built with)
+        gdir = hef_gdir
+        data = gdir.read_yml('settings')
+        fr = data[utils.ModelSettings.first_read_key]
+
+        # The tasks recorded what they used
+        for k, task in [('map_proj', ''),
+                        ('use_intersects', ''),
+                        ('border', 'define_glacier_region'),
+                        ('round_smoothed_dem', 'process_dem'),
+                        ('flowline_dx', 'compute_centerlines'),
+                        ('downstream_min_shape',
+                         'compute_downstream_bedshape'),
+                        ('baseline_climate', 'process_custom_climate_data'),
+                        ('temp_melt', 'mb_calibration_from_scalar_mb'),
+                        ('trapezoid_lambdas', 'mass_conservation_inversion'),
+                        ('downstream_line_shape',
+                         'init_present_time_glacier'),
+                        ]:
+            assert _same(data[k], cfg.PARAMS[k]), k
+            assert fr[k] == task, k
+        # non default values of the test directory
+        assert data['trapezoid_lambdas'] == 1
+        assert data['map_proj'] == 'tmerc'
+        assert data['downstream_line_shape'] == 'parabola'
+        # only build parameters are recorded
+        assert set(fr) <= cfg.BUILD_PARAMS
+        assert set(fr) <= set(data)
+        for k in cfg.FREE_PARAMS - {'melt_f', 'prcp_fac', 'inversion_glen_a',
+                                    'inversion_fs'}:
+            assert k not in data, k
+
+        # Copies and tar files keep the record
+        new_dir = str(tmp_path / 'copy')
+        gdir = tasks.copy_to_basedir(gdir, base_dir=new_dir, setup='all')
+        assert gdir.read_yml('settings') == data
+        utils.gdir_to_tar(gdir)
+        gdir = oggm.GlacierDirectory(gdir.rgi_id, base_dir=new_dir,
+                                     from_tar=True)
+        assert gdir.read_yml('settings') == data
+
+        # Other values in cfg.PARAMS raise in the tasks which use them
+        cfg.PARAMS['trapezoid_lambdas'] = 2
+        cfg.PARAMS['border'] = 80
+        with pytest.raises(InvalidWorkflowError) as excinfo:
+            tasks.init_present_time_glacier(gdir)
+        msg = str(excinfo.value)
+        assert 'built with trapezoid_lambdas=1 ' in msg
+        assert 'first used by the task mass_conservation_inversion' in msg
+        assert 'border (40, cfg.PARAMS: 80)' in msg
+        with pytest.raises(InvalidWorkflowError, match='built with border'):
+            tasks.define_glacier_region(gdir)
+        # but not in the others
+        cfg.PARAMS['trapezoid_lambdas'] = 1
+        tasks.init_present_time_glacier(gdir)
+        tasks.run_constant_climate(gdir, nyears=2, y0=1985)
+        # the free parameters can be changed
+        cfg.PARAMS['cfl_number'] = 0.01
+        cfg.PARAMS['store_model_geometry'] = True
+        tasks.run_constant_climate(gdir, nyears=2, y0=1985)
+        # and nothing changed
+        assert gdir.read_yml('settings') == data
 
 
 class TestWorkflowUtils:
@@ -2993,18 +3471,42 @@ class TestPreproCLI:
         tarf = _lev_tars(1)
         assert not os.path.isfile(tarf[-1])
         gdir = oggm.GlacierDirectory(entity, from_tar=tarf)
+        # each level has the build parameters recorded up to this level
+        recorded = gdir.read_yml('settings')
+        assert recorded['border'] == 20
+        assert recorded['build_params_first_read_by']['border'] == \
+            'define_glacier_region'
+        for k in ['elevation_band_flowline_binsize', 'temp_melt',
+                  'trapezoid_lambdas']:
+            assert k not in recorded
         tasks.glacier_masks(gdir)
         with pytest.raises(FileNotFoundError):
             tasks.init_present_time_glacier(gdir)
 
         # L2
         gdir = oggm.GlacierDirectory(entity, from_tar=_lev_tars(1, 2))
+        recorded = gdir.read_yml('settings')
+        for k in ['border', 'elevation_band_flowline_binsize']:
+            assert recorded[k] == cfg.PARAMS[k]
+        for k in ['temp_melt', 'trapezoid_lambdas']:
+            assert k not in recorded
         assert gdir.has_file('inversion_flowlines')
         with pytest.raises(FileNotFoundError):
             tasks.init_present_time_glacier(gdir)
 
         # L3
         gdir = oggm.GlacierDirectory(entity, from_tar=_lev_tars(1, 2, 3))
+        recorded = gdir.read_yml('settings')
+        for k in ['border', 'elevation_band_flowline_binsize', 'temp_melt',
+                  'baseline_climate', 'trapezoid_lambdas',
+                  'downstream_line_shape']:
+            assert recorded[k] == cfg.PARAMS[k], k
+        # and other values raise
+        cfg.PARAMS['trapezoid_lambdas'] = 4
+        with pytest.raises(InvalidWorkflowError,
+                           match='built with trapezoid_lambdas'):
+            tasks.init_present_time_glacier(gdir)
+        cfg.PARAMS['trapezoid_lambdas'] = recorded['trapezoid_lambdas']
         model = tasks.run_random_climate(gdir, nyears=10, y0=1985)
         assert isinstance(model, FlowlineModel)
 

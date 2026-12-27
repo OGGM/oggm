@@ -174,6 +174,21 @@ def hef_daily_data(hef_gdir):
     hef_gdir.create_new_settings('_daily', parent_filesuffix='')
 
 
+def _init_trapezoidal_downstream(gdir):
+    """Model flowlines with a trapezoidal downstream line.
+
+    The HEF test directories are built with a parabolic one, and the shape
+    is a build parameter: another value needs its own settings file. The
+    tests then go on with the default settings.
+    """
+    sfx = '_trapezoidal'
+    gdir.create_new_settings(sfx, ignore_existing=True, overwrite=True,
+                             data={'downstream_line_shape': 'trapezoidal'})
+    init_present_time_glacier(gdir, settings_filesuffix=sfx,
+                              input_filesuffix='', output_filesuffix='')
+    gdir.settings_filesuffix = ''
+
+
 @pytest.mark.test_env("models_dynamics")
 class TestInitPresentDayFlowline:
 
@@ -181,8 +196,13 @@ class TestInitPresentDayFlowline:
     def test_init_present_time_glacier(self, hef_gdir, downstream_line_shape):
 
         gdir = hef_gdir
-        gdir.settings['downstream_line_shape'] = downstream_line_shape
-        init_present_time_glacier(gdir)
+        # (a build parameter: another value than the one of the directory
+        # needs its own settings file)
+        sfx = '_' + downstream_line_shape
+        gdir.create_new_settings(
+            sfx, data={'downstream_line_shape': downstream_line_shape})
+        init_present_time_glacier(gdir, settings_filesuffix=sfx,
+                                  input_filesuffix='', output_filesuffix='')
 
         fls = gdir.read_store('model_flowlines')
         inv = gdir.read_store('inversion_output')
@@ -252,9 +272,12 @@ class TestInitPresentDayFlowline:
         init_present_time_glacier(gdir, output_filesuffix='_test')
         assert gdir.has_file('model_flowlines', filesuffix='_test')
 
-        gdir.settings['downstream_line_shape'] = 'free_shape'
+        gdir.create_new_settings(
+            '_free', data={'downstream_line_shape': 'free_shape'},
+            ignore_existing=True, overwrite=True)
         with pytest.raises(InvalidParamsError):
-            init_present_time_glacier(gdir)
+            init_present_time_glacier(gdir, settings_filesuffix='_free',
+                                      input_filesuffix='')
 
     def test_bin_gridded_variables(
         self, hef_elev_gdir, rgi62_itmix_df, monkeypatch
@@ -322,9 +345,22 @@ class TestInitPresentDayFlowline:
         assert_allclose(pd.read_csv(fp_fdx, index_col=0)[vn], fdf[vn])
 
         # Bins which don't match the flowline
+        # (the parameter is recorded in the directory: this is caught when
+        # it is read. Directories built before it was recorded get to the
+        # check of the task itself)
         monkeypatch.setitem(cfg.PARAMS, 'elevation_band_flowline_binsize', 20)
-        with pytest.raises(InvalidWorkflowError, match='does not match'):
+        with pytest.raises(InvalidWorkflowError,
+                           match='built with elevation_band_flowline_binsize'):
             tasks.bin_gridded_variables(gdir, bin_variables=vn)
+        settings = gdir.read_yml('settings')
+        try:
+            gdir.write_yml({k: v for k, v in settings.items()
+                            if k != 'elevation_band_flowline_binsize'},
+                           'settings')
+            with pytest.raises(InvalidWorkflowError, match='does not match'):
+                tasks.bin_gridded_variables(gdir, bin_variables=vn)
+        finally:
+            gdir.write_yml(settings, 'settings')
         monkeypatch.undo()
 
         # Centerlines
@@ -1300,9 +1336,11 @@ class TestDailyTIModelWithProfiles:
         mod = DailyTIModel(gdir, **self.kw_model)
         assert mod.use_mb_profiles is True
         assert mod.profiles is not None
-        cfg.PARAMS['use_mb_profiles'] = True
-        assert DailyTIModel(gdir, check_calib_params=False).profiles is not None
-        cfg.PARAMS['use_mb_profiles'] = False
+        # (a build parameter, recorded in the directory by the model above:
+        # another value needs its own settings file)
+        gdir.create_new_settings('_profiles', data={'use_mb_profiles': True})
+        assert DailyTIModel(gdir, settings_filesuffix='_profiles',
+                            check_calib_params=False).profiles is not None
         # The keyword decides
         mod = DailyTIModel(gdir, use_mb_profiles=False, **self.kw_model)
         assert mod.profiles is None
@@ -2535,14 +2573,21 @@ class TestLocalMBFactors:
         assert_allclose(mb.get_annual_mb(h, year=self.yr, fl_id=0, fls=fls),
                         expected, rtol=1e-10, atol=1e-18)
 
-        # The global switch
+        # The global switch is a build parameter: the directory was
+        # calibrated without the factors
         cfg.PARAMS['use_local_melt_f_factors'] = True
         try:
-            mb, _ = self._model(cl, gdir)
-            assert mb.use_local_melt_f_factors
-            assert not mb.use_local_prcp_factors
+            with pytest.raises(InvalidWorkflowError,
+                               match='built with use_local_melt_f_factors'):
+                self._model(cl, gdir)
         finally:
             cfg.PARAMS['use_local_melt_f_factors'] = False
+        # the other switch, also in a settings file
+        gdir.create_new_settings('_local_melt_f',
+                                 data={'use_local_melt_f_factors': True})
+        mb, _ = self._model(cl, gdir, sfx='_local_melt_f')
+        assert mb.use_local_melt_f_factors
+        assert not mb.use_local_prcp_factors
 
         # They are part of the calibration: the default settings were
         # calibrated without factors
@@ -4013,8 +4058,9 @@ class TestMassBalanceModels:
 
         gdir = hef_gdir
 
-        stored_before = gdir.get_stored_settings()
-        assert "temp_melt" not in stored_before
+        # (the value the directory was calibrated with is recorded)
+        stored_before = gdir.read_yml('settings')
+        assert stored_before["temp_melt"] == -1
 
         # DailyTIModel defaults temp_melt=0.0 while gdir calibrated with
         # monthly model (temp_melt=-1)
@@ -4029,8 +4075,9 @@ class TestMassBalanceModels:
         mb_mod = massbalance.DailyTIModel(gdir, check_calib_params=False)
         assert mb_mod.temp_melt == 0.0
 
-        # and in no case is anything written to settings file
-        assert gdir.get_stored_settings() == stored_before
+        # and in no case are the values of the models written to the
+        # settings file (the first read of other parameters is recorded)
+        assert gdir.read_yml('settings')["temp_melt"] == -1
 
         # monthly model still fine
         mb_mod = massbalance.MonthlyTIModel(gdir)
@@ -12883,12 +12930,17 @@ class TestSemiImplicitModel:
         # Narrow trapezoids survive serialization, retreat and regrowth.
         gdir = tasks.copy_to_basedir(hef_elev_gdir_base,
                                      base_dir=str(tmp_path), setup='all')
-        gdir.settings['trapezoid_lambdas'] = 12
-        gdir.settings['downstream_line_shape'] = 'trapezoidal'
+        # (build parameters: other values than the ones of the directory
+        # need their own settings file)
+        sfx = '_narrow'
+        gdir.create_new_settings(
+            sfx, data={'trapezoid_lambdas': 12,
+                       'downstream_line_shape': 'trapezoidal'})
         inversion.prepare_for_inversion(gdir)
-        inversion.mass_conservation_inversion(gdir)
-        inversion.filter_inversion_output(gdir)
-        init_present_time_glacier(gdir)
+        inversion.mass_conservation_inversion(gdir, settings_filesuffix=sfx)
+        inversion.filter_inversion_output(gdir, settings_filesuffix=sfx)
+        init_present_time_glacier(gdir, settings_filesuffix=sfx,
+                                  input_filesuffix='', output_filesuffix='')
 
         for inv in gdir.read_store('inversion_output'):
             is_trap = inv['is_trapezoid']
@@ -12927,10 +12979,7 @@ class TestSemiImplicitModel:
 
     @pytest.mark.slow
     def test_equilibrium(self, hef_elev_gdir, inversion_params):
-        # As long as hef_gdir uses 1, we need to use 1 here as well
-        hef_elev_gdir.settings['trapezoid_lambdas'] = 1
-        hef_elev_gdir.settings['downstream_line_shape'] = 'trapezoidal'
-        init_present_time_glacier(hef_elev_gdir)
+        _init_trapezoidal_downstream(hef_elev_gdir)
         hef_elev_gdir.settings['min_ice_thick_for_length'] = 1
 
         # year 1930 is used with equilibrium climate period in mind (old t*)
@@ -13002,11 +13051,8 @@ class TestSemiImplicitModel:
     @pytest.mark.slow
     def test_random(self, hef_elev_gdir, inversion_params):
         hef_elev_gdir.settings['store_model_geometry'] = True
-        # As long as hef_gdir uses 1, we need to use 1 here as well
-        hef_elev_gdir.settings['trapezoid_lambdas'] = 1
-        hef_elev_gdir.settings['downstream_line_shape'] = 'trapezoidal'
 
-        init_present_time_glacier(hef_elev_gdir)
+        _init_trapezoidal_downstream(hef_elev_gdir)
         run_random_climate(hef_elev_gdir, nyears=100, seed=6, y0=1930,
                            fs=inversion_params['inversion_fs'],
                            glen_a=inversion_params['inversion_glen_a'],
@@ -13036,10 +13082,7 @@ class TestSemiImplicitModel:
                                               inversion_params):
         hef_elev_gdir.settings['store_model_geometry'] = True
         hef_elev_gdir.settings['store_fl_diagnostics'] = True
-        # As long as hef_gdir uses 1, we need to use 1 here as well
-        hef_elev_gdir.settings['trapezoid_lambdas'] = 1
-        hef_elev_gdir.settings['downstream_line_shape'] = 'trapezoidal'
-        init_present_time_glacier(hef_elev_gdir)
+        _init_trapezoidal_downstream(hef_elev_gdir)
         hef_elev_gdir.settings['min_ice_thick_for_length'] = 1
 
         start_time_impl = time.time()
@@ -13154,10 +13197,7 @@ class TestSemiImplicitModel:
     def test_fixed_dt(self, hef_elev_gdir, inversion_params):
         hef_elev_gdir.settings['store_model_geometry'] = True
         hef_elev_gdir.settings['store_fl_diagnostics'] = True
-        # As long as hef_gdir uses 1, we need to use 1 here as well
-        hef_elev_gdir.settings['trapezoid_lambdas'] = 1
-        hef_elev_gdir.settings['downstream_line_shape'] = 'trapezoidal'
-        init_present_time_glacier(hef_elev_gdir)
+        _init_trapezoidal_downstream(hef_elev_gdir)
 
         # test if a large fixed_dt results in an instability
         run_constant_climate(hef_elev_gdir, nyears=100, y0=1985,
@@ -13217,10 +13257,7 @@ class TestDistribute2D:
 
     @pytest.mark.slow
     def test_distribute(self, hef_elev_gdir, inversion_params):
-        # As long as hef_gdir uses 1, we need to use 1 here as well
-        hef_elev_gdir.settings['trapezoid_lambdas'] = 1
-        hef_elev_gdir.settings['downstream_line_shape'] = 'trapezoidal'
-        init_present_time_glacier(hef_elev_gdir)
+        _init_trapezoidal_downstream(hef_elev_gdir)
         hef_elev_gdir.settings['min_ice_thick_for_length'] = 1
 
         # This can be done without any run
