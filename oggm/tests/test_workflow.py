@@ -576,6 +576,8 @@ def test_plot_region_model(inversion_gdirs_unrounded):
 
     pytest.importorskip('pytest_mpl')
 
+    # (the reference image was made with the former default)
+    cfg.PARAMS['calving_line_extension'] = 30
     gdirs = random_for_plot(inversion_gdirs_unrounded)
 
     dfc = utils.compile_task_log(gdirs, task_names=['run_random_climate_plot'])

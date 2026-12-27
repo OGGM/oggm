@@ -332,6 +332,8 @@ def test_model_section_calving(tmp_path):
         dir_name='test_thick_eb', round_dem=False, base_dir=str(tmp_path)
     )
     workflow.inversion_tasks(utils.tolist(gdir))
+    # (the reference image was made with the former default)
+    cfg.PARAMS['calving_line_extension'] = 30
     flowline.init_present_time_glacier(gdir)
 
     fls = gdir.read_store('model_flowlines')
@@ -457,6 +459,8 @@ def test_coxe(tmp_path):
     cfg.PARAMS['use_multiple_flowlines'] = False
     cfg.PARAMS['use_kcalving_for_inversion'] = True
     cfg.PARAMS['use_kcalving_for_run'] = True
+    # (the reference image was made with the former default)
+    cfg.PARAMS['calving_line_extension'] = 30
     cfg.PARAMS['trapezoid_lambdas'] = 1
     cfg.PARAMS['prcp_fac'] = 2.5
     cfg.PARAMS['map_proj'] = 'tmerc'
