@@ -241,8 +241,10 @@ What does the "`Glacier exceeds domain boundaries`" error mean?
 ---------------------------------------------------------------
 
 This happens when a glacier grows larger than the original map boundaries.
-We recommend to increase the glacier map in this case, by setting
-`cfg.PARAMS['border']` to a larger value. Since OGGM v1.6, the standard border value for the preprocessed gdirs is 160
+We recommend to increase the glacier map in this case: start from
+preprocessed directories with a larger border (the `prepro_border` argument
+of `init_glacier_directories`) or, if you build the directories yourself,
+set `cfg.PARAMS['border']` to a larger value. Since OGGM v1.6, the standard border value for the preprocessed gdirs is 160
 if the gdirs are used for projections. The larger this value, the larger the glacier can grow
 (the drawback is that simulations become slower and hungrier in memory because the number of grid points
 increases as well). We do not recommend to go larger than 250. However,

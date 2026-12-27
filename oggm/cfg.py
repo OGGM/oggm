@@ -120,16 +120,28 @@ class ParamsLoggingDict(ResettingOrderedDict):
                 "The parameter `{}` was renamed to `{}`: please update your "
                 "parameter file or script.".format(key,
                                                    self.renamed_params[key]))
+        if key in DEPRECATED_PARAMS and self.do_log:
+            warnings.warn(_deprecated_param_msg(key), FutureWarning,
+                          stacklevel=2)
         # Overrides the original dic to log the change
         if self.do_log:
             self._log_param_change(key, value)
         ResettingOrderedDict.__setitem__(self, key, value)
 
+    def __missing__(self, key):
+        # A deprecated parameter which was not set: scripts which read it
+        # still get the value it had by default
+        if key in DEPRECATED_PARAMS:
+            warnings.warn(_deprecated_param_msg(key), FutureWarning,
+                          stacklevel=2)
+            return DEPRECATED_PARAMS[key][0]
+        raise KeyError(key)
+
     def _log_param_change(self, key, value):
 
         prev = self.get(key)
         if prev is None:
-            if key not in ['prcp_fac']:
+            if key not in ['prcp_fac'] and key not in DEPRECATED_PARAMS:
                 log.workflow('WARNING: adding an unknown parameter '
                              '`{}`:`{}` to PARAMS.'.format(key, value))
             return
@@ -159,6 +171,35 @@ class ParamsLoggingDict(ResettingOrderedDict):
         log.workflow("PARAMS['{}'] changed from `{}` to `{}`.".format(key,
                                                                       prev,
                                                                       value))
+
+
+# Parameters which are no longer in PARAMS: {name: (former default, what to
+# use instead)}. Setting one of them gives a FutureWarning, and the value is
+# still used where the parameter was read before (see deprecated_param).
+# Reading one which was not set gives the same warning and the former
+# default. To be removed in OGGM v1.8.
+DEPRECATED_PARAMS = {
+    'rgi_version': (
+        '62',
+        "Give the RGI version to the functions which need it (`version` "
+        "or `rgi_version` argument). `init_glacier_directories` finds the "
+        "version of the preprocessed directories from the glacier ids, "
+        "and a glacier directory knows its version: `gdir.rgi_version`."),
+}
+
+
+def _deprecated_param_msg(key):
+    return (f"cfg.PARAMS['{key}'] is deprecated and will be removed in "
+            f"OGGM v1.8. {DEPRECATED_PARAMS[key][1]}")
+
+
+def deprecated_param(key):
+    """The value of a deprecated parameter, if the user has set it.
+
+    Returns None otherwise. No warning here: it was given when the
+    parameter was set.
+    """
+    return dict.get(PARAMS, key)
 
 
 # Globals
@@ -247,8 +288,6 @@ FREE_PARAMS = frozenset([
     'store_fl_diagnostics', 'store_diagnostic_variables',
     'store_fl_diagnostic_variables', 'mb_series_cache_size',
     'mb_series_cache_max_mb', 'ref_mb_valid_window',
-    # (a glacier directory knows its own version: gdir.rgi_version)
-    'rgi_version',
     # (the hydrological year is used to label the output of the runs and
     # for the calibration on WGMS data, nothing computed later depends on
     # it)
@@ -629,7 +668,6 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
     PARAMS['filter_min_slope'] = cp.as_bool('filter_min_slope')
     PARAMS['downstream_line_shape'] = cp['downstream_line_shape']
     PARAMS['auto_skip_task'] = cp.as_bool('auto_skip_task')
-    PARAMS['rgi_version'] = cp['rgi_version']
     PARAMS['use_rgi_area'] = cp.as_bool('use_rgi_area')
     PARAMS['compress_climate_netcdf'] = cp.as_bool('compress_climate_netcdf')
     PARAMS['temp_use_lapserates_clim'] = cp.as_bool('temp_use_lapserates_clim')
@@ -689,6 +727,16 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
         PARAMS['calving_line_extension'] = cp.as_int('calving_line_extension')
     except ValueError:
         PARAMS['calving_line_extension'] = None
+
+    # Deprecated parameters, if a parameter file or the caller still has
+    # them (the warning is given here). Without, a value from before this
+    # initialisation is forgotten, like for the other parameters
+    for k in DEPRECATED_PARAMS:
+        PARAMS.pop(k, None)
+    PARAMS.do_log = True
+    if 'rgi_version' in cp:
+        PARAMS['rgi_version'] = str(cp['rgi_version'])
+    PARAMS.do_log = False
 
     # Delete non-floats
     ltr = ['working_dir', 'dem_file', 'climate_file', 'use_tar_shapefiles',

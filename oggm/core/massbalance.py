@@ -6919,7 +6919,7 @@ def mb_calibration_from_geodetic_mb(gdir, *,
                                     ):
     """Calibrate for geodetic MB data (from Hugonnet et al., 2021 or other).
 
-    The data table can be obtained with utils.get_geodetic_mb_dataframe().
+    The data table can be obtained with utils.get_geodetic_mb_dataframe(rgi_version=...).
     It is equivalent to the original data from Hugonnet, but has some outlier
     values filtered. See this notebook* for more details.
 

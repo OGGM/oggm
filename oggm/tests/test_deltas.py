@@ -781,6 +781,7 @@ class TestDeltaServer:
         gdirs = workflow.init_glacier_directories(
             [rid],
             from_prepro_level=2,
+            prepro_rgi_version='62',
             prepro_border=80,
             prepro_base_url=self.BASE_URL,
         )
@@ -799,6 +800,7 @@ class TestDeltaServer:
         gdirs = workflow.init_glacier_directories(
             [rid],
             from_prepro_level=5,
+            prepro_rgi_version='62',
             prepro_border=80,
             prepro_base_url=self.BASE_URL,
         )
@@ -863,6 +865,7 @@ class TestDeltaServer:
             gdir = workflow.init_glacier_directories(
                 [rid],
                 from_prepro_level=level,
+                prepro_rgi_version='62',
                 prepro_border=80,
                 prepro_base_url=self.BASE_URL,
             )[0]
@@ -1048,6 +1051,7 @@ class TestParentChain:
         return workflow.init_glacier_directories(
             [chain.rid],
             from_prepro_level=level,
+            prepro_rgi_version='62',
             prepro_border=80,
             prepro_base_url=self.url(tree),
         )[0]
@@ -1532,7 +1536,8 @@ class TestAddons:
         utils.write_addon(src, label="points", files=["points.csv"],
                           output_dir=str(root / "points"))
         utils.bundle_addon(str(root / "points"))
-        keys = f"RGI{cfg.PARAMS['rgi_version']}/b_{cfg.PARAMS['border']:03d}"
+        # (filed under the RGI version and the border of the directory)
+        keys = f"RGI{src.rgi_version}/b_{cfg.PARAMS['border']:03d}"
         return SimpleNamespace(src=src, dst=dst, out=root / "itslive",
                                root=root, keys=keys)
 
@@ -1854,7 +1859,7 @@ class TestAddons:
         d = addon.dst.dir
         # the dataset keys of the add-on tree
         keys = dict(border=cfg.PARAMS["border"],
-                    rgi_version=cfg.PARAMS["rgi_version"])
+                    rgi_version=addon.dst.rgi_version)
         utils.write_level_manifest(d, "L1", {}, kind="standalone", **keys)
         prev = utils.snapshot_gdir_state(d)
         utils.apply_addon(addon.dst, addon="itslive", base_url=str(addon.out))

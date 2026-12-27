@@ -2292,7 +2292,8 @@ def run_dynamic_melt_f_calibration(
     if (ref_mb_provided == {}) and (ref_mb_in_file is None):
         if not ref_mb_period:
             ref_mb_period = gdir.settings['geodetic_mb_period']
-        df_ref_mb = utils.get_geodetic_mb_dataframe().loc[gdir.rgi_id]
+        df_ref_mb = utils.get_geodetic_mb_dataframe(
+            rgi_version=gdir.rgi_version).loc[gdir.rgi_id]
         sel = df_ref_mb.loc[df_ref_mb['period'] == ref_mb_period].iloc[0]
         # reference geodetic mass balance from Hugonnet 2021
         ref_mb = float(sel['dmdtda'])

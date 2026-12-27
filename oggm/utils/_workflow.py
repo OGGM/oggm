@@ -79,7 +79,9 @@ from oggm.utils._funcs import (calendardate_to_hydrodate, date_to_floatyear,
                                recursive_valid_polygons,
                                weighted_quantile_1d)
 from oggm.utils._downloads import (get_demo_file, get_wgms_files,
-                                   get_rgi_glacier_entities)
+                                   get_rgi_glacier_entities,
+                                   prepro_rgi_version_from_id,
+                                   _rgi_version_or_default)
 import oggm.utils.transcoder as transcoder
 from oggm import cfg
 from oggm.exceptions import (InvalidParamsError, InvalidWorkflowError,
@@ -638,8 +640,7 @@ def get_ref_mb_glaciers_candidates(rgi_version=None):
     Can be found afterwards (and extended) in cdf.DATA['RGIXX_ref_ids'].
     """
 
-    if rgi_version is None:
-        rgi_version = cfg.PARAMS['rgi_version']
+    rgi_version = _rgi_version_or_default(rgi_version)
 
     if len(rgi_version) == 2:
         # We might change this one day
@@ -5372,9 +5373,12 @@ class GlacierDirectory(object):
                 self.write_to_settings(data, filesuffix=filesuffix,
                                        overwrite=overwrite)
             except BaseException:
-                # do not leave a new file without its data behind
+                # Do not leave a new file without its data behind. A file
+                # with data is left alone: another process created the
+                # same file at the same time (`ignore_existing=True`) and
+                # filled it
                 if not existed and path.exists():
-                    path.unlink()
+                    _remove_settings_file_without_data(path)
                 raise
         elif name == 'observations':
             self._get_observations_class(filesuffix=filesuffix,
@@ -5763,7 +5767,8 @@ def initialize_merged_gdir(main, tribs=[], glcdf=None,
     # 0. create the new GlacierDirectory from main glaciers GeoDataFrame
     # Should be passed along, if not download it
     if glcdf is None:
-        glcdf = get_rgi_glacier_entities([main.rgi_id])
+        glcdf = get_rgi_glacier_entities(
+            [main.rgi_id], version=prepro_rgi_version_from_id(main.rgi_id))
     # Get index location of the specific glacier
     idx = glcdf.loc[glcdf.RGIId == main.rgi_id].index
     maindf = glcdf.loc[idx].copy()
@@ -6403,10 +6408,11 @@ def write_level_manifest(
         (every file it needs, e.g. the L1 root or the L5 bundle), or
         ``'addon'`` (optional data for any gdir on the same grid).
     border : int | None, optional
-        Map border of the dataset; defaults to ``cfg.PARAMS['border']``.
+        Map border of the dataset; defaults to the one of the glacier
+        directory (``gdir.settings['border']``).
     rgi_version : str | None, optional
-        RGI version of the dataset; defaults to
-        ``cfg.PARAMS['rgi_version']``.
+        RGI version of the dataset; defaults to the one of the glacier
+        directory (found from its id).
     grid_id : str | None, optional
         :func:`grid_id` of the grid the add-on was built on. Required for
         an ``'addon'``. The other kinds record the grid of the glacier
@@ -6458,10 +6464,15 @@ def write_level_manifest(
 
     root = os.path.normpath(getattr(gdir_or_dir, "dir", gdir_or_dir))
     rgi_id = getattr(gdir_or_dir, "rgi_id", os.path.basename(root))
-    if border is None:
-        border = int(cfg.PARAMS["border"])
-    if rgi_version is None:
-        rgi_version = cfg.PARAMS["rgi_version"]
+    if border is None or rgi_version is None:
+        # what the glacier directory itself says
+        if not hasattr(gdir_or_dir, "rgi_id"):
+            raise InvalidParamsError(
+                "`border` and `rgi_version` are required when a folder "
+                "is given instead of a glacier directory.")
+        d_version, d_border = _dataset_keys(gdir_or_dir)
+        border = d_border if border is None else border
+        rgi_version = d_version if rgi_version is None else rgi_version
 
     parent_ref = None
     if parent is not None:
@@ -6596,15 +6607,28 @@ _ADDON_INDEX_COLUMNS = ["rgi_id", "grid_id", "variables", "files"]
 def _dataset_keys(gdir: GlacierDirectory) -> tuple[str, int]:
     """The RGI version and map border of a glacier directory.
 
-    Read from its level manifests, or from ``cfg.PARAMS`` for a directory
-    without any (e.g. one built locally).
+    Read from its level manifests. For a directory without any (e.g. one
+    built locally), the border is the one recorded in its settings (or
+    ``cfg.PARAMS['border']`` for a directory without record), and the
+    version is the one of its outlines.
     """
     for fp in sorted(glob.glob(os.path.join(gdir.dir, "*.manifest.json"))):
         with open(fp) as f:
             m = json.load(f)
         if m.get("kind") != "addon":
             return str(m["rgi_version"]), int(m["border"])
-    return str(cfg.PARAMS["rgi_version"]), int(cfg.PARAMS["border"])
+    # The recorded value, read without the check against cfg.PARAMS: this
+    # is about what the directory is, not about what the user has set
+    stored = YAMLFileObject(gdir.get_filepath("settings")).data
+    border = stored.get("border", cfg.PARAMS["border"])
+    rgi_version = cfg.deprecated_param("rgi_version")
+    if rgi_version is None:
+        try:
+            rgi_version = prepro_rgi_version_from_id(gdir.rgi_id)
+        except InvalidParamsError:
+            # no preprocessed directories for this version (e.g. RGI5)
+            rgi_version = gdir.rgi_version
+    return str(rgi_version), int(border)
 
 
 @entity_task(log, name_kwarg="label")
@@ -7501,6 +7525,18 @@ def _same_param_value(a, b):
     return _norm(a) == _norm(b)
 
 
+def _remove_settings_file_without_data(path):
+    """Delete a settings file which has nothing but its parent in it."""
+    fobj = YAMLFileObject(path, allow_empty=True)
+    with fobj._locked():
+        try:
+            data = fobj._load()
+        except Exception:
+            data = {}
+        if set(data) <= {'parent_filesuffix'}:
+            path.unlink()
+
+
 class ModelSettings(YAMLFileObject):
     """The parameters of a glacier directory (``settings<filesuffix>.yml``).
 
@@ -7529,6 +7565,10 @@ class ModelSettings(YAMLFileObject):
     # where the root file keeps the name of the task which read a build
     # parameter first
     first_read_key = 'build_params_first_read_by'
+
+    # the build parameters which are read each time a glacier directory is
+    # opened (GlacierDirectory.__init__)
+    creation_params = ('use_rgi_area', 'tidewater_type')
 
     def __init__(self, gdir, filesuffix='', parent_filesuffix=None,
                  reset_parent_filesuffix=False, allow_empty=True,
@@ -7599,6 +7639,7 @@ class ModelSettings(YAMLFileObject):
                     f"{parent_filesuffix}. If you want to set a new value "
                     f"you can use reset_parent_filesuffix=True")
             else:
+                self._refuse_cycle_of_parents(parent_filesuffix)
                 YAMLFileObject.update(
                     self, {'parent_filesuffix': parent_filesuffix})
 
@@ -7616,6 +7657,26 @@ class ModelSettings(YAMLFileObject):
                                           allow_empty=parent == '',
                                           always_reload_data=always_reload_data,
                                           )
+
+    def _refuse_cycle_of_parents(self, parent_filesuffix):
+        """Raise if this file is among the parents of its new parent."""
+        chain = [self.filesuffix]
+        suffix = parent_filesuffix
+        while suffix not in ['', 'cfg.PARAMS']:
+            chain.append(suffix)
+            if suffix == self.filesuffix:
+                names = ' -> '.join(f'settings{c}.yml' for c in chain)
+                raise InvalidWorkflowError(
+                    f"{self.gdir.rgi_id}: settings{parent_filesuffix}.yml "
+                    f"cannot be the parent of settings{self.filesuffix}.yml"
+                    f", because settings{self.filesuffix}.yml is one of "
+                    f"its own parents ({names}).")
+            path = self.gdir.get_filepath('settings', filesuffix=suffix)
+            if not os.path.exists(path):
+                # the usual error is raised when the parent is opened
+                break
+            parent = YAMLFileObject(path, allow_empty=False)
+            suffix = parent.data.get('parent_filesuffix', '')
 
     def _start_recording(self):
         """Mark settings.yml: the build parameters are recorded from now on.
@@ -7678,6 +7739,14 @@ class ModelSettings(YAMLFileObject):
                 return self._get_build_param(key)
 
         # We try to get the parameter from the parent
+        if self.is_root and key in cfg.DEPRECATED_PARAMS:
+            # no longer a parameter: there is a value only if the user has
+            # set it (reading it from cfg.PARAMS would give a warning and
+            # the former default)
+            value = cfg.deprecated_param(key)
+            if value is None:
+                raise KeyError(f"Key '{key}' not found!")
+            return value
         try:
             return self.defaults[key]
         except KeyError:
@@ -7731,17 +7800,30 @@ class ModelSettings(YAMLFileObject):
 
     def _mismatch_msg(self, key, recorded, value):
         task = self.data.get(self.first_read_key, {}).get(key)
-        if task:
-            used_by = f' (first used by the task {task})'
-            before = 'this task'
+        if key in self.creation_params:
+            # used when the directory is created, and read again each time
+            # it is opened: there is no earlier state to start from
+            msg = (f"{self.gdir.rgi_id}: this glacier directory was created "
+                   f"with {key}={recorded!r}, but cfg.PARAMS['{key}'] is "
+                   f"{value!r}. This parameter can only be chosen when a "
+                   "glacier directory is created from the glacier outlines: "
+                   f"set cfg.PARAMS['{key}'] = {recorded!r} to work with "
+                   "this directory, or create a new glacier directory from "
+                   "the outlines (not from a preprocessed level) with "
+                   f"cfg.PARAMS['{key}'] = {value!r}.")
         else:
-            used_by = ''
-            before = 'this parameter is used'
-        msg = (f"{self.gdir.rgi_id}: this glacier directory was built with "
-               f"{key}={recorded!r}{used_by}, but cfg.PARAMS['{key}'] is "
-               f"{value!r}. Set cfg.PARAMS['{key}'] = {recorded!r} to work "
-               "with this directory, or start again from a directory built "
-               f"before {before}.")
+            if task:
+                used_by = f' (first used by the task {task})'
+                before = 'this task'
+            else:
+                used_by = ''
+                before = 'this parameter is used'
+            msg = (f"{self.gdir.rgi_id}: this glacier directory was built "
+                   f"with {key}={recorded!r}{used_by}, but "
+                   f"cfg.PARAMS['{key}'] is {value!r}. Set "
+                   f"cfg.PARAMS['{key}'] = {recorded!r} to work with this "
+                   "directory, or start again from a directory built "
+                   f"before {before}.")
         if key in cfg.BUILD_PARAMS_SETTINGS:
             msg += (" To use another value in the same directory, write it "
                     "to a settings file with a suffix "

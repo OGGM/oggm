@@ -84,7 +84,6 @@ def main():
     cfg.PATHS['working_dir'] = utils.mkdir(os.environ['OGGM_WORKDIR'])
     cfg.PARAMS['use_multiprocessing'] = True
     cfg.PARAMS['continue_on_error'] = True
-    cfg.PARAMS['border'] = BORDER
 
     gdirs = workflow.init_glacier_directories(
         rgidf, from_prepro_level=PREPRO_LEVEL, prepro_border=BORDER,

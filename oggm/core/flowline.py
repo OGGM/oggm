@@ -3923,11 +3923,12 @@ def init_present_time_glacier(gdir, settings_filesuffix='',
             # for valley glaciers, simply add the downstream line, depending on
             # selected shape parabola or trapezoidal
             dic_ds = gdir.read_store('downstream_line')
-            if gdir.settings['downstream_line_shape'] == 'parabola':
+            ds_shape = decide_downstream_line_shape(gdir)
+            if ds_shape == 'parabola':
                 bed_shape = np.append(bed_shape, dic_ds['bedshapes'])
                 lambdas = np.append(lambdas, dic_ds['bedshapes'] * np.nan)
                 widths_m = np.append(widths_m, dic_ds['bedshapes'] * 0.)
-            elif gdir.settings['downstream_line_shape'] == 'trapezoidal':
+            else:
                 bed_shape = np.append(bed_shape, dic_ds['bedshapes'] * np.nan)
                 # older directories don't have the fitted lambdas
                 ds_lambdas = dic_ds.get('lambdas',
@@ -3935,11 +3936,6 @@ def init_present_time_glacier(gdir, settings_filesuffix='',
                                         def_lambda)
                 lambdas = np.append(lambdas, ds_lambdas)
                 widths_m = np.append(widths_m, dic_ds['w0s'])
-            else:
-                raise InvalidParamsError(
-                    f"Unknown gdir.settings['downstream_line_shape'] = "
-                    f"{gdir.settings['downstream_line_shape']} (options are "
-                    f"'parabola' and 'trapezoidal').")
             section = np.append(section, dic_ds['bedshapes'] * 0.)
             surface_h = np.append(surface_h, dic_ds['surface_h'])
             bed_h = np.append(bed_h, dic_ds['surface_h'])
@@ -4002,14 +3998,75 @@ def init_present_time_glacier(gdir, settings_filesuffix='',
     gdir.write_store(new_fls, 'model_flowlines', filesuffix=output_filesuffix)
 
 
-def decide_evolution_model(gdir=None, evolution_model=None):
-    """Simple utility to check and apply user choices in gdir.settings"""
+def _is_elevation_band_gdir(gdir):
+    """True if the flowlines of the directory are elevation bands."""
+    return gdir.get_diagnostics().get('flowline_type') == 'elevation_band'
+
+
+def decide_downstream_line_shape(gdir):
+    """The bed shape of the downstream line, from gdir.settings.
+
+    ``'auto'`` (the default) means ``'trapezoidal'`` for elevation band
+    flowlines and ``'parabola'`` for centerlines.
+
+    Returns
+    -------
+    'parabola' or 'trapezoidal'
+    """
+    shape = gdir.settings['downstream_line_shape']
+    if shape == 'auto':
+        return 'trapezoidal' if _is_elevation_band_gdir(gdir) else 'parabola'
+    if shape not in ['parabola', 'trapezoidal']:
+        raise InvalidParamsError(
+            f"Unknown gdir.settings['downstream_line_shape'] = {shape} "
+            "(options are 'auto', 'parabola' and 'trapezoidal').")
+    return shape
+
+
+def _semi_implicit_can_run(fls):
+    """True if the SemiImplicitModel accepts these flowlines."""
+    if len(fls) != 1:
+        return False
+    fl = fls[0]
+    if isinstance(fl, MixedBedFlowline):
+        return bool(np.all(fl.is_trapezoid))
+    return isinstance(fl, (RectangularBedFlowline, TrapezoidalBedFlowline))
+
+
+def decide_evolution_model(gdir=None, evolution_model=None, fls=None):
+    """Simple utility to check and apply user choices in gdir.settings
+
+    With ``gdir.settings['evolution_model'] = 'auto'`` (the default), the
+    SemiImplicitModel is used where it works (a single flowline with
+    trapezoidal or rectangular bed shapes only), and the FluxBasedModel
+    otherwise.
+
+    Parameters
+    ----------
+    gdir : :py:class:`oggm.GlacierDirectory`
+        the glacier directory
+    evolution_model : :class:oggm.core.FlowlineModel
+        if set, it is returned as is
+    fls : list of flowlines, optional
+        the flowlines the model will run with. They decide for ``'auto'``.
+        Without them, the decision is taken from what the directory was
+        built with: SemiImplicitModel for elevation band flowlines with a
+        trapezoidal downstream line, FluxBasedModel otherwise.
+    """
 
     if evolution_model is not None:
         return evolution_model
 
     from_settings = gdir.settings['evolution_model'].lower()
-    if from_settings == 'SemiImplicit'.lower():
+    if from_settings == 'auto':
+        if fls is not None:
+            use_implicit = _semi_implicit_can_run(fls)
+        else:
+            use_implicit = (
+                _is_elevation_band_gdir(gdir) and
+                decide_downstream_line_shape(gdir) == 'trapezoidal')
+        evolution_model = SemiImplicitModel if use_implicit else FluxBasedModel
+    elif from_settings == 'SemiImplicit'.lower():
         evolution_model = SemiImplicitModel
     elif from_settings == 'FluxBased'.lower():
         evolution_model = FluxBasedModel
@@ -4200,7 +4257,8 @@ def flowline_model_run(gdir, settings_filesuffix='',
             fl.thick = fl.thick * 0.
 
     evolution_model = decide_evolution_model(gdir=gdir,
-                                             evolution_model=evolution_model)
+                                             evolution_model=evolution_model,
+                                             fls=fls)
 
     # ensure the flowlines are using the right settings
     for fl in fls:
