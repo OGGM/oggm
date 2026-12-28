@@ -185,6 +185,10 @@ DEPRECATED_PARAMS = {
         "or `rgi_version` argument). `init_glacier_directories` finds the "
         "version of the preprocessed directories from the glacier ids, "
         "and a glacier directory knows its version: `gdir.rgi_version`."),
+    'ref_mb_valid_window': (
+        [0, 0],
+        "Use the `y0` and `y1` arguments of `gdir.get_ref_mb_data` and "
+        "`get_ref_mb_glaciers` instead."),
 }
 
 
@@ -287,7 +291,7 @@ FREE_PARAMS = frozenset([
     'calving_use_limiter', 'store_model_geometry', 'store_output_on_error',
     'store_fl_diagnostics', 'store_diagnostic_variables',
     'store_fl_diagnostic_variables', 'mb_series_cache_size',
-    'mb_series_cache_max_mb', 'ref_mb_valid_window',
+    'mb_series_cache_max_mb',
     # (the hydrological year is used to label the output of the runs and
     # for the calibration on WGMS data, nothing computed later depends on
     # it)
@@ -694,8 +698,12 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
     PARAMS['hydro_month_sh'] = cp.as_int('hydro_month_sh')
     PARAMS['geodetic_mb_period'] = cp['geodetic_mb_period']
 
+    # deprecated: only there if the user's file has it
     k = 'ref_mb_valid_window'
-    PARAMS[k] = [int(vk) for vk in cp.as_list(k)]
+    if k in cp:
+        PARAMS.do_log = True
+        PARAMS[k] = [int(vk) for vk in cp.as_list(k)]
+        PARAMS.do_log = False
     k = 'free_board_marine_terminating'
     PARAMS[k] = [float(vk) for vk in cp.as_list(k)]
     k = 'store_diagnostic_variables'

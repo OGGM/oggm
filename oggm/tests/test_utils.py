@@ -2181,6 +2181,26 @@ class TestParamsFollowUps:
             gdir.settings['rgi_version']
         assert gdir.rgi_version == '60'
 
+    def test_ref_mb_valid_window_is_not_a_parameter(self):
+        k = 'ref_mb_valid_window'
+        assert k not in cfg.PARAMS
+        assert k not in (cfg.BUILD_PARAMS | cfg.FREE_PARAMS)
+        cfg.PARAMS['use_intersects'] = False
+        gdir = self._new_gdir()
+        # the period is given with arguments
+        mbdf = gdir.get_ref_mb_data(y0=1980, y1=1989)
+        assert list(mbdf.index) == list(range(1980, 1990))
+        # a value set by the user is still used: one warning, when it is set
+        with pytest.warns(FutureWarning, match='is deprecated'):
+            cfg.PARAMS[k] = [1980, 1989]
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            mbdf = gdir.get_ref_mb_data()
+            assert list(mbdf.index) == list(range(1980, 1990))
+            # the arguments win
+            mbdf = gdir.get_ref_mb_data(y0=1985)
+            assert list(mbdf.index) == list(range(1985, 1990))
+
     def test_prepro_version_and_border(self):
         from oggm.utils._downloads import _prepro_border_or_default
         from oggm.workflow import _prepro_rgi_version_of

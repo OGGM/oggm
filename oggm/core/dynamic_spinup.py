@@ -372,6 +372,17 @@ def run_dynamic_spinup(gdir, settings_filesuffix='',
     if mb_model_class is None:
         mb_model_class = MonthlyTIModel
 
+    if store_model_evolution:
+        # the area and volume at the target year are read from the stored
+        # diagnostics
+        ovars = gdir.settings['store_diagnostic_variables']
+        missing = [v for v in ['area_min_h', 'volume'] if v not in ovars]
+        if missing:
+            raise InvalidParamsError(
+                'run_dynamic_spinup with store_model_evolution=True needs '
+                f'{missing} in store_diagnostic_variables (settings file '
+                'or cfg.PARAMS).')
+
     # handling of the observations here, there are two options matching area or
     # volume
     if minimise_for == 'area':
@@ -688,14 +699,6 @@ def run_dynamic_spinup(gdir, settings_filesuffix='',
                                            settings_filesuffix=settings_filesuffix,
                                            **kwargs)
         if store_model_evolution:
-            # check if we need to add the min_h variable (done inplace)
-            delete_area_min_h = False
-            ovars = gdir.settings['store_diagnostic_variables']
-            if 'area_min_h' not in ovars:
-                ovars += ['area_min_h']
-                gdir.settings['store_diagnostic_variables'] = ovars
-                delete_area_min_h = True
-
             ds = model_historical.run_until_and_store(
                 ye,
                 geom_path=geom_path,
@@ -712,12 +715,6 @@ def run_dynamic_spinup(gdir, settings_filesuffix='',
             if save_mb_model_state_filesuffix is not None:
                 model_historical.mb_model.save_to_file(
                     filesuffix=save_mb_model_state_filesuffix)
-
-            # now we delete the min_h variable again if it was not
-            # included before (inplace)
-            if delete_area_min_h:
-                ovars.remove('area_min_h')
-                gdir.settings['store_diagnostic_variables'] = ovars
 
             if type(ds) == tuple:
                 ds = ds[0]

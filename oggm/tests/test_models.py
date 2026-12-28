@@ -67,7 +67,8 @@ DOM_BORDER = 80
 # (e.g. the flowline diagnostics)
 F32_TOL = dict(rtol=1e-6, atol=1e-6)
 
-ALL_DIAGS = ['volume', 'volume_bsl', 'volume_bwl', 'area', 'length', 'mass',
+ALL_DIAGS = ['volume', 'volume_bsl', 'volume_bwl', 'area', 'area_min_h',
+             'length', 'mass',
              'calving', 'calving_rate', 'off_area', 'on_area', 'melt_off_glacier',
              'melt_on_glacier', 'snow_melt_on_glacier', 'firn_melt_on_glacier',
              'ice_melt_on_glacier', 'liq_prcp_off_glacier', 'liq_prcp_on_glacier',
@@ -10717,6 +10718,15 @@ class TestDynamicSpinup:
                     run_with_fixed_spinup.time.values[0])
             assert run_with_fixed_spinup.time.values[0] == 1979
 
+    def test_run_dynamic_spinup_needs_diagnostic_variables(self, hef_gdir):
+        # the area and volume at the target year are read from the stored
+        # diagnostics: the variables are not added silently
+        ovars = ['volume', 'area', 'length']
+        hef_gdir.settings['store_diagnostic_variables'] = ovars
+        with pytest.raises(InvalidParamsError, match='area_min_h'):
+            run_dynamic_spinup(hef_gdir)
+        assert hef_gdir.settings['store_diagnostic_variables'] == ovars
+
     @pytest.mark.slow
     @pytest.mark.skipif(not has_shapely2, reason="requires shapely2")
     def test_run_dynamic_spinup_start_yr_after_target_yr(self, hef_gdir):
@@ -12219,11 +12229,6 @@ class TestHydro:
         gdir.settings['store_diagnostic_variables'] = ALL_DIAGS
         # Needed for this to run
         gdir.settings['store_model_geometry'] = True
-
-        # need to add area min h if I want to merge two runs for compatibility
-        ovars = gdir.settings['store_diagnostic_variables']
-        ovars += ['area_min_h']
-        gdir.settings['store_diagnostic_variables'] = ovars
 
         init_present_time_glacier(gdir)
         tasks.run_with_hydro(gdir, run_task=tasks.run_dynamic_spinup,
