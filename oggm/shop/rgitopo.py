@@ -74,6 +74,7 @@ def init_glacier_directories_from_rgitopo(rgidf=None, dem_source=None,
         raise InvalidParamsError('`resolution` should be of `lr` or `hr`')
 
     if prepro_border is None:
+        # TODO: required in v1.8, like in init_glacier_directories
         prepro_border = cfg.PARAMS['border']
 
     gdirs = workflow.init_glacier_directories(rgidf, reset=reset, force=force,

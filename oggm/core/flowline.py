@@ -4007,7 +4007,10 @@ def decide_downstream_line_shape(gdir):
     """The bed shape of the downstream line, from gdir.settings.
 
     ``'auto'`` (the default) means ``'trapezoidal'`` for elevation band
-    flowlines and ``'parabola'`` for centerlines.
+    flowlines and ``'parabola'`` for centerlines. A directory which does
+    not say what its flowlines are (no ``flowline_type`` in its
+    diagnostics, e.g. custom flowlines) is handled like centerlines: set
+    ``downstream_line_shape`` explicitly there.
 
     Returns
     -------
