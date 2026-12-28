@@ -77,7 +77,7 @@ def _init_cfg(working_dir, params_file=None, round_smoothed_dem=True):
 
     # Params
     cfg.PARAMS['border'] = 70
-    cfg.PARAMS['prcp_fac'] = 1.75
+    cfg.PARAMS['prcp_fac_default'] = 1.75
     cfg.PARAMS['temp_melt'] = -1.75
     cfg.PARAMS['use_kcalving_for_inversion'] = True
     cfg.PARAMS['geodetic_mb_period'] = '2000-01-01_2010-01-01'
@@ -851,7 +851,7 @@ class TestGdirSettings:
         settings_informed_threestep['use_temp_bias_from_file'] = True
         settings_informed_threestep['use_winter_prcp_fac'] = True
         settings_informed_threestep['baseline_climate'] = 'W5E5'
-        settings_informed_threestep['prcp_fac'] = None
+        settings_informed_threestep['prcp_fac_default'] = None
 
         workflow.execute_entity_task(tasks.mb_calibration_from_geodetic_mb,
                                      gdirs,
@@ -1172,7 +1172,7 @@ class TestGdirObservations:
         settings_informed_threestep['use_temp_bias_from_file'] = True
         settings_informed_threestep['use_winter_prcp_fac'] = True
         settings_informed_threestep['baseline_climate'] = 'W5E5'
-        settings_informed_threestep['prcp_fac'] = None
+        settings_informed_threestep['prcp_fac_default'] = None
         assert 'ref_mb' not in gdir.observations
         workflow.execute_entity_task(tasks.mb_calibration_from_geodetic_mb,
                                      gdirs,

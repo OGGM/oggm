@@ -545,7 +545,7 @@ def other_glacier_cfg():
     cfg.initialize()
     cfg.PATHS['dem_file'] = get_demo_file('srtm_oetztal.tif')
     cfg.PATHS['climate_file'] = get_demo_file('histalp_merged_hef.nc')
-    cfg.PARAMS['prcp_fac'] = 2.5
+    cfg.PARAMS['prcp_fac_default'] = 2.5
     cfg.PARAMS['baseline_climate'] = 'CRU'
 
 
@@ -3322,7 +3322,7 @@ class TestMassBalanceModels:
         # save old precipitation/temperature time series
         prcp_old = mb_mod.prcp.copy()
         temp_old = mb_mod.temp.copy()
-        prcp_fac_old = cfg.PARAMS['prcp_fac']
+        prcp_fac_old = cfg.PARAMS['prcp_fac_default']
         temp_bias_old = 0
         # basic checks
         assert mb_mod.prcp_fac == prcp_fac_old
@@ -5457,8 +5457,11 @@ class TestMassBalanceModels:
         ref_vol = tasks.get_inversion_volume(gdir)
         sfx = '_inv_firn'
         ModelSettings(gdir, filesuffix=sfx, parent_filesuffix='')
+        # (the test glacier was inverted with sliding and an A far from the
+        # default: without sliding, A is outside of the default bounds)
         kwargs = dict(settings_filesuffix=sfx, observations_filesuffix=sfx,
-                      input_filesuffix=sfx, output_filesuffix=sfx)
+                      input_filesuffix=sfx, output_filesuffix=sfx,
+                      a_bounds=(0.1, 100))
 
         # without buckets there is no firn
         massbalance.apparent_mb_from_any_mb(
@@ -12670,7 +12673,7 @@ class TestMassRedis:
         cfg.PARAMS['baseline_climate'] = ''
         cfg.PARAMS['use_multiprocessing'] = False
         cfg.PARAMS['min_ice_thick_for_length'] = 5
-        cfg.PARAMS['prcp_fac'] = 2.5
+        cfg.PARAMS['prcp_fac_default'] = 2.5
 
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
@@ -12713,7 +12716,7 @@ class TestMassRedis:
         # RGI5 id not estimate is available and here we just use the first guess
         # as it is done in calibrate_inversion_from_consensus
         workflow.inversion_tasks(gdir, settings_filesuffix=settings_filesuffix,
-                                 glen_a=0.1 * cfg.PARAMS['inversion_glen_a'])
+                                 glen_a=0.1 * cfg.PARAMS['inversion_glen_a_default'])
         tasks.init_present_time_glacier(gdir,
                                         settings_filesuffix=settings_filesuffix)
 
@@ -12801,7 +12804,7 @@ def merged_hef_cfg(class_case_dir):
     # should this be resetting working_dir at teardown?
     cfg.PATHS['working_dir'] = class_case_dir
     cfg.PARAMS['border'] = 100
-    cfg.PARAMS['prcp_fac'] = 1.75
+    cfg.PARAMS['prcp_fac_default'] = 1.75
     cfg.PARAMS['temp_melt'] = -1.75
 
 

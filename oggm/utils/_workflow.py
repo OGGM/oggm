@@ -1802,8 +1802,8 @@ def glacier_statistics(gdir, settings_filesuffix='',
             if gdir.has_file('inversion_output'):
                 glen_a = gdir.settings['inversion_glen_a']
                 d['inversion_glen_a'] = glen_a
-                d['inversion_glen_a_factor'] = (glen_a /
-                                                cfg.PARAMS['inversion_glen_a'])
+                d['inversion_glen_a_factor'] = (
+                    glen_a / cfg.PARAMS['inversion_glen_a_default'])
         except BaseException:
             pass
 
@@ -2179,7 +2179,7 @@ def compile_fixed_geometry_mass_balance(gdirs, settings_filesuffix='',
     precipitation_factor: float
         multiply a factor to the precipitation time series
         default is None and means that the precipitation factor from the
-        calibration is applied which is cfg.PARAMS['prcp_fac']
+        calibration is applied which is cfg.PARAMS['prcp_fac_default']
     mb_model_class : MassBalanceModel, defaults to ``MonthlyTIModel``
         The MassBalanceModel class to use.
     """
@@ -2264,7 +2264,7 @@ def compile_ela(gdirs, settings_filesuffix='', filesuffix='',
     precipitation_factor: float
         multiply a factor to the precipitation time series
         default is None and means that the precipitation factor from the
-        calibration is applied which is cfg.PARAMS['prcp_fac']
+        calibration is applied which is cfg.PARAMS['prcp_fac_default']
     mb_model_class : MassBalanceModel class
         the MassBalanceModel class to use, default is MonthlyTIModel
     """
@@ -7739,6 +7739,11 @@ class ModelSettings(YAMLFileObject):
                 return self._get_build_param(key)
 
         # We try to get the parameter from the parent
+        if self.is_root and key in cfg.DEPRECATED_PARAM_NAMES:
+            # the result of a task and not a parameter: there is no value
+            # before the task has run (reading it from cfg.PARAMS would give
+            # the default, which has another name now)
+            raise KeyError(f"Key '{key}' not found!")
         if self.is_root and key in cfg.DEPRECATED_PARAMS:
             # no longer a parameter: there is a value only if the user has
             # set it (reading it from cfg.PARAMS would give a warning and

@@ -47,7 +47,7 @@ class TestSouthGlacier:
         cfg.PATHS['working_dir'] = self.testdir
         cfg.PATHS['dem_file'] = get_demo_file('dem_SouthGlacier.tif')
         cfg.PARAMS['border'] = 10
-        cfg.PARAMS['prcp_fac'] = 2.5
+        cfg.PARAMS['prcp_fac_default'] = 2.5
         cfg.PARAMS['baseline_climate'] = 'CRU'
 
         self.tf = get_demo_file('cru_ts4.01.1901.2016.SouthGlacier.tmp.dat.nc')
@@ -341,8 +341,8 @@ class TestSouthGlacier:
         # Inversion tasks
         execute_entity_task(tasks.prepare_for_inversion, gdirs)
 
-        glen_a = cfg.PARAMS['inversion_glen_a']
-        fs = cfg.PARAMS['inversion_fs']
+        glen_a = cfg.PARAMS['inversion_glen_a_default']
+        fs = cfg.PARAMS['inversion_fs_default']
 
         def to_optimize(x):
             tasks.mass_conservation_inversion(gdir,
@@ -464,7 +464,7 @@ class TestCoxeGlacier:
         cfg.PATHS['working_dir'] = self.testdir
         cfg.PARAMS['use_kcalving_for_inversion'] = True
         cfg.PARAMS['use_kcalving_for_run'] = True
-        cfg.PARAMS['prcp_fac'] = 2.5
+        cfg.PARAMS['prcp_fac_default'] = 2.5
         cfg.PARAMS['baseline_climate'] = 'CRU'
         cfg.PARAMS['evolution_model'] = 'FluxBased'
 

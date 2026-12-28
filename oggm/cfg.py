@@ -120,6 +120,11 @@ class ParamsLoggingDict(ResettingOrderedDict):
                 "The parameter `{}` was renamed to `{}`: please update your "
                 "parameter file or script.".format(key,
                                                    self.renamed_params[key]))
+        if key in DEPRECATED_PARAM_NAMES:
+            # still accepted under the old name
+            warnings.warn(_deprecated_param_name_msg(key), FutureWarning,
+                          stacklevel=2)
+            key = DEPRECATED_PARAM_NAMES[key]
         if key in DEPRECATED_PARAMS and self.do_log:
             warnings.warn(_deprecated_param_msg(key), FutureWarning,
                           stacklevel=2)
@@ -135,13 +140,18 @@ class ParamsLoggingDict(ResettingOrderedDict):
             warnings.warn(_deprecated_param_msg(key), FutureWarning,
                           stacklevel=2)
             return DEPRECATED_PARAMS[key][0]
+        if key in DEPRECATED_PARAM_NAMES:
+            warnings.warn(_deprecated_param_name_msg(key), FutureWarning,
+                          stacklevel=2)
+            return self[DEPRECATED_PARAM_NAMES[key]]
         raise KeyError(key)
 
     def _log_param_change(self, key, value):
 
         prev = self.get(key)
         if prev is None:
-            if key not in ['prcp_fac'] and key not in DEPRECATED_PARAMS:
+            if (key not in ['prcp_fac_default'] and
+                    key not in DEPRECATED_PARAMS):
                 log.workflow('WARNING: adding an unknown parameter '
                              '`{}`:`{}` to PARAMS.'.format(key, value))
             return
@@ -186,6 +196,29 @@ DEPRECATED_PARAMS = {
         "version of the preprocessed directories from the glacier ids, "
         "and a glacier directory knows its version: `gdir.rgi_version`."),
 }
+
+
+# Parameters with a new name: {old_name: new_name}. The old name is still
+# accepted in PARAMS and in parameter files, with a FutureWarning. To be
+# removed in OGGM v1.8.
+DEPRECATED_PARAM_NAMES = {
+    # The default (or first guess) of something which a task computes for
+    # each glacier. The name without `_default` is the result of the task in
+    # the settings of a glacier directory (`gdir.settings['melt_f']`), and
+    # not a parameter.
+    'melt_f': 'melt_f_default',
+    'prcp_fac': 'prcp_fac_default',
+    'inversion_glen_a': 'inversion_glen_a_default',
+    'inversion_fs': 'inversion_fs_default',
+}
+
+
+def _deprecated_param_name_msg(key):
+    new = DEPRECATED_PARAM_NAMES[key]
+    return (f"The parameter `{key}` was renamed to `{new}`: the old name is "
+            f"deprecated and will be removed in OGGM v1.8. `{key}` is now "
+            f"only the value which a task computed for a glacier "
+            f"(gdir.settings['{key}']).")
 
 
 def _deprecated_param_msg(key):
@@ -292,9 +325,11 @@ FREE_PARAMS = frozenset([
     # for the calibration on WGMS data, nothing computed later depends on
     # it)
     'hydro_month_nh', 'hydro_month_sh',
-    # defaults or first guesses which a task replaces by its result, written
-    # to the settings file under the same name
-    'melt_f', 'prcp_fac', 'inversion_glen_a', 'inversion_fs',
+    # defaults or first guesses of the parameters which a task computes for
+    # each glacier. The result is written to the settings file under the
+    # name without `_default`, which is not a parameter
+    'melt_f_default', 'prcp_fac_default', 'inversion_glen_a_default',
+    'inversion_fs_default',
 ])
 # The glacier intersects, set with the deprecated set_intersects_db (they are
 # now an argument of init_glacier_directories). This is a dataframe and
@@ -586,6 +621,13 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
         for k, v in params.items():
             cp[k] = v
 
+    # Parameters given with their old name in a user file or in `params`
+    for k, new_k in DEPRECATED_PARAM_NAMES.items():
+        if k in cp:
+            warnings.warn(_deprecated_param_name_msg(k), FutureWarning,
+                          stacklevel=2)
+            cp[new_k] = cp.pop(k)
+
     # Paths
     PATHS['working_dir'] = cp['working_dir']
     PATHS['dem_file'] = cp['dem_file']
@@ -718,9 +760,9 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
 
     # Precip factor can be none
     try:
-        PARAMS['prcp_fac'] = cp.as_float('prcp_fac')
+        PARAMS['prcp_fac_default'] = cp.as_float('prcp_fac_default')
     except ValueError:
-        PARAMS['prcp_fac'] = None
+        PARAMS['prcp_fac_default'] = None
 
     # This also
     try:
@@ -760,7 +802,7 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
            'store_diagnostic_variables', 'store_fl_diagnostic_variables',
            'geodetic_mb_period', 'store_fl_diagnostics', 'use_mb_profiles',
            'mb_series_cache_size',
-           'prcp_fac', 'downstream_line_shape', 'keep_multipolygon_outlines',
+           'prcp_fac_default', 'downstream_line_shape', 'keep_multipolygon_outlines',
            'temp_use_lapserates_clim', 'use_local_prcp_factors',
            'use_local_melt_f_factors']
     for k in ltr:

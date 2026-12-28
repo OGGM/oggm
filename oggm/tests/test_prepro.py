@@ -146,7 +146,7 @@ class TestPreproHelpers:
         cfg.PATHS["climate_file"] = get_demo_file("histalp_merged_hef.nc")
         cfg.PARAMS["baseline_climate"] = ""
         cfg.PARAMS["border"] = 10
-        cfg.PARAMS["prcp_fac"] = 2.5
+        cfg.PARAMS["prcp_fac_default"] = 2.5
 
     def test_hef_entity(self, hef_entity):
         assert isinstance(hef_entity, pd.Series)
@@ -1047,7 +1047,7 @@ class TestElevationBandFlowlines:
         cfg.PARAMS['border'] = 10
         cfg.PATHS['climate_file'] = get_demo_file('histalp_merged_hef.nc')
         cfg.PARAMS['baseline_climate'] = ''
-        cfg.PARAMS['prcp_fac'] = 2.5
+        cfg.PARAMS['prcp_fac_default'] = 2.5
 
     def _hef_elev_band(self, testdir, entity):
         gdir = _hef_region_gdir(testdir, entity)
@@ -1396,7 +1396,7 @@ class TestClimate:
         cfg.PARAMS['temp_bias_max'] = 10
         cfg.PARAMS['prcp_fac_min'] = 0.1
         cfg.PARAMS['prcp_fac_max'] = 5
-        cfg.PARAMS['prcp_fac'] = 2.5
+        cfg.PARAMS['prcp_fac_default'] = 2.5
 
     def clean_dir(self):
         utils.mkdir(self.testdir, reset=True)
@@ -1640,8 +1640,20 @@ class TestClimate:
         pdf = gdir.read_settings(['temp_bias', 'melt_f', 'prcp_fac'],
                                  filesuffix='_default')
         assert pdf['temp_bias'] == 0
-        assert pdf['melt_f'] != cfg.PARAMS['melt_f']
-        assert pdf['prcp_fac'] == cfg.PARAMS['prcp_fac']
+        assert pdf['melt_f'] != cfg.PARAMS['melt_f_default']
+        assert pdf['prcp_fac'] == cfg.PARAMS['prcp_fac_default']
+
+        # A second calibration with the same settings starts from the
+        # defaults, not from the result of the first one
+        reset_observation_file(gdir)
+        df = mb_calibration_from_scalar_mb(gdir,
+                                           settings_filesuffix='_default',
+                                           ref_mb=ref_mb,
+                                           ref_mb_period=ref_mb_period,
+                                           calibrate_param1='temp_bias',
+                                           write_to_gdir=False)
+        assert df['melt_f'] == cfg.PARAMS['melt_f_default']
+        assert df['temp_bias'] != 0
 
         # Let's calibrate on temp_bias
         reset_observation_file(gdir)
@@ -1664,8 +1676,8 @@ class TestClimate:
         pdf = gdir.read_settings(['temp_bias', 'melt_f', 'prcp_fac'],
                                  filesuffix='_temp_bias')
         assert pdf['temp_bias'] != 0
-        assert pdf['melt_f'] == cfg.PARAMS['melt_f']
-        assert pdf['prcp_fac'] == cfg.PARAMS['prcp_fac']
+        assert pdf['melt_f'] == cfg.PARAMS['melt_f_default']
+        assert pdf['prcp_fac'] == cfg.PARAMS['prcp_fac_default']
 
         # Let's calibrate on precip
         reset_observation_file(gdir)
@@ -1688,8 +1700,8 @@ class TestClimate:
         pdf = gdir.read_settings(['temp_bias', 'melt_f', 'prcp_fac'],
                                  filesuffix='_prcp_fac')
         assert pdf['temp_bias'] == 0
-        assert pdf['melt_f'] == cfg.PARAMS['melt_f']
-        assert pdf['prcp_fac'] != cfg.PARAMS['prcp_fac']
+        assert pdf['melt_f'] == cfg.PARAMS['melt_f_default']
+        assert pdf['prcp_fac'] != cfg.PARAMS['prcp_fac_default']
 
         # mbdf[['ref_mb', 'melt_mb', 'temp_mb', 'prcp_mb']].plot()
         # plt.show()
@@ -1722,9 +1734,9 @@ class TestClimate:
         pdf = gdir.read_settings(['temp_bias', 'melt_f', 'prcp_fac'],
                                  filesuffix='_large_mb')
         assert pdf['temp_bias'] < 0
-        assert pdf['melt_f'] != cfg.PARAMS['melt_f']
+        assert pdf['melt_f'] != cfg.PARAMS['melt_f_default']
         assert pdf['melt_f'] == cfg.PARAMS['melt_f_min']
-        assert pdf['prcp_fac'] == cfg.PARAMS['prcp_fac']
+        assert pdf['prcp_fac'] == cfg.PARAMS['prcp_fac_default']
 
         # Very negative
         ref_mb = -10000
@@ -1753,9 +1765,9 @@ class TestClimate:
         pdf = gdir.read_settings(['temp_bias', 'melt_f', 'prcp_fac'],
                                  filesuffix='_small_mb')
         assert pdf['temp_bias'] > 0
-        assert pdf['melt_f'] != cfg.PARAMS['melt_f']
+        assert pdf['melt_f'] != cfg.PARAMS['melt_f_default']
         assert pdf['melt_f'] == cfg.PARAMS['melt_f_max']
-        assert pdf['prcp_fac'] == cfg.PARAMS['prcp_fac']
+        assert pdf['prcp_fac'] == cfg.PARAMS['prcp_fac_default']
 
         # Try with prcp_fac as variable 1
         # Very positive
@@ -1787,8 +1799,8 @@ class TestClimate:
         pdf = gdir.read_settings(['temp_bias', 'melt_f', 'prcp_fac'],
                                  filesuffix='_very_large')
         assert pdf['temp_bias'] < 0
-        assert pdf['melt_f'] == cfg.PARAMS['melt_f']
-        assert pdf['prcp_fac'] > cfg.PARAMS['prcp_fac']
+        assert pdf['melt_f'] == cfg.PARAMS['melt_f_default']
+        assert pdf['prcp_fac'] > cfg.PARAMS['prcp_fac_default']
 
         # Very negative
         ref_mb = -10000
@@ -1819,8 +1831,8 @@ class TestClimate:
         pdf = gdir.read_settings(['temp_bias', 'melt_f', 'prcp_fac'],
                                  filesuffix='_very_small')
         assert pdf['temp_bias'] > 0
-        assert pdf['melt_f'] == cfg.PARAMS['melt_f']
-        assert pdf['prcp_fac'] < cfg.PARAMS['prcp_fac']
+        assert pdf['melt_f'] == cfg.PARAMS['melt_f_default']
+        assert pdf['prcp_fac'] < cfg.PARAMS['prcp_fac_default']
 
         # Extremely negative
         ref_mb = -20000
@@ -1861,7 +1873,7 @@ class TestClimate:
         pdf = gdir.read_settings(['temp_bias', 'melt_f', 'prcp_fac'],
                                  filesuffix='_extreme_small')
         assert pdf['temp_bias'] == cfg.PARAMS['temp_bias_max']
-        assert pdf['melt_f'] > cfg.PARAMS['melt_f']
+        assert pdf['melt_f'] > cfg.PARAMS['melt_f_default']
         assert pdf['prcp_fac'] == cfg.PARAMS['prcp_fac_min']
 
         # Unmatchable positive
@@ -1926,7 +1938,7 @@ class TestClimate:
                                   'temp_bias_min', 'prcp_fac_max'],
                                  filesuffix='_extreme_large')
         assert pdf['temp_bias'] == pdf['temp_bias_min']
-        assert pdf['melt_f'] < cfg.PARAMS['melt_f']
+        assert pdf['melt_f'] < cfg.PARAMS['melt_f_default']
         assert pdf['prcp_fac'] == pdf['prcp_fac_max']
 
         # Test perturbate
@@ -1949,7 +1961,7 @@ class TestClimate:
         pdf_out = gdir.read_settings(['temp_bias', 'melt_f', 'prcp_fac'],
                                      filesuffix=output_filesuffix)
         assert pdf_out['temp_bias'] == pdf_in['temp_bias']
-        assert pdf_out['melt_f'] < cfg.PARAMS['melt_f']
+        assert pdf_out['melt_f'] < cfg.PARAMS['melt_f_default']
         assert pdf_out['prcp_fac'] == pdf_in['prcp_fac']
 
         # Test custom ref_mb_period, e.g. useful for using hydro years
@@ -2487,7 +2499,7 @@ class TestInversion:
         cfg.PATHS['climate_file'] = get_demo_file('histalp_merged_hef.nc')
         cfg.PARAMS['baseline_climate'] = ''
         cfg.PARAMS['border'] = 10
-        cfg.PARAMS['prcp_fac'] = 2.5
+        cfg.PARAMS['prcp_fac_default'] = 2.5
 
     def _hef_inversion_ready(self, testdir, entity, downstream=False):
         """Get widths, optional downstream, custom climate, and WGMS-calibrated MB."""
@@ -2618,13 +2630,13 @@ class TestInversion:
         # Make it fail
         with pytest.raises(ValueError):
             a = (0.1, 3)
-            gdir.settings['inversion_glen_a'] = cfg.PARAMS['inversion_glen_a']
+            gdir.settings['inversion_glen_a'] = cfg.PARAMS['inversion_glen_a_default']
             workflow.calibrate_inversion_from_ref_table(gdir,
                                                         ref_table=ref_table,
                                                         a_bounds=a)
 
         a = (0.1, 5)
-        gdir.settings['inversion_glen_a'] = cfg.PARAMS['inversion_glen_a']
+        gdir.settings['inversion_glen_a'] = cfg.PARAMS['inversion_glen_a_default']
         df = workflow.calibrate_inversion_from_ref_table(gdir,
                                                          ref_table=ref_table,
                                                          a_bounds=a,
@@ -2633,7 +2645,7 @@ class TestInversion:
 
         # With fs it can work
         a = (0.1, 3)
-        gdir.settings['inversion_glen_a'] = cfg.PARAMS['inversion_glen_a']
+        gdir.settings['inversion_glen_a'] = cfg.PARAMS['inversion_glen_a_default']
         df = workflow.calibrate_inversion_from_ref_table(gdir,
                                                          overwrite_observations=True,
                                                          ref_table=ref_table,
@@ -2661,7 +2673,7 @@ class TestInversion:
         df = pd.read_parquet(utils.file_downloader(dl_path))
 
         # Works with Series
-        gdir.settings['inversion_glen_a'] = cfg.PARAMS['inversion_glen_a']
+        gdir.settings['inversion_glen_a'] = cfg.PARAMS['inversion_glen_a_default']
         out = workflow.calibrate_inversion_from_volume(
             gdir, ref_volume_m3=df['vol_itmix_m3'])
 
@@ -2672,7 +2684,7 @@ class TestInversion:
         assert out['fs'] == 0
 
         # Works with float
-        gdir.settings['inversion_glen_a'] = cfg.PARAMS['inversion_glen_a']
+        gdir.settings['inversion_glen_a'] = cfg.PARAMS['inversion_glen_a_default']
         out = workflow.calibrate_inversion_from_volume(
             gdir, ref_volume_m3=df.vol_itmix_m3)
 
@@ -2683,7 +2695,7 @@ class TestInversion:
 
         # test user provided volume is working
         delta_volume_m3 = 50000000
-        gdir.settings['inversion_glen_a'] = cfg.PARAMS['inversion_glen_a']
+        gdir.settings['inversion_glen_a'] = cfg.PARAMS['inversion_glen_a_default']
         user_provided_volume_m3 = df.vol_itmix_m3 - delta_volume_m3
         out = workflow.calibrate_inversion_from_volume(
               gdir,
@@ -2696,7 +2708,7 @@ class TestInversion:
 
         # test using observation from file
         glen_a_target = gdir.settings['inversion_glen_a']
-        gdir.settings['inversion_glen_a'] = cfg.PARAMS['inversion_glen_a']
+        gdir.settings['inversion_glen_a'] = cfg.PARAMS['inversion_glen_a_default']
         assert glen_a_target != gdir.settings['inversion_glen_a']
         out = workflow.calibrate_inversion_from_volume(
             gdir, overwrite_observations=False,
@@ -2718,7 +2730,7 @@ class TestInversion:
                 gdir, overwrite_observations=False, ref_volume_m3=2,
                 apply_fs_on_mismatch=True, )
 
-        gdir.settings['inversion_glen_a'] = cfg.PARAMS['inversion_glen_a']
+        gdir.settings['inversion_glen_a'] = cfg.PARAMS['inversion_glen_a_default']
         out = workflow.calibrate_inversion_from_volume(
             gdir, overwrite_observations=False,
             ref_volume_m3=gdir.observations['ref_volume_m3']['value'],
@@ -2731,7 +2743,7 @@ class TestInversion:
 
         gdir = self._hef_inversion_ready(self.testdir, hef_entity,
                                          downstream=True)
-        def_a = cfg.PARAMS['inversion_glen_a']
+        def_a = cfg.PARAMS['inversion_glen_a_default']
         fs_max = workflow.FALLBACK_INVERSION_FS
         a_bounds = (0.1, 10)
 
@@ -3044,8 +3056,8 @@ class TestInversion:
         ref_v = 0.573 * 1e9
 
         def to_optimize(x):
-            glen_a = cfg.PARAMS['inversion_glen_a'] * x[0]
-            fs = cfg.PARAMS['inversion_fs'] * x[1]
+            glen_a = cfg.PARAMS['inversion_glen_a_default'] * x[0]
+            fs = cfg.PARAMS['inversion_fs_default'] * x[1]
             v = inversion.mass_conservation_inversion(gdir, fs=fs,
                                                          glen_a=glen_a)
             return (v - ref_v)**2
@@ -3053,8 +3065,8 @@ class TestInversion:
         out = optimization.minimize(to_optimize, [1, 1],
                                     bounds=((0.01, 10), (0.01, 10)),
                                     tol=1e-1)['x']
-        glen_a = cfg.PARAMS['inversion_glen_a'] * out[0]
-        fs = cfg.PARAMS['inversion_fs'] * out[1]
+        glen_a = cfg.PARAMS['inversion_glen_a_default'] * out[0]
+        fs = cfg.PARAMS['inversion_fs_default'] * out[1]
         v = inversion.mass_conservation_inversion(gdir, fs=fs,
                                                      glen_a=glen_a,
                                                      write=True)
@@ -3090,7 +3102,7 @@ class TestInversion:
         ref_v = 0.573 * 1e9
 
         def to_optimize(x):
-            glen_a = cfg.PARAMS['inversion_glen_a'] * x[0]
+            glen_a = cfg.PARAMS['inversion_glen_a_default'] * x[0]
             fs = 0.
             v = inversion.mass_conservation_inversion(gdir, fs=fs,
                                                          glen_a=glen_a)
@@ -3104,7 +3116,7 @@ class TestInversion:
         assert out[0] > 0.1
         assert out[0] < 10
 
-        glen_a = cfg.PARAMS['inversion_glen_a'] * out[0]
+        glen_a = cfg.PARAMS['inversion_glen_a_default'] * out[0]
         fs = 0.
         v = inversion.mass_conservation_inversion(gdir, fs=fs,
                                                      glen_a=glen_a,
@@ -3192,7 +3204,7 @@ class TestCoxeCalving:
         cfg.PATHS['dem_file'] = get_demo_file('dem_RGI50-01.10299.tif')
         cfg.PATHS['working_dir'] = self.testdir
         cfg.PARAMS['border'] = 40
-        cfg.PARAMS['prcp_fac'] = 2.5
+        cfg.PARAMS['prcp_fac_default'] = 2.5
 
     def _coxe_prepro(self, testdir):
         """Full centerline pipeline, dummy CRU, geodetic MB."""
@@ -3308,7 +3320,7 @@ class TestGrindelInvert:
         cfg.initialize()
         cfg.PARAMS['use_multiple_flowlines'] = False
         cfg.PARAMS['use_tar_shapefiles'] = False
-        cfg.PARAMS['prcp_fac'] = 2.5
+        cfg.PARAMS['prcp_fac_default'] = 2.5
         # self.clean_dir()
 
     def clean_dir(self):
@@ -3338,7 +3350,7 @@ class TestGrindelInvert:
     def test_ideal_glacier(self):
 
         # we are making a
-        glen_a = cfg.PARAMS['inversion_glen_a'] * 1
+        glen_a = cfg.PARAMS['inversion_glen_a_default'] * 1
         from oggm.core import flowline
 
         gdir = utils.GlacierDirectory(self.rgin, base_dir=self.testdir)
@@ -3429,7 +3441,7 @@ class TestGCMClimate:
         cfg.PATHS['working_dir'] = self.testdir
         cfg.PATHS['climate_file'] = ''
         cfg.PARAMS['border'] = 10
-        cfg.PARAMS['prcp_fac'] = 2.5
+        cfg.PARAMS['prcp_fac_default'] = 2.5
         cfg.PARAMS['baseline_climate'] = 'CRU'
 
     def _check_lmr_climate(self, gdir, fs):

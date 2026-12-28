@@ -6699,7 +6699,7 @@ def mb_calibration_to_rmsd(gdir, *,
             'melt_f', 'temp_bias', 'prcp_fac'. Defaults to ('melt_f',)
     melt_f: float
         the default value to use as melt factor (or the starting value when
-        optimizing MB). Defaults to gdir.settings['melt_f'].
+        optimizing MB). Defaults to gdir.settings['melt_f_default'].
     melt_f_min: float
         the minimum accepted value for the melt factor during optimisation.
         Defaults to gdir.settings['melt_f_min'].
@@ -6767,13 +6767,12 @@ def mb_calibration_to_rmsd(gdir, *,
 
     # Ok, regardless on how we want to calibrate, we start with defaults
     if melt_f is None:
-        melt_f = gdir.settings['melt_f']
+        melt_f = gdir.settings['melt_f_default']
 
     if prcp_fac is None:
-        if gdir.settings['prcp_fac'] is None:
+        prcp_fac = gdir.settings['prcp_fac_default']
+        if prcp_fac is None:
             prcp_fac = decide_winter_precip_factor(gdir)
-        else:
-            prcp_fac = gdir.settings['prcp_fac']
 
     if temp_bias is None:
         temp_bias = 0
@@ -7113,10 +7112,9 @@ def mb_calibration_from_geodetic_mb(gdir, *,
         temp_bias = sel_df['median_temp_bias_w_err_grouped']
         assert np.isfinite(temp_bias), 'Temp bias not finite?'
 
-        if gdir.settings['prcp_fac'] is not None:
-            # A preset prcp_fac replaces the winter precipitation heuristic
-            prcp_fac = gdir.settings['prcp_fac']
-        else:
+        # A preset prcp_fac replaces the winter precipitation heuristic
+        prcp_fac = gdir.settings['prcp_fac_default']
+        if prcp_fac is None:
             prcp_fac = decide_winter_precip_factor(gdir)
 
         # Some magic heuristics - we just decide to calibrate
@@ -7356,7 +7354,7 @@ def mb_calibration_from_scalar_mb(gdir, *,
         error.
     melt_f: float
         the default value to use as melt factor (or the starting value when
-        optimizing MB). Defaults to gdir.settings['melt_f'].
+        optimizing MB). Defaults to gdir.settings['melt_f_default'].
     melt_f_min: float
         the minimum accepted value for the melt factor during optimisation.
         Defaults to gdir.settings['melt_f_min'].
@@ -7499,13 +7497,12 @@ def mb_calibration_from_scalar_mb(gdir, *,
 
     # Ok, regardless on how we want to calibrate, we start with defaults
     if melt_f is None:
-        melt_f = gdir.settings['melt_f']
+        melt_f = gdir.settings['melt_f_default']
 
     if prcp_fac is None:
-        if gdir.settings['prcp_fac'] is None:
+        prcp_fac = gdir.settings['prcp_fac_default']
+        if prcp_fac is None:
             prcp_fac = decide_winter_precip_factor(gdir)
-        else:
-            prcp_fac = gdir.settings['prcp_fac']
 
     if temp_bias is None:
         try:

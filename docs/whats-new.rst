@@ -779,6 +779,42 @@ Bug fixes
 Breaking changes
 ~~~~~~~~~~~~~~~~
 
+- The parameters ``melt_f``, ``prcp_fac``, ``inversion_glen_a`` and
+  ``inversion_fs`` are renamed to ``melt_f_default``, ``prcp_fac_default``,
+  ``inversion_glen_a_default`` and ``inversion_fs_default`` (:issue:`2097`).
+  The same name was used for two things: the default or first guess in
+  ``cfg.PARAMS``, and what a task computed for a glacier, in the settings
+  of its directory (``gdir.settings['melt_f']``). The names without
+  ``_default`` are now only the latter. The old names still work in
+  ``cfg.PARAMS`` and in parameter files until v1.8, with a
+  ``FutureWarning``: they set and return the new parameters. The files of
+  existing glacier directories do not change. What changes besides the
+  names:
+
+  - Before the task has run, ``gdir.settings['melt_f']`` (and the three
+    others) raises a ``KeyError``. It used to return the default.
+  - The mass balance calibration starts from ``melt_f_default`` and
+    ``prcp_fac_default``, also when the glacier directory was calibrated
+    before. It used to start from the result of the previous calibration,
+    so that the same call could give different results. To calibrate
+    another parameter and keep a calibrated melt factor, pass it:
+    ``mb_calibration_from_scalar_mb(gdir, melt_f=gdir.settings['melt_f'],
+    calibrate_param1='temp_bias', overwrite_gdir=True, ...)``.
+  - The A factor of ``calibrate_inversion_from_ref_table`` and
+    ``calibrate_inversion_from_volume`` (``a_bounds``, ``glen_a_factor``)
+    is relative to ``inversion_glen_a_default``, also when an inversion
+    was done before. It used to be relative to the A of that inversion.
+    The inversion tasks themselves are unchanged: without ``glen_a`` and
+    ``fs`` they use the values of the last inversion of the glacier, and
+    the defaults if there is none.
+  - To preset the precipitation factor of a calibration in a settings
+    file, set ``prcp_fac_default`` there. Setting ``prcp_fac`` no longer
+    has an effect on the calibration, and gives no warning.
+  - Runs with ``use_inversion_params_for_run`` on a glacier without
+    inversion use ``glen_a`` and ``fs``. They used the defaults of the
+    inversion before (the same values unless you changed them).
+
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - A glacier directory now remembers the parameters it was built with, and
   OGGM raises an error instead of silently continuing with other values
   (:issue:`2018`). See :ref:`parameters` for the details. This applies to
