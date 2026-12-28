@@ -10722,10 +10722,13 @@ class TestDynamicSpinup:
         # the area and volume at the target year are read from the stored
         # diagnostics: the variables are not added silently
         ovars = ['volume', 'area', 'length']
-        hef_gdir.settings['store_diagnostic_variables'] = ovars
+        # not in hef_gdir.settings: the directory is shared by the tests of
+        # this class, while cfg.PARAMS is restored after each test
+        cfg.PARAMS['store_diagnostic_variables'] = list(ovars)
         with pytest.raises(InvalidParamsError, match='area_min_h'):
             run_dynamic_spinup(hef_gdir)
-        assert hef_gdir.settings['store_diagnostic_variables'] == ovars
+        assert cfg.PARAMS['store_diagnostic_variables'] == ovars
+        assert 'store_diagnostic_variables' not in hef_gdir.settings.data
 
     @pytest.mark.slow
     @pytest.mark.skipif(not has_shapely2, reason="requires shapely2")
@@ -11838,6 +11841,16 @@ class TestDynamicSpinup:
 @pytest.mark.usefixtures('with_class_wd')
 @pytest.mark.test_env("models_dynamics")
 class TestHydro:
+
+    def test_hydro_needs_mass(self, hef_gdir):
+        # the check is done before the run
+        def run_task(*args, **kwargs):
+            raise AssertionError('the run should not start')
+
+        cfg.PARAMS['store_model_geometry'] = True
+        cfg.PARAMS['store_diagnostic_variables'] = ['volume', 'area']
+        with pytest.raises(InvalidParamsError, match="'mass'"):
+            tasks.run_with_hydro(hef_gdir, run_task=run_task)
 
     @pytest.mark.slow
     @pytest.mark.parametrize('store_monthly_hydro', [False, True], ids=['annual', 'monthly'])

@@ -2200,6 +2200,21 @@ class TestParamsFollowUps:
             # the arguments win
             mbdf = gdir.get_ref_mb_data(y0=1985)
             assert list(mbdf.index) == list(range(1985, 1990))
+            # and it is forgotten by the next initialisation
+            cfg.initialize()
+        assert cfg.deprecated_param(k) is None
+        # same with a value given to the initialisation
+        with pytest.warns(FutureWarning, match='is deprecated'):
+            cfg.initialize(params={k: [1980, 1989]})
+        assert cfg.deprecated_param(k) == [1980, 1989]
+        # or in a parameter file
+        cfg.initialize()
+        path = os.path.join(self.testdir, 'params.cfg')
+        with open(path, 'w') as f:
+            f.write(f'{k} = 1980, 1989\n')
+        with pytest.warns(FutureWarning, match='is deprecated'):
+            cfg.initialize(file=path)
+        assert cfg.deprecated_param(k) == [1980, 1989]
 
     def test_prepro_version_and_border(self):
         from oggm.utils._downloads import _prepro_border_or_default

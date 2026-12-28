@@ -187,8 +187,8 @@ DEPRECATED_PARAMS = {
         "and a glacier directory knows its version: `gdir.rgi_version`."),
     'ref_mb_valid_window': (
         [0, 0],
-        "Use the `y0` and `y1` arguments of `gdir.get_ref_mb_data` and "
-        "`get_ref_mb_glaciers` instead."),
+        "Use the `y0` and `y1` arguments of `gdir.get_ref_mb_data`, "
+        "`get_ref_mb_glaciers` and `mb_calibration_from_wgms_mb` instead."),
 }
 
 
@@ -698,12 +698,6 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
     PARAMS['hydro_month_sh'] = cp.as_int('hydro_month_sh')
     PARAMS['geodetic_mb_period'] = cp['geodetic_mb_period']
 
-    # deprecated: only there if the user's file has it
-    k = 'ref_mb_valid_window'
-    if k in cp:
-        PARAMS.do_log = True
-        PARAMS[k] = [int(vk) for vk in cp.as_list(k)]
-        PARAMS.do_log = False
     k = 'free_board_marine_terminating'
     PARAMS[k] = [float(vk) for vk in cp.as_list(k)]
     k = 'store_diagnostic_variables'
@@ -744,6 +738,9 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
     PARAMS.do_log = True
     if 'rgi_version' in cp:
         PARAMS['rgi_version'] = str(cp['rgi_version'])
+    k = 'ref_mb_valid_window'
+    if k in cp:
+        PARAMS[k] = [int(vk) for vk in cp.as_list(k)]
     PARAMS.do_log = False
 
     # Delete non-floats
