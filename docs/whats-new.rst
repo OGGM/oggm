@@ -787,6 +787,22 @@ Breaking changes
   ``cfg.PARAMS['check_settings_against_params'] = False`` switches the
   recording and the checks off.
   By `Fabien Maussion <https://github.com/fmaussion>`_
+- ``cfg.PARAMS['rgi_version']`` is deprecated and will be removed in v1.8
+  (:issue:`2091`, :pull:`2094`). The RGI version is a property of the
+  glacier outlines and not a parameter. ``init_glacier_directories`` now finds the version
+  of the preprocessed directories from the glacier ids. The
+  functions which fetch RGI data (e.g. ``get_rgi_region_file``)
+  give a ``FutureWarning`` and use ``'62'`` when called without a version:
+  the version will be required in v1.8.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
+- ``prepro_border`` no longer defaults silently to
+  ``cfg.PARAMS['border']`` (:issue:`2091`, :pull:`2094`).
+  ``cfg.PARAMS['border']`` is the border of the glacier directories you build yourself, and
+  ``prepro_border`` the one of the preprocessed directories you start
+  from. ``init_glacier_directories(..., from_prepro_level=...)`` without
+  ``prepro_border`` gives a ``FutureWarning`` and still uses
+  ``cfg.PARAMS['border']``: the argument will be required in v1.8.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - The default map projection of the glacier directories
   (``cfg.PARAMS['map_proj']``) is now ``'utm'`` instead of ``'tmerc'``.
   This is what the preprocessed directories have been using for a while.

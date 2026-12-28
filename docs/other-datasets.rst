@@ -20,8 +20,8 @@ and type:
 
     from oggm import cfg, utils
     cfg.initialize()
-    utils.get_rgi_intersects_dir()
-    utils.get_rgi_dir()
+    utils.get_rgi_intersects_dir(version='62')
+    utils.get_rgi_dir(version='62')
 
 The RGI folders should now contain the glacier outlines in the
 `shapefile format <https://en.wikipedia.org/wiki/Shapefile>`_, a format widely

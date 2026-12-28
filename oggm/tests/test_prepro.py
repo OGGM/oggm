@@ -2431,7 +2431,7 @@ class TestClimate:
         gdir = oggm.GlacierDirectory(entity, base_dir=self.testdir,
                                      intersects=_oetztal_intersects())
 
-        rids = utils.get_ref_mb_glaciers_candidates()
+        rids = utils.get_ref_mb_glaciers_candidates(rgi_version='62')
         assert len(rids) > 200
 
         rids = utils.get_ref_mb_glaciers_candidates(gdir.rgi_version)

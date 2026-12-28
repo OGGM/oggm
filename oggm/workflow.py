@@ -24,6 +24,7 @@ from oggm.core import centerlines, flowline, climate, gis
 from oggm.exceptions import InvalidParamsError, InvalidWorkflowError
 from oggm.utils import global_task, entity_task
 from oggm.utils._workflow import _entity_rgi_id, _split_intersects
+from oggm.utils._downloads import _prepro_border_or_default
 
 # MPI
 try:
@@ -437,6 +438,23 @@ def _member_tars(tars, rgi_id):
     return out[0] if len(out) == 1 else out
 
 
+def _prepro_rgi_version_of(rgi_ids):
+    """The RGI version of the preprocessed directories, from the ids.
+
+    The deprecated ``cfg.PARAMS['rgi_version']`` wins if the user has set
+    it.
+    """
+    version = cfg.deprecated_param('rgi_version')
+    if version is not None:
+        return version
+    versions = {utils.prepro_rgi_version_from_id(rid) for rid in rgi_ids}
+    if len(versions) != 1:
+        raise InvalidParamsError('The glacier ids are from several RGI '
+                                 f'versions ({sorted(versions)}): cannot '
+                                 'find `prepro_rgi_version`.')
+    return versions.pop()
+
+
 def gdir_from_prepro(entity, from_prepro_level=None,
                      prepro_border=None, prepro_rgi_version=None,
                      base_url=None, single_ids=None):
@@ -447,12 +465,10 @@ def gdir_from_prepro(entity, from_prepro_level=None,
     bundles of the others are downloaded whole.
     """
 
-    if prepro_border is None:
-        prepro_border = int(cfg.PARAMS['border'])
-    if prepro_rgi_version is None:
-        prepro_rgi_version = cfg.PARAMS['rgi_version']
-
     rid = _rgi_id_of(entity)
+    prepro_border = _prepro_border_or_default(prepro_border)
+    if prepro_rgi_version is None:
+        prepro_rgi_version = _prepro_rgi_version_of([rid])
     single = single_ids is not None and rid in single_ids
 
     tar_base = utils.get_prepro_gdir(prepro_rgi_version, rid, prepro_border,
@@ -523,10 +539,18 @@ def gdir_from_tar(entity, from_tar, base_url=None, prepro_border=None,
                 if base_url is None:
                     raise
             url = base_url
+        # A parent which is not in this tree: the version is the one of
+        # the glacier, and the border the one of the tree
+        border, version = prepro_border, prepro_rgi_version
+        if re.fullmatch(r"b_\d{3}", b_dir) and os.path.basename(
+                tree).startswith("RGI"):
+            # the same dataset as the local tree
+            border = int(b_dir[2:]) if border is None else border
+            version = version or os.path.basename(tree)[3:]
         path = utils.get_prepro_gdir(
-            prepro_rgi_version or cfg.PARAMS["rgi_version"],
+            version or _prepro_rgi_version_of([rgi_id]),
             rgi_id,
-            prepro_border or int(cfg.PARAMS["border"]),
+            _prepro_border_or_default(border),
             lbl[1:],
             base_url=url,
         )
@@ -763,11 +787,15 @@ def init_glacier_directories(rgidf=None, *, reset=False, force=False,
         get the gdir data from the official pre-processed pool. If this
         argument is set, the existing directories will be overwritten!
     prepro_border : int
-        for `from_prepro_level` only: if you want to override the default
-        behavior which is to use `cfg.PARAMS['border']`
+        for `from_prepro_level`: the map border of the preprocessed
+        directories to start from (e.g. 80 or 160). It will be required in
+        OGGM v1.8 (currently: `cfg.PARAMS['border']` with a warning if not
+        set). It is independent of `cfg.PARAMS['border']`, which is the
+        border of the directories you build yourself.
     prepro_rgi_version : str
-        for `from_prepro_level` only: if you want to override the default
-        behavior which is to use `cfg.PARAMS['rgi_version']`
+        for `from_prepro_level`: the RGI version of the preprocessed
+        directories to start from ('62', '70G', '70C'). Default: found
+        from the glacier ids.
     prepro_base_url : str
         for `from_prepro_level`: the preprocessed directory url from
         which to download the directories (became mandatory in OGGM v1.6).
@@ -800,6 +828,9 @@ def init_glacier_directories(rgidf=None, *, reset=False, force=False,
         reset = utils.query_yes_no('Delete all glacier directories?')
 
     if from_prepro_level:
+        prepro_border = _prepro_border_or_default(prepro_border)
+        if prepro_rgi_version is None and rgidf is not None:
+            prepro_rgi_version = _prepro_rgi_version_of(_rgi_ids_of(rgidf))
         url = utils.get_prepro_base_url(base_url=prepro_base_url,
                                         border=prepro_border,
                                         prepro_level=from_prepro_level,

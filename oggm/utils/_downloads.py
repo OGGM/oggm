@@ -1523,6 +1523,74 @@ def get_prepro_gdir(rgi_version, rgi_id, border, prepro_level, base_url=None,
                                          single=single)
 
 
+def _rgi_version_or_default(version, stacklevel=3):
+    """The RGI version to use when a function got ``version=None``.
+
+    There is no default RGI version anymore: this gives a FutureWarning and
+    the former default ('62'), or the deprecated
+    ``cfg.PARAMS['rgi_version']`` if the user has set it (no second warning
+    then). To be replaced by an error in OGGM v1.8.
+    """
+    if version is not None:
+        return version
+    version = cfg.deprecated_param('rgi_version')
+    if version is not None:
+        return version
+    warnings.warn("The RGI version was not given and '62' is used. The RGI "
+                  "version will be a required argument in OGGM v1.8: "
+                  "please set it (`version` or `rgi_version`, e.g. '62' or "
+                  "'70G').", FutureWarning, stacklevel=stacklevel)
+    return cfg.DEPRECATED_PARAMS['rgi_version'][0]
+
+
+def _prepro_border_or_default(border, stacklevel=3):
+    """The map border of the preprocessed directories to start from.
+
+    It used to default to ``cfg.PARAMS['border']``, which is the border of
+    the directories one builds, not of the ones one downloads. Without a
+    value, this still gives ``cfg.PARAMS['border']``, with a FutureWarning.
+    To be replaced by an error in OGGM v1.8.
+    """
+    if border is not None:
+        return int(border)
+    border = int(cfg.PARAMS['border'])
+    warnings.warn("The map border of the preprocessed directories was not "
+                  f"given, and cfg.PARAMS['border'] ({border}) is used. It "
+                  "will be a required argument in OGGM v1.8 "
+                  "(`prepro_border` in `init_glacier_directories`): please "
+                  f"set it (e.g. `prepro_border={border}`).", FutureWarning,
+                  stacklevel=stacklevel)
+    return border
+
+
+def prepro_rgi_version_from_id(rgi_id):
+    """The RGI version of the preprocessed directories of a glacier.
+
+    This is the name of the RGI version in the preprocessed directories
+    (``RGI62``, ``RGI70G``, ``RGI70C``), found from the glacier id.
+
+    Parameters
+    ----------
+    rgi_id : str
+        the glacier id (e.g. ``RGI60-11.00897`` or
+        ``RGI2000-v7.0-G-11-00897``)
+
+    Returns
+    -------
+    str
+        '62' for the RGI6 ids, '70G' or '70C' for the RGI7 ones
+    """
+    rgi_id = str(rgi_id)
+    if rgi_id.startswith('RGI60-'):
+        return '62'
+    parts = rgi_id.split('-')
+    if (len(parts) > 2 and parts[0] == 'RGI2000' and parts[1] == 'v7.0'
+            and parts[2] in ['G', 'C']):
+        return '70' + parts[2]
+    raise InvalidParamsError(f'Cannot find the RGI version of the glacier '
+                             f'id `{rgi_id}`: please set it explicitly.')
+
+
 def get_prepro_base_url(base_url=None, rgi_version=None, border=None,
                         prepro_level=None):
     """Extended base url where to find the desired gdirs."""
@@ -1535,11 +1603,9 @@ def get_prepro_base_url(base_url=None, rgi_version=None, border=None,
     if not base_url.endswith('/'):
         base_url += '/'
 
-    if rgi_version is None:
-        rgi_version = cfg.PARAMS['rgi_version']
+    rgi_version = _rgi_version_or_default(rgi_version)
 
-    if border is None:
-        border = cfg.PARAMS['border']
+    border = _prepro_border_or_default(border)
 
     url = base_url
     url += 'RGI{}/'.format(rgi_version)
@@ -1983,8 +2049,7 @@ def get_geodetic_mb_dataframe(file_path=None, rgi_version=None, regional=False):
         file_path = file_downloader(base_url +
                                     'hugonnet_2021_regional_avg.csv')
     elif file_path is None:
-        if rgi_version is None:
-            rgi_version = cfg.PARAMS['rgi_version']
+        rgi_version = _rgi_version_or_default(rgi_version)
 
         if rgi_version in ['60', '61', '62']:
             rgi_str = 'rgi60'
@@ -2571,8 +2636,8 @@ def get_rgi_dir(version=None, reset=False):
     Parameters
     ----------
     version : str
-        '5', '6', '62', '70G', '70C'
-        defaults to None (linking to the one specified in cfg.PARAMS)
+        '5', '6', '62', '70G', '70C'. Will be required in OGGM v1.8
+        (currently: '62' with a warning if not set)
     reset : bool
         If True, deletes the RGI directory first and downloads the data
 
@@ -2582,6 +2647,7 @@ def get_rgi_dir(version=None, reset=False):
         path to the RGI directory
     """
 
+    version = _rgi_version_or_default(version)
     with get_lock():
         return _get_rgi_dir_unlocked(version=version, reset=reset)
 
@@ -2589,8 +2655,7 @@ def get_rgi_dir(version=None, reset=False):
 def _get_rgi_dir_unlocked(version=None, reset=False):
 
     rgi_dir = cfg.PATHS['rgi_dir']
-    if version is None:
-        version = cfg.PARAMS['rgi_version']
+    version = _rgi_version_or_default(version)
 
     if len(version) == 1:
         version += '0'
@@ -2664,7 +2729,8 @@ def get_rgi_region_file(region, version=None, reset=False):
     region : str
         from '01' to '19'
     version : str
-        '62', '70G', '70C', defaults to None (linking to the one specified in cfg.PARAMS)
+        '62', '70G', '70C'. Will be required in OGGM v1.8 (currently:
+        '62' with a warning if not set)
     reset : bool
         If True, deletes the RGI directory first and downloads the data
 
@@ -2674,6 +2740,7 @@ def get_rgi_region_file(region, version=None, reset=False):
         path to the RGI shapefile
     """
 
+    version = _rgi_version_or_default(version)
     rgi_dir = get_rgi_dir(version=version, reset=reset)
     if version in ['70G', '70C']:
         f = list(glob.glob(rgi_dir + f"/*/*-{region}_*.shp"))
@@ -2693,8 +2760,9 @@ def get_rgi_glacier_entities(rgi_ids, version=None):
     rgi_ids : list of str
         the glaciers you want the outlines for
     version : str
-        the rgi version ('62', '70G', '70C'). Tries to infer
-        from the ID and defaults to cfg.PARAMS if unsure.
+        the rgi version ('62', '70G', '70C'). Found from the ids for
+        RGI7. For RGI6 ids it will be required in OGGM v1.8 (currently:
+        '62' with a warning if not set)
 
     Returns
     -------
@@ -2706,7 +2774,7 @@ def get_rgi_glacier_entities(rgi_ids, version=None):
     if version is None:
         if len(rgi_ids[0]) == 14:
             # RGI6
-            version = cfg.PARAMS['rgi_version']
+            version = _rgi_version_or_default(version)
         else:
             # RGI7 RGI2000-v7.0-G-02-00003
             assert rgi_ids[0].split('-')[1] == 'v7.0'
@@ -2747,7 +2815,8 @@ def get_rgi_intersects_dir(version=None, reset=False):
     Parameters
     ----------
     version : str
-        '5', '6', '70G', defaults to None (linking to the one specified in cfg.PARAMS)
+        '5', '6', '70G'. Will be required in OGGM v1.8 (currently: '62'
+        with a warning if not set)
     reset : bool
         If True, deletes the intersects before redownloading them
 
@@ -2757,6 +2826,7 @@ def get_rgi_intersects_dir(version=None, reset=False):
         path to the directory
     """
 
+    version = _rgi_version_or_default(version)
     with get_lock():
         return _get_rgi_intersects_dir_unlocked(version=version, reset=reset)
 
@@ -2764,8 +2834,7 @@ def get_rgi_intersects_dir(version=None, reset=False):
 def _get_rgi_intersects_dir_unlocked(version=None, reset=False):
 
     rgi_dir = cfg.PATHS['rgi_dir']
-    if version is None:
-        version = cfg.PARAMS['rgi_version']
+    version = _rgi_version_or_default(version)
 
     if len(version) == 1:
         version += '0'
@@ -2863,7 +2932,8 @@ def get_rgi_intersects_region_file(region=None, version=None, reset=False):
         From RGI version '61' onwards, please use `get_rgi_intersects_entities`
         with a list of glaciers instead of relying to the global file.
     version : str
-        '5', '6', '61', '70G'. Defaults the one specified in cfg.PARAMS
+        '5', '6', '61', '70G'. Will be required in OGGM v1.8 (currently:
+        '62' with a warning if not set)
     reset : bool
         If True, deletes the intersect file before redownloading it
 
@@ -2873,8 +2943,7 @@ def get_rgi_intersects_region_file(region=None, version=None, reset=False):
         path to the RGI intersects shapefile
     """
 
-    if version is None:
-        version = cfg.PARAMS['rgi_version']
+    version = _rgi_version_or_default(version)
     if len(version) == 1:
         version += '0'
 
@@ -2905,7 +2974,8 @@ def get_rgi_intersects_entities(rgi_ids, version=None):
     rgi_ids: list of str
         list of rgi_ids you want to look for intersections for
     version: str
-        '5', '6', '61', '70G'. Defaults the one specified in cfg.PARAMS
+        '5', '6', '61', '70G'. Will be required in OGGM v1.8 (currently:
+        '62' with a warning if not set)
 
     Returns
     -------
@@ -2913,8 +2983,7 @@ def get_rgi_intersects_entities(rgi_ids, version=None):
         with the selected intersects
     """
 
-    if version is None:
-        version = cfg.PARAMS['rgi_version']
+    version = _rgi_version_or_default(version)
 
     if len(version) == 1:
         version += '0'

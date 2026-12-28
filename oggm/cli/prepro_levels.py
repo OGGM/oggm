@@ -49,6 +49,9 @@ log = logging.getLogger(__name__)
 # the other hand holds exactly the L4 directories - only the summary files are
 # missing - so it writes straight into `L4`. The rule is: the folder is named
 # after the glacier directory content.
+# The RGI version of the command line tools, if not specified
+DEFAULT_RGI_VERSION = '62'
+
 PREPRO_LEVELS = ['1', '2', '3a', '3', '4a', '4', '5']
 
 # The (start_level, max_level) pairs which can be run in chunks. Any other
@@ -477,7 +480,7 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
     Parameters
     ----------
     rgi_version : str
-        the RGI version to use (defaults to cfg.PARAMS)
+        the RGI version to use (default: '62')
     rgi_reg : str
         the RGI region to process
     border : int
@@ -864,17 +867,14 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
     # Make it large if you expect your glaciers to grow large
     override_params['border'] = border
 
-    # Some arbitrary heuristics on the length of tidewater extension
-    extension = int(utils.clip_min(border / 2, 30))
-    override_params['calving_line_extension'] = extension
-
     # Set to True for operational runs
     override_params['continue_on_error'] = continue_on_error
 
-    # For centerlines we have to change the default evolution model and bed
-    if centerlines:
-        override_params['downstream_line_shape'] = 'parabola'
-        override_params['evolution_model'] = 'FluxBased'
+    # No other parameter of the glacier directories is set here: they are built
+    # with the defaults of params.cfg (or with what the user overrides), so
+    # that the default parameters work with them. The defaults of
+    # `downstream_line_shape` and `evolution_model` adapt to the flowline
+    # type (centerlines or elevation bands) by themselves.
 
     # define the default melt_f depending on the the used mb_model_class
     if mb_model_class == 'MonthlyTIModel':
@@ -922,7 +922,7 @@ def run_prepro_levels(rgi_version=None, rgi_reg=None, border=None,
     log.workflow(msg)
 
     if rgi_version is None:
-        rgi_version = cfg.PARAMS['rgi_version']
+        rgi_version = DEFAULT_RGI_VERSION
     output_base_dir = Path(output_folder) / f'RGI{rgi_version}' / f'b_{border:03d}'
 
     # Per-glacier content snapshots of the previous level for deltas
@@ -1673,8 +1673,7 @@ def parse_args(args):
                         help='the rgi region to process. Is required if '
                              '$OGGM_RGI_REG is not set.')
     parser.add_argument('--rgi-version', type=str,
-                        help='the RGI version to use. Defaults to the OGGM '
-                             'default.')
+                        help='the RGI version to use (default: 62).')
     parser.add_argument('--start-level', type=str,
                         choices=PREPRO_LEVELS[:-1],
                         help='the pre-processed level to start from (default '

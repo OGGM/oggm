@@ -616,10 +616,12 @@ def range_server(request, zip_tree):
         def do_GET(self):
             fp = self._path()
             if not (fp and os.path.isfile(fp)):
+                # (recorded before the answer is sent: the client can read
+                # the stats as soon as it has the answer)
+                stats["statuses"].append(404)
                 self.send_response(404)
                 self.send_header("Content-Length", "0")
                 self.end_headers()
-                stats["statuses"].append(404)
                 return
             size = os.path.getsize(fp)
             rng = self.headers.get("Range")
@@ -630,26 +632,26 @@ def range_server(request, zip_tree):
                 with open(fp, "rb") as f:
                     f.seek(start)
                     body = f.read(end - start + 1)
+                stats["statuses"].append(206)
+                stats["bytes"] += len(body)
+                stats["ranges"].append((self.path, start, end))
                 self.send_response(206)
                 self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
-                stats["statuses"].append(206)
-                stats["bytes"] += len(body)
-                stats["ranges"].append((self.path, start, end))
             else:
                 with open(fp, "rb") as f:
                     body = f.read()
+                stats["statuses"].append(200)
+                stats["bytes"] += len(body)
+                stats["ranges"].append((self.path, 0, size - 1))
                 self.send_response(200)
                 self.send_header("Accept-Ranges", "bytes")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
-                stats["statuses"].append(200)
-                stats["bytes"] += len(body)
-                stats["ranges"].append((self.path, 0, size - 1))
 
         def log_message(self, *args):
             pass

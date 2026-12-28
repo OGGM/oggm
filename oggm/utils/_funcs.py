@@ -45,7 +45,7 @@ except ImportError:
 # Locals
 import oggm.cfg as cfg
 from oggm.cfg import SEC_IN_YEAR, SEC_IN_DAY
-from oggm.utils._downloads import get_demo_file
+from oggm.utils._downloads import get_demo_file, _rgi_version_or_default
 from oggm.exceptions import InvalidParamsError, InvalidGeometryError
 
 # Module logger
@@ -104,8 +104,7 @@ def parse_rgi_meta(version=None):
 
     global _RGI_METADATA
 
-    if version is None:
-        version = cfg.PARAMS['rgi_version']
+    version = _rgi_version_or_default(version)
 
     if version in _RGI_METADATA:
         return _RGI_METADATA[version]

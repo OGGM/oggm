@@ -165,7 +165,11 @@ Good to know:
 - a parameter is checked when a task uses it. If ``cfg.PARAMS`` differs
   from the directory for a parameter your workflow does not use again, you
   get no message. A common case: directories downloaded with
-  ``prepro_border=160`` while ``cfg.PARAMS['border']`` is still 80. Nothing
+  ``prepro_border=160`` while ``cfg.PARAMS['border']`` is still 80.
+  ``cfg.PARAMS['border']`` is the border of the directories you build
+  yourself (``define_glacier_region``) and has nothing to do with the
+  border of the preprocessed directories you start from, which is the
+  ``prepro_border`` argument of ``init_glacier_directories``. Nothing
   is computed with the wrong value, but ``cfg.PARAMS`` is not a description
   of your directories: ``settings.yml`` is;
 - the parameters are recorded in the glacier directories created since 1.7.
@@ -175,6 +179,3 @@ Good to know:
   with;
 - the error is raised also with ``cfg.PARAMS['continue_on_error']``: a
   wrong parameter is an error of the script, not of a glacier;
-- some parameters are read each time a glacier directory is opened
-  (``use_rgi_area``, ``tidewater_type``): with another value in
-  ``cfg.PARAMS``, opening the directory raises.

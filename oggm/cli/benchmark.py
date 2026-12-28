@@ -88,7 +88,7 @@ def run_benchmark(rgi_version=None, rgi_reg=None, border=None,
     odf = pd.DataFrame()
 
     if rgi_version is None:
-        rgi_version = cfg.PARAMS['rgi_version']
+        rgi_version = '62'
     base_dir = os.path.join(output_folder)
 
     # Add a package version file
@@ -207,8 +207,7 @@ def parse_args(args):
                         help='the rgi region to process. Is required if '
                              '$OGGM_RGI_REG is not set.')
     parser.add_argument('--rgi-version', type=str,
-                        help='the RGI version to use. Defaults to the OGGM '
-                             'default.')
+                        help='the RGI version to use (default: 62).')
     parser.add_argument('--working-dir', type=str,
                         help='path to the directory where to write the '
                              'output. Defaults to current directory or '

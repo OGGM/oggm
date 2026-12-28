@@ -27,7 +27,8 @@ import numpy as np
 # Locals
 import oggm.cfg as cfg
 from oggm import utils, workflow
-from oggm.cli.prepro_levels import apply_rgi_fixes, _level_dir
+from oggm.cli.prepro_levels import (apply_rgi_fixes, _level_dir,
+                                    DEFAULT_RGI_VERSION)
 from oggm.exceptions import InvalidParamsError
 from oggm.utils import entity_task
 
@@ -220,7 +221,7 @@ def run_prepro_addons(rgi_version=None, rgi_reg=None, border=None,
                    logging_level=logging_level)
 
     if rgi_version is None:
-        rgi_version = cfg.PARAMS['rgi_version']
+        rgi_version = DEFAULT_RGI_VERSION
 
     if rgi_file is None:
         rgidf = gpd.read_file(utils.get_rgi_region_file(rgi_reg,
@@ -304,8 +305,7 @@ def parse_args(args):
                         help='the rgi region to process. Is required if '
                              '$OGGM_RGI_REG is not set.')
     parser.add_argument('--rgi-version', type=str,
-                        help='the RGI version to use. Defaults to the OGGM '
-                             'default.')
+                        help='the RGI version to use (default: 62).')
     parser.add_argument('--products', nargs='+', required=True,
                         choices=['all'] + list(ADDON_PRODUCTS),
                         help='the add-on products to make, or "all".')

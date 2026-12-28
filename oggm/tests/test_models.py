@@ -10882,7 +10882,7 @@ class TestDynamicSpinup:
         yr0_ref_dmdtda = int(yr0_ref_dmdtda.split('-')[0])
         yr1_ref_dmdtda = int(yr1_ref_dmdtda.split('-')[0])
 
-        df_ref_dmdtda = utils.get_geodetic_mb_dataframe().loc[gdir.rgi_id]
+        df_ref_dmdtda = utils.get_geodetic_mb_dataframe(rgi_version='62').loc[gdir.rgi_id]
         sel = df_ref_dmdtda.loc[df_ref_dmdtda['period'] == ref_mb_period].iloc[0]
         ref_dmdtda = float(sel['dmdtda'])
         ref_dmdtda *= 1000  # kg m-2 yr-1
@@ -11103,7 +11103,7 @@ class TestDynamicSpinup:
         yr0_ref_dmdtda = int(yr0_ref_dmdtda.split('-')[0])
         yr1_ref_dmdtda = int(yr1_ref_dmdtda.split('-')[0])
 
-        df_ref_dmdtda = utils.get_geodetic_mb_dataframe().loc[gdir.rgi_id]
+        df_ref_dmdtda = utils.get_geodetic_mb_dataframe(rgi_version='62').loc[gdir.rgi_id]
         sel = df_ref_dmdtda.loc[df_ref_dmdtda['period'] == ref_mb_period]
         ref_dmdtda = float(sel['dmdtda'].iloc[0])
         ref_dmdtda *= 1000  # kg m-2 yr-1
@@ -11343,7 +11343,7 @@ class TestDynamicSpinup:
                 prepro_base_url='https://cluster.klima.uni-bremen.de/~oggm/test_gdirs/'
                                 'oggm_v1.6/L3-L5_files/2023.1/elev_bands/W5E5/')[0]
 
-            df_ref_dmdtda = utils.get_geodetic_mb_dataframe().loc[gdir.rgi_id]
+            df_ref_dmdtda = utils.get_geodetic_mb_dataframe(rgi_version='62').loc[gdir.rgi_id]
             sel = df_ref_dmdtda.loc[df_ref_dmdtda['period'] == ref_mb_period].iloc[0]
             ref_dmdtda = float(sel['dmdtda'])
             ref_dmdtda *= 1000  # kg m-2 yr-1
@@ -11491,7 +11491,7 @@ class TestDynamicSpinup:
         yr0_ref_dmdtda = int(yr0_ref_dmdtda.split('-')[0])
         yr1_ref_dmdtda = int(yr1_ref_dmdtda.split('-')[0])
 
-        df_ref_dmdtda = utils.get_geodetic_mb_dataframe().loc[gdir.rgi_id]
+        df_ref_dmdtda = utils.get_geodetic_mb_dataframe(rgi_version='62').loc[gdir.rgi_id]
         sel = df_ref_dmdtda.loc[df_ref_dmdtda['period'] == ref_mb_period].iloc[0]
         ref_dmdtda = float(sel['dmdtda'])
         ref_dmdtda *= 1000  # kg m-2 yr-1

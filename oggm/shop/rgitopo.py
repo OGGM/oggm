@@ -14,7 +14,7 @@ except ImportError:
     pass
 import numpy as np
 
-from oggm import utils, workflow
+from oggm import cfg, utils, workflow
 from oggm.exceptions import InvalidParamsError
 
 # Module logger
@@ -28,7 +28,8 @@ def init_glacier_directories_from_rgitopo(rgidf=None, dem_source=None,
                                           resolution='default',
                                           keep_dem_folders=False,
                                           reset=False,
-                                          force=True):
+                                          force=True,
+                                          prepro_border=None):
     """Initialize a glacier directory from an RGI-TOPO DEM.
 
     Wrapper around :func:`workflow.init_glacier_directories`, which selects
@@ -53,6 +54,9 @@ def init_glacier_directories_from_rgitopo(rgidf=None, dem_source=None,
     keep_dem_folders : bool
         the default is to delete the other DEM directories to save space.
         Set this to True to prevent that (e.g. for sensitivity tests)
+    prepro_border : int
+        the map border of the RGI-TOPO directories to start from
+        (default: ``cfg.PARAMS['border']``)
     Returns
     -------
     gdirs : list of :py:class:`oggm.GlacierDirectory` objects
@@ -69,9 +73,14 @@ def init_glacier_directories_from_rgitopo(rgidf=None, dem_source=None,
     else:
         raise InvalidParamsError('`resolution` should be of `lr` or `hr`')
 
+    if prepro_border is None:
+        # TODO: required in v1.8, like in init_glacier_directories
+        prepro_border = cfg.PARAMS['border']
+
     gdirs = workflow.init_glacier_directories(rgidf, reset=reset, force=force,
                                               prepro_base_url=base_url,
                                               from_prepro_level=1,
+                                              prepro_border=prepro_border,
                                               prepro_rgi_version='62')
 
     workflow.execute_entity_task(select_dem_from_dir, gdirs,

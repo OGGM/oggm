@@ -5,6 +5,7 @@ import json
 import logging
 import io
 import os
+import warnings
 import shutil
 import subprocess
 import sys
@@ -1459,7 +1460,7 @@ class TestWorkflowTools:
 
         workflow.init_mp_pool()
 
-        df = utils.get_geodetic_mb_dataframe()
+        df = utils.get_geodetic_mb_dataframe(rgi_version='62')
         assert len(df.loc[df['dmdtda'].isnull()]) == 0
 
         base_url = 'https://cluster.klima.uni-bremen.de/~oggm/geodetic_ref_mb/'
@@ -1785,8 +1786,6 @@ class TestSettingsBuildParams:
         assert data['parent_filesuffix'] == 'cfg.PARAMS'
         assert data['use_intersects'] is False
         assert data[fr]['use_intersects'] == ''
-        # the version of the outlines is a property of the directory
-        assert 'rgi_version' not in data
         assert 'temp_melt' not in data
 
         # the first read records, outside of a task without task name
@@ -2133,6 +2132,213 @@ class TestSettingsBuildParams:
             assert gdir.settings['ice_density'] == 900
         finally:
             os.chmod(gdir.dir, 0o755)
+
+
+class TestParamsFollowUps:
+    """Parameters which are arguments, automatic defaults, error messages."""
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, tmp_path):
+        cfg.initialize()
+        cfg.PARAMS['use_intersects'] = False
+        self.testdir = str(tmp_path)
+        hef_file = utils.get_demo_file('Hintereisferner_RGI6.shp')
+        self.entity = gpd.read_file(hef_file).iloc[0]
+
+    def _new_gdir(self):
+        return oggm.GlacierDirectory(self.entity, base_dir=self.testdir)
+
+    def test_rgi_version_is_not_a_parameter(self):
+        from oggm.utils._downloads import _rgi_version_or_default
+        assert 'rgi_version' not in cfg.PARAMS
+        assert 'rgi_version' not in (cfg.BUILD_PARAMS | cfg.FREE_PARAMS)
+        # reading it still works, with a warning
+        with pytest.warns(FutureWarning, match='is deprecated'):
+            assert cfg.PARAMS['rgi_version'] == '62'
+        assert cfg.deprecated_param('rgi_version') is None
+        # functions without a version: a warning and the former default
+        with pytest.warns(FutureWarning, match='will be a required'):
+            assert _rgi_version_or_default(None) == '62'
+        assert _rgi_version_or_default('70G') == '70G'
+        # a value set by the user is still used: one warning, when it is set
+        with pytest.warns(FutureWarning, match='is deprecated'):
+            cfg.PARAMS['rgi_version'] = '61'
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            assert _rgi_version_or_default(None) == '61'
+            assert cfg.PARAMS['rgi_version'] == '61'
+            # and it is forgotten by the next initialisation
+            cfg.initialize()
+        assert cfg.deprecated_param('rgi_version') is None
+        with pytest.warns(FutureWarning, match='is deprecated'):
+            cfg.initialize(params={'rgi_version': 61})
+        assert cfg.deprecated_param('rgi_version') == '61'
+        # the settings of a directory do not have it
+        cfg.initialize()
+        cfg.PARAMS['use_intersects'] = False
+        gdir = self._new_gdir()
+        with pytest.raises(KeyError):
+            gdir.settings['rgi_version']
+        assert gdir.rgi_version == '60'
+
+    def test_prepro_version_and_border(self):
+        from oggm.utils._downloads import _prepro_border_or_default
+        from oggm.workflow import _prepro_rgi_version_of
+        f = utils.prepro_rgi_version_from_id
+        assert f('RGI60-11.00897') == '62'
+        assert f('RGI2000-v7.0-G-11-00897') == '70G'
+        assert f('RGI2000-v7.0-C-11-00897') == '70C'
+        with pytest.raises(InvalidParamsError, match='RGI version'):
+            f('RGI50-11.00897')
+        assert _prepro_rgi_version_of(['RGI60-11.00897',
+                                       'RGI60-11.00787']) == '62'
+        with pytest.raises(InvalidParamsError, match='several RGI'):
+            _prepro_rgi_version_of(['RGI60-11.00897',
+                                    'RGI2000-v7.0-G-11-00897'])
+        # the border of the preprocessed directories is not the parameter
+        assert _prepro_border_or_default(160) == 160
+        cfg.PARAMS['border'] = 40
+        with pytest.warns(FutureWarning, match='prepro_border'):
+            assert _prepro_border_or_default(None) == 40
+        with pytest.warns(FutureWarning, match='prepro_border'):
+            url = utils.get_prepro_base_url(base_url='http://x',
+                                            rgi_version='62',
+                                            prepro_level=3)
+        assert url == 'http://x/RGI62/b_040/L3/'
+
+    def test_dataset_keys(self):
+        from oggm.utils._workflow import _dataset_keys
+        gdir = self._new_gdir()
+        assert _dataset_keys(gdir) == ('62', 80)
+        # the recorded border, also if cfg.PARAMS has another value now
+        assert gdir.settings['border'] == 80
+        cfg.PARAMS['border'] = 40
+        assert _dataset_keys(gdir) == ('62', 80)
+
+    @pytest.mark.parametrize('key,value', [('tidewater_type', 4),
+                                           ('use_rgi_area', False)])
+    def test_params_of_the_creation(self, key, value):
+        # read each time a directory is opened: the message does not send
+        # the user to an earlier preprocessing level
+        self._new_gdir()
+        cfg.PARAMS[key] = value
+        with pytest.raises(InvalidWorkflowError) as excinfo:
+            oggm.GlacierDirectory(self.entity.RGIId, base_dir=self.testdir)
+        msg = str(excinfo.value)
+        assert f'was created with {key}=' in msg
+        assert 'can only be chosen when a glacier directory is created' in msg
+        assert 'start again from' not in msg
+        # another build parameter keeps the usual message
+        cfg.initialize()
+        gdir = oggm.GlacierDirectory(self.entity.RGIId, base_dir=self.testdir)
+        assert gdir.settings['flowline_dx'] == 2
+        cfg.PARAMS['flowline_dx'] = 3
+        with pytest.raises(InvalidWorkflowError, match='start again from'):
+            gdir.settings['flowline_dx']
+
+    def test_cycle_of_parents(self):
+        gdir = self._new_gdir()
+        gdir.create_new_settings('_a')
+        gdir.create_new_settings('_b', parent_filesuffix='_a')
+        gdir.create_new_settings('_c', parent_filesuffix='_b')
+        for parent in ['_b', '_c']:
+            with pytest.raises(InvalidWorkflowError,
+                               match='is one of its own parents'):
+                utils.ModelSettings(gdir, filesuffix='_a',
+                                    parent_filesuffix=parent,
+                                    reset_parent_filesuffix=True)
+        # nothing changed, and the files can still be read
+        gdir.settings_filesuffix = '_c'
+        assert gdir.settings['glen_n'] == 3
+        assert gdir.read_yml('settings', filesuffix='_a')[
+            'parent_filesuffix'] == ''
+        # a change without cycle is still possible
+        utils.ModelSettings(gdir, filesuffix='_c', parent_filesuffix='_a',
+                            reset_parent_filesuffix=True)
+        assert gdir.settings['glen_n'] == 3
+
+    def test_failed_creation_keeps_file_of_other_process(self, monkeypatch):
+        gdir = self._new_gdir()
+        path = gdir.get_filepath('settings', filesuffix='_new')
+
+        # a failure leaves no new file behind
+        with pytest.raises(InvalidWorkflowError):
+            gdir.create_new_settings('_new', data={'flowline_dx': 3})
+        assert not os.path.exists(path)
+
+        # but if another process created and filled the same file in the
+        # meantime, it is left alone
+        orig = gdir.write_to_settings
+
+        def other_process_first(data, filesuffix='', **kwargs):
+            orig({'melt_f': 7.}, filesuffix=filesuffix)
+            return orig(data, filesuffix=filesuffix, **kwargs)
+
+        monkeypatch.setattr(gdir, 'write_to_settings', other_process_first)
+        with pytest.raises(InvalidWorkflowError):
+            gdir.create_new_settings('_new', data={'flowline_dx': 3},
+                                     ignore_existing=True)
+        assert gdir.read_yml('settings', filesuffix='_new')['melt_f'] == 7
+
+    def test_defaults_are_the_ones_of_the_prepro(self):
+        # oggm_prepro does not set them: the directories it builds work
+        # with the default parameters
+        assert cfg.PARAMS['calving_line_extension'] == 80
+        assert cfg.PARAMS['downstream_line_shape'] == 'auto'
+        assert cfg.PARAMS['evolution_model'] == 'auto'
+
+
+class TestAutoShapeAndModel:
+    """The defaults which adapt to the flowline type."""
+
+    # (no initialisation here: the fixtures set the parameters the
+    # directories were built with)
+    def test_auto_shape_and_model(self, hef_gdir, hef_elev_gdir):
+        from oggm.core import flowline
+        cfg.PARAMS['evolution_model'] = 'auto'
+        expected = [(hef_gdir, 'parabola', flowline.FluxBasedModel),
+                    (hef_elev_gdir, 'trapezoidal',
+                     flowline.SemiImplicitModel)]
+        for gdir, shape, model in expected:
+            # (the test directories are built with 'parabola')
+            gdir.create_new_settings(
+                '_auto', data={'downstream_line_shape': 'auto'})
+            gdir.settings_filesuffix = '_auto'
+            assert flowline.decide_downstream_line_shape(gdir) == shape
+            assert flowline.decide_evolution_model(gdir) is model
+            # a model class which is given wins
+            assert flowline.decide_evolution_model(
+                gdir, evolution_model=flowline.FluxBasedModel
+            ) is flowline.FluxBasedModel
+            gdir.settings_filesuffix = ''
+
+        # With the flowlines, they decide
+        gdir = hef_elev_gdir
+        fls = gdir.read_store('model_flowlines')
+        can_run = flowline._semi_implicit_can_run(fls)
+        # (parabolic downstream line in the test directory)
+        assert not can_run
+        assert flowline.decide_evolution_model(
+            gdir, fls=fls) is flowline.FluxBasedModel
+        tasks.init_present_time_glacier(gdir, settings_filesuffix='_auto',
+                                        input_filesuffix='',
+                                        output_filesuffix='_auto')
+        fls = gdir.read_store('model_flowlines', filesuffix='_auto')
+        assert flowline._semi_implicit_can_run(fls)
+        assert flowline.decide_evolution_model(
+            gdir, fls=fls) is flowline.SemiImplicitModel
+        # several flowlines: never
+        fls = hef_gdir.read_store('model_flowlines')
+        assert len(fls) > 1
+        assert flowline.decide_evolution_model(
+            hef_gdir, fls=fls) is flowline.FluxBasedModel
+        # explicit values are used as they are
+        cfg.PARAMS['evolution_model'] = 'SemiImplicit'
+        assert flowline.decide_evolution_model(
+            hef_gdir, fls=fls) is flowline.SemiImplicitModel
+        with pytest.raises(InvalidParamsError):
+            cfg.PARAMS['evolution_model'] = 'nope'
+            flowline.decide_evolution_model(hef_gdir)
 
 
 class TestBuildParamsOfRealDirectory:
@@ -2547,13 +2753,11 @@ class TestStartFromV14:
 
     def test_start_from_level_2(self):
 
-        cfg.PARAMS['border'] = 40
-
         # Go - initialize working directories
         gdirs = workflow.init_glacier_directories(['RGI60-15.13005'],
                                                   prepro_base_url=TEST_GDIR_URL_v14_L12,
                                                   from_prepro_level=2,
-                                                  prepro_rgi_version='62')
+                                                  prepro_border=40)
         n_intersects = 0
         for gdir in gdirs:
             assert gdir.has_file('dem')
@@ -3431,7 +3635,7 @@ class TestPreproCLI:
         np.testing.assert_allclose(smb_oggm, smb_ref, atol=200)  # Whole Alps
 
         odf = pd.DataFrame(dfm.loc[2000:2019].mean(), columns=['SMB'])
-        ref_mb = utils.get_geodetic_mb_dataframe().loc[odf.index]
+        ref_mb = utils.get_geodetic_mb_dataframe(rgi_version='62').loc[odf.index]
         ref_mb = ref_mb.loc[ref_mb['period'] == '2000-01-01_2020-01-01']['dmdtda']
         odf['ref'] = ref_mb * 1000  # kg m-2 yr-1
         np.testing.assert_allclose(odf['SMB'], odf['ref'])
@@ -4017,7 +4221,7 @@ class TestPreproCLI:
         np.testing.assert_allclose(smb_oggm, smb_ref, atol=150)  # Whole Alps
 
         odf = pd.DataFrame(dfm.loc[2000:2009].mean(), columns=['SMB'])
-        ref_mb = utils.get_geodetic_mb_dataframe().loc[odf.index]
+        ref_mb = utils.get_geodetic_mb_dataframe(rgi_version='62').loc[odf.index]
         ref_mb = ref_mb.loc[ref_mb['period'] == ref_mb_period]['dmdtda']
         odf['ref'] = ref_mb * 1000  # kg m-2 yr-1
         np.testing.assert_allclose(odf['SMB'], odf['ref'])
@@ -6313,9 +6517,10 @@ class TestDataFiles:
 
         df = utils.get_geodetic_mb_dataframe(rgi_version='62')
         assert df.index[0].startswith('RGI60-')
-        # RGI6 is the default
-        assert cfg.PARAMS['rgi_version'] == '62'
-        assert utils.get_geodetic_mb_dataframe().index[0].startswith('RGI60-')
+        # RGI6 is used without a version, which will be required
+        with pytest.warns(FutureWarning, match='RGI version'):
+            df = utils.get_geodetic_mb_dataframe()
+        assert df.index[0].startswith('RGI60-')
 
         df = utils.get_geodetic_mb_dataframe(rgi_version='70G')
         assert df.index[0].startswith('RGI2000-v7.0-G-')
