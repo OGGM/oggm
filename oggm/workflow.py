@@ -1574,7 +1574,11 @@ def _apply_inversion_a_factor(gdirs, df, out_fac, def_a, fs, firn_vol, *,
     df['vol_firn_m3'] = firn_vol.loc[rids].values
     # add the actually derived volume (ice + firn) to the observations file
     for gdir in gdirs:
-        # ensure the observation is written into the correct file
+        # get_inversion_volume has no settings_filesuffix argument: as an
+        # entity task it selects the default settings and observations files
+        # again (without multiprocessing). Select the requested ones, so that
+        # the observation is written into the correct file
+        gdir.settings_filesuffix = settings_filesuffix
         gdir.observations_filesuffix = observations_filesuffix
 
         vol_single = (df.vol_oggm_m3.loc[gdir.rgi_id] +
@@ -1914,8 +1918,10 @@ def calibrate_inversion_from_volume(gdir,
                                            input_filesuffix=output_filesuffix,
                                            )
 
-    # save in observation file (ice + firn). The tasks above reset the
-    # observations filesuffix to the default, so set it again
+    # save in observation file (ice + firn). get_inversion_volume has no
+    # settings_filesuffix argument: as an entity task it selects the default
+    # settings and observations files again, so select the requested ones
+    gdir.settings_filesuffix = settings_filesuffix
     gdir.observations_filesuffix = observations_filesuffix
     gdir.observations['ref_volume_m3'] = {
         'value': final_vol + firn_vol,
@@ -2007,6 +2013,11 @@ def invert_from_params(gdirs,  settings_filesuffix='',
     df['vol_oggm_m3'] = execute_entity_task(tasks.get_inversion_volume, gdirs,
                                             input_filesuffix=output_filesuffix,
                                             add_to_log_file=add_to_log_file)
+    # get_inversion_volume has no settings_filesuffix argument: as an entity
+    # task it selects the default settings file again (without
+    # multiprocessing), so select the requested one
+    for gdir in gdirs:
+        gdir.settings_filesuffix = settings_filesuffix
     return df
 
 

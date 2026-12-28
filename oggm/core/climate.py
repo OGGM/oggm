@@ -200,7 +200,8 @@ def process_climate_data(gdir, settings_filesuffix='',
     elif baseline == "W5E5_daily":
         from oggm.shop.w5e5 import process_gswp3_w5e5_data
         process_gswp3_w5e5_data(
-            gdir, output_filesuffix=output_filesuffix,
+            gdir, settings_filesuffix=settings_filesuffix,
+            output_filesuffix=output_filesuffix,
             y0=y0, y1=y1, daily=True, **kwargs,
         )
     elif baseline in ['ERA5', 'ERA5L', 'CERA', 'ERA5dr', 'ERA5L-HMA']:
