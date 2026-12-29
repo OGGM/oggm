@@ -9,6 +9,10 @@ v1.x (unreleased)
 Enhancements
 ~~~~~~~~~~~~
 
+- ``run_dynamic_melt_f_calibration`` and ``mb_calibration_to_rmsd`` now record
+  the model and numerical parameters which define their calibrated result in
+  the glacier settings (:issue:`2098`).
+
 - The ``SfcTypeTIModel`` is much faster with daily climate
   (``climate_resolution='daily'``): 15 to 19 times on a fixed geometry
   (e.g. a calibration), and 10 to 13 times in a dynamic run of 100 years,

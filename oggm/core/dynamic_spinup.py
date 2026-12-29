@@ -29,6 +29,51 @@ from oggm.core.flowline import (decide_evolution_model, FileModel,
 log = logging.getLogger(__name__)
 
 
+def _to_settings_value(value):
+    """Convert a calibration argument to a value accepted by ModelSettings."""
+    if isinstance(value, type):
+        return value.__name__
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        return [_to_settings_value(v) for v in value.tolist()]
+    if isinstance(value, dict):
+        return {str(k): _to_settings_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_to_settings_value(v) for v in value]
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if callable(value):
+        return getattr(value, '__name__', value.__class__.__name__)
+    return str(value)
+
+
+def _dynamic_melt_f_calibration_params(
+        gdir, run_function, fallback_function, kwargs_run_function,
+        kwargs_fallback_function):
+    """Return the serializable settings used by dynamic melt-f calibration."""
+    evolution_model = kwargs_run_function.get('evolution_model')
+    if evolution_model is None:
+        evolution_model = kwargs_fallback_function.get('evolution_model')
+    try:
+        resolved_evolution_model = decide_evolution_model(
+            gdir=gdir, evolution_model=evolution_model)
+    except (InvalidParamsError, KeyError):
+        # A custom run function may not use OGGM's evolution model setting.
+        resolved_evolution_model = (evolution_model if evolution_model is not None
+                                    else gdir.settings.get('evolution_model'))
+    return {
+        'run_function': getattr(run_function, '__name__',
+                                run_function.__class__.__name__),
+        'fallback_function': getattr(fallback_function, '__name__',
+                                     fallback_function.__class__.__name__),
+        'evolution_model': _to_settings_value(resolved_evolution_model),
+        'kwargs_run_function': _to_settings_value(kwargs_run_function),
+        'kwargs_fallback_function': _to_settings_value(
+            kwargs_fallback_function),
+    }
+
+
 def _get_spinup_periods_to_run(target_yr, spinup_period_initial,
                                min_spinup_period, yr_min,
                                spinup_extra_years_to_try=None,
@@ -2272,6 +2317,29 @@ def run_dynamic_melt_f_calibration(
     if kwargs_fallback_function is None:
         kwargs_fallback_function = {}
 
+    # Keep a serializable record next to the calibrated melt factor.  This is
+    # deliberately written before the run starts so that all successful return
+    # paths, including the fallback path, use the same record.
+    dynamic_calibration_params = _dynamic_melt_f_calibration_params(
+        gdir, run_function, fallback_function, kwargs_run_function,
+        kwargs_fallback_function)
+    dynamic_calibration_params['calibration'] = _to_settings_value({
+        'ref_mb_err_scaling_factor': ref_mb_err_scaling_factor,
+        'melt_f_min': melt_f_min,
+        'melt_f_max': melt_f_max,
+        'melt_f_max_step_length_minimum': melt_f_max_step_length_minimum,
+        'maxiter': maxiter,
+        'ys': ys,
+        'ye': ye,
+        'target_yr': target_yr,
+        'init_model_filesuffix': init_model_filesuffix,
+        'init_model_yr': init_model_yr,
+        'output_filesuffix': output_filesuffix,
+        'model_flowlines_filesuffix': model_flowlines_filesuffix,
+    })
+    gdir.settings['run_dynamic_melt_f_calibration_params'] = \
+        dynamic_calibration_params
+
     # geodetic mb stuff
     # handle which ref mb to use (default or provided via kwargs or
     # in observations file)
@@ -2383,6 +2451,26 @@ def run_dynamic_melt_f_calibration(
                  'kept as it is)!')
     kwargs_run_function['target_yr'] = target_yr
     kwargs_fallback_function['target_yr'] = target_yr
+    dynamic_calibration_params['kwargs_run_function'] = _to_settings_value(
+        kwargs_run_function)
+    dynamic_calibration_params['kwargs_fallback_function'] = _to_settings_value(
+        kwargs_fallback_function)
+    dynamic_calibration_params['calibration'] = _to_settings_value({
+        'ref_mb_err_scaling_factor': ref_mb_err_scaling_factor,
+        'melt_f_min': melt_f_min,
+        'melt_f_max': melt_f_max,
+        'melt_f_max_step_length_minimum': melt_f_max_step_length_minimum,
+        'maxiter': maxiter,
+        'ys': ys,
+        'ye': ye,
+        'target_yr': target_yr,
+        'init_model_filesuffix': init_model_filesuffix,
+        'init_model_yr': init_model_yr,
+        'output_filesuffix': output_filesuffix,
+        'model_flowlines_filesuffix': model_flowlines_filesuffix,
+    })
+    gdir.settings['run_dynamic_melt_f_calibration_params'] = \
+        dynamic_calibration_params
 
     # get initial flowlines from which we want to start from
     if init_model_filesuffix is not None:
@@ -2399,6 +2487,11 @@ def run_dynamic_melt_f_calibration(
                                     filesuffix=model_flowlines_filesuffix)
     else:
         fls_init = copy.deepcopy(init_model_fls)
+
+    dynamic_calibration_params['calibration']['init_model_yr'] = \
+        _to_settings_value(init_model_yr)
+    gdir.settings['run_dynamic_melt_f_calibration_params'] = \
+        dynamic_calibration_params
 
     # save original melt_f for later to be able to recreate original gdir
     # (using the fallback function) if an error occurs

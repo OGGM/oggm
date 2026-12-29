@@ -6845,6 +6845,31 @@ def mb_calibration_to_rmsd(gdir, *,
     if optimisation_kwargs:
         de_kwargs.update(optimisation_kwargs)
 
+    # Store the settings which define the hydrological years and optimiser
+    # search. Convert tuples and NumPy values to ordinary YAML data.
+    def _to_settings_value(value):
+        if isinstance(value, np.generic):
+            return value.item()
+        if isinstance(value, np.ndarray):
+            return [_to_settings_value(v) for v in value.tolist()]
+        if isinstance(value, dict):
+            return {str(k): _to_settings_value(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [_to_settings_value(v) for v in value]
+        if value is None or isinstance(value, (str, int, float, bool)):
+            return value
+        if callable(value):
+            return getattr(value, '__name__', value.__class__.__name__)
+        return str(value)
+
+    calibration_params = {
+        'hydro_month_nh': int(gdir.settings['hydro_month_nh']),
+        'hydro_month_sh': int(gdir.settings['hydro_month_sh']),
+        'calibrate_params': list(calibrate_params),
+        'bounds': _to_settings_value(bounds),
+        'optimisation_kwargs': _to_settings_value(de_kwargs),
+    }
+
     try:
         res = optimize.differential_evolution(
             rmsd_cost_function,
@@ -6880,6 +6905,7 @@ def mb_calibration_to_rmsd(gdir, *,
     # Add the climate related params to the GlacierDir to make sure
     # other tools cannot fool around without re-calibration
     df['mb_global_params'] = _mb_global_params_from_model(mb_mod)
+    df['mb_calibration_to_rmsd_params'] = calibration_params
     df['baseline_climate_source'] = gdir.get_climate_info(
         filename=mb_mod.filename, input_filesuffix=mb_mod.input_filesuffix
     )['baseline_climate_source']
@@ -6893,7 +6919,8 @@ def mb_calibration_to_rmsd(gdir, *,
                                        'overwrite a previous calibration.')
         keys = ['rgi_id', 'bias', 'melt_f', 'prcp_fac', 'temp_bias',
                 'reference_mb', 'reference_period',
-                'mb_global_params', 'baseline_climate_source']
+                'mb_global_params', 'baseline_climate_source',
+                'mb_calibration_to_rmsd_params']
         gdir.settings.update({key: df[key] for key in keys})
     return df
 

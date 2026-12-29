@@ -42,7 +42,8 @@ from oggm.core.flowline import (FluxBasedModel, FlowlineModel, MassRedistributio
                                 run_constant_climate, run_random_climate,
                                 run_from_climate_data, equilibrium_stop_criterion,
                                 run_with_hydro, SemiImplicitModel,
-                                stabilize_trapezoid_section)
+                                stabilize_trapezoid_section,
+                                decide_evolution_model)
 from oggm.core.dynamic_spinup import (
     run_dynamic_spinup, run_dynamic_melt_f_calibration,
     dynamic_melt_f_run_with_dynamic_spinup,
@@ -2183,6 +2184,16 @@ class TestDailyTIModelWithProfiles:
             assert_allclose(out[0]['rmsd'], out[1]['rmsd'], rtol=1e-6)
             for k in params:
                 assert_allclose(out[0][k], out[1][k], rtol=1e-4, atol=1e-6)
+            rmsd_params = out[0]['mb_calibration_to_rmsd_params']
+            assert rmsd_params['hydro_month_nh'] == \
+                gdir.settings['hydro_month_nh']
+            assert rmsd_params['hydro_month_sh'] == \
+                gdir.settings['hydro_month_sh']
+            assert rmsd_params['calibrate_params'] == list(calibrate_params)
+            assert len(rmsd_params['bounds']) == len(calibrate_params)
+            assert rmsd_params['optimisation_kwargs'] == {
+                'tol': 1e-2, 'maxiter': 5000, 'seed': 42,
+            }
 
         # With and without the cache of the series the optimiser sees the
         # same numbers: identical results
@@ -10921,6 +10932,13 @@ class TestDynamicSpinup:
                                       'do_inversion': do_inversion},
             output_filesuffix='_dyn_melt_f_calib_spinup_inversion',
             ys=1979, ye=ye)
+        calibration_params = gdir.settings[
+            'run_dynamic_melt_f_calibration_params']
+        assert calibration_params['evolution_model'] == \
+            decide_evolution_model(gdir=gdir, evolution_model=None).__name__
+        assert calibration_params['kwargs_run_function']['do_inversion'] == \
+            do_inversion
+        assert calibration_params['calibration']['maxiter'] == 20
 
         # this is used later
         ref_mb_hugonnet = gdir.observations['ref_mb']
