@@ -2179,7 +2179,7 @@ def compile_fixed_geometry_mass_balance(gdirs, settings_filesuffix='',
     precipitation_factor: float
         multiply a factor to the precipitation time series
         default is None and means that the precipitation factor from the
-        calibration is applied which is cfg.PARAMS['prcp_fac_default']
+        calibration is applied (``gdir.settings['prcp_fac']``)
     mb_model_class : MassBalanceModel, defaults to ``MonthlyTIModel``
         The MassBalanceModel class to use.
     """
@@ -2264,7 +2264,7 @@ def compile_ela(gdirs, settings_filesuffix='', filesuffix='',
     precipitation_factor: float
         multiply a factor to the precipitation time series
         default is None and means that the precipitation factor from the
-        calibration is applied which is cfg.PARAMS['prcp_fac_default']
+        calibration is applied (``gdir.settings['prcp_fac']``)
     mb_model_class : MassBalanceModel class
         the MassBalanceModel class to use, default is MonthlyTIModel
     """
@@ -7740,7 +7740,7 @@ class ModelSettings(YAMLFileObject):
 
         # We try to get the parameter from the parent
         if self.is_root and key in cfg.DEPRECATED_PARAM_NAMES:
-            # the result of a task and not a parameter: there is no value
+            # the parameter of one glacier, not a global one: there is no value
             # before the task has run (reading it from cfg.PARAMS would give
             # the default, which has another name now)
             raise KeyError(f"Key '{key}' not found!")

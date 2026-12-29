@@ -133,6 +133,21 @@ class ParamsLoggingDict(ResettingOrderedDict):
             self._log_param_change(key, value)
         ResettingOrderedDict.__setitem__(self, key, value)
 
+    def get(self, key, default=None):
+        # (dict.get does not call __missing__)
+        if key in DEPRECATED_PARAM_NAMES:
+            warnings.warn(_deprecated_param_name_msg(key), FutureWarning,
+                          stacklevel=2)
+            key = DEPRECATED_PARAM_NAMES[key]
+        return ResettingOrderedDict.get(self, key, default)
+
+    def __contains__(self, key):
+        if key in DEPRECATED_PARAM_NAMES:
+            warnings.warn(_deprecated_param_name_msg(key), FutureWarning,
+                          stacklevel=2)
+            key = DEPRECATED_PARAM_NAMES[key]
+        return ResettingOrderedDict.__contains__(self, key)
+
     def __missing__(self, key):
         # A deprecated parameter which was not set: scripts which read it
         # still get the value it had by default
@@ -203,9 +218,9 @@ DEPRECATED_PARAMS = {
 # removed in OGGM v1.8.
 DEPRECATED_PARAM_NAMES = {
     # The default (or first guess) of something which a task computes for
-    # each glacier. The name without `_default` is the result of the task in
-    # the settings of a glacier directory (`gdir.settings['melt_f']`), and
-    # not a parameter.
+    # each glacier. The name without `_default` is the parameter of one
+    # glacier, in the settings of its directory (`gdir.settings['melt_f']`),
+    # and not a global parameter.
     'melt_f': 'melt_f_default',
     'prcp_fac': 'prcp_fac_default',
     'inversion_glen_a': 'inversion_glen_a_default',
@@ -215,9 +230,9 @@ DEPRECATED_PARAM_NAMES = {
 
 def _deprecated_param_name_msg(key):
     new = DEPRECATED_PARAM_NAMES[key]
-    return (f"The parameter `{key}` was renamed to `{new}`: the old name is "
-            f"deprecated and will be removed in OGGM v1.8. `{key}` is now "
-            f"only the value which a task computed for a glacier "
+    return (f"The global parameter `{key}` was renamed to `{new}`: the old "
+            f"name is deprecated and will be removed in OGGM v1.8. `{key}` "
+            f"is now only the parameter of one glacier "
             f"(gdir.settings['{key}']).")
 
 
@@ -327,9 +342,9 @@ FREE_PARAMS = frozenset([
     'hydro_month_nh', 'hydro_month_sh',
     # defaults or first guesses of the parameters which a task computes for
     # each glacier. The result is written to the settings file under the
-    # name without `_default`, which is not a parameter
-    'melt_f_default', 'prcp_fac_default', 'inversion_glen_a_default',
-    'inversion_fs_default',
+    # name without `_default`, which is not a global parameter
+    'melt_f_default', 'prcp_fac_default', 'temp_bias_default',
+    'inversion_glen_a_default', 'inversion_fs_default',
 ])
 # The glacier intersects, set with the deprecated set_intersects_db (they are
 # now an argument of init_glacier_directories). This is a dataframe and
@@ -594,6 +609,7 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
         sys.exit()
 
     # If provided open user params file and overwrite defaults
+    given_by_user = set(params or [])
     if file:
         is_default = False
         try:
@@ -605,6 +621,7 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
 
         for k, v in cp_user.items():
             cp[k] = v
+        given_by_user.update(cp_user)
 
     if is_default:
         log.workflow('Reading default parameters from the OGGM `params.cfg` '
@@ -624,6 +641,10 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
     # Parameters given with their old name in a user file or in `params`
     for k, new_k in DEPRECATED_PARAM_NAMES.items():
         if k in cp:
+            if new_k in given_by_user:
+                raise InvalidParamsError(
+                    f'The parameter `{new_k}` is also given with its old '
+                    f'name `{k}`: please remove the old name.')
             warnings.warn(_deprecated_param_name_msg(k), FutureWarning,
                           stacklevel=2)
             cp[new_k] = cp.pop(k)

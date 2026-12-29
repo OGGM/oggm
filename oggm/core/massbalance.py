@@ -6718,7 +6718,7 @@ def mb_calibration_to_rmsd(gdir, *,
         optimisation. Defaults to gdir.settings['prcp_fac_max'].
     temp_bias: float
         the default value to use as temperature bias (or the starting value when
-        optimizing MB). Defaults to 0.
+        optimizing MB). Defaults to gdir.settings['temp_bias_default'] (0).
     temp_bias_min: float
         the minimum accepted value for the temperature bias during optimisation.
         Defaults to cfg.PARAMS['temp_bias_min'].
@@ -6775,7 +6775,7 @@ def mb_calibration_to_rmsd(gdir, *,
             prcp_fac = decide_winter_precip_factor(gdir)
 
     if temp_bias is None:
-        temp_bias = 0
+        temp_bias = gdir.settings['temp_bias_default']
 
     # Create the MB model we will calibrate
     mb_mod = mb_model_class(gdir,
@@ -7373,7 +7373,7 @@ def mb_calibration_from_scalar_mb(gdir, *,
         optimisation. Defaults to gdir.settings['prcp_fac_max'].
     temp_bias: float
         the default value to use as temperature bias (or the starting value when
-        optimizing MB). Defaults to 0.
+        optimizing MB). Defaults to gdir.settings['temp_bias_default'] (0).
     temp_bias_min: float
         the minimum accepted value for the temperature bias during optimisation.
         Defaults to gdir.settings['temp_bias_min'].
@@ -7505,12 +7505,9 @@ def mb_calibration_from_scalar_mb(gdir, *,
             prcp_fac = decide_winter_precip_factor(gdir)
 
     if temp_bias is None:
-        try:
-            # see if a default temp bias is available
-            temp_bias = gdir.settings['temp_bias']
-        except KeyError:
-            # if no default available set to 0
-            temp_bias = 0
+        # (not the one of a previous calibration: as for melt_f and
+        # prcp_fac, the result must not depend on what was done before)
+        temp_bias = gdir.settings['temp_bias_default']
 
     # Create the MB model we will calibrate
     fls = geom.get('fls')

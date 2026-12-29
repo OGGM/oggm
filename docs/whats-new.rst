@@ -781,39 +781,35 @@ Breaking changes
 
 - The parameters ``melt_f``, ``prcp_fac``, ``inversion_glen_a`` and
   ``inversion_fs`` are renamed to ``melt_f_default``, ``prcp_fac_default``,
-  ``inversion_glen_a_default`` and ``inversion_fs_default`` (:issue:`2097`).
-  The same name was used for two things: the default or first guess in
-  ``cfg.PARAMS``, and what a task computed for a glacier, in the settings
-  of its directory (``gdir.settings['melt_f']``). The names without
-  ``_default`` are now only the latter. The old names still work in
-  ``cfg.PARAMS`` and in parameter files until v1.8, with a
-  ``FutureWarning``: they set and return the new parameters. The files of
-  existing glacier directories do not change. What changes besides the
-  names:
+  ``inversion_glen_a_default`` and ``inversion_fs_default`` (:issue:`2097`,
+  :pull:`2100`). With the new settings of the glacier directories, the
+  names without ``_default`` are the parameters of one glacier, computed
+  by a task (``gdir.settings['melt_f']``). They are no longer global
+  parameters in ``cfg.PARAMS``, which only has their defaults. The
+  old names still work in ``cfg.PARAMS`` and in parameter files until
+  v1.8, with a ``FutureWarning``: they stand for the new local parameters.
+  As in v1.6, the mass balance calibration starts from the defaults
+  (``melt_f_default``, ``prcp_fac_default`` and the new
+  ``temp_bias_default``, which is 0) and
+  the A factor of the inversion calibrations is relative to
+  ``inversion_glen_a_default``, whatever was computed for the glacier
+  before. To keep a calibrated value in a new calibration, pass it
+  (e.g. ``temp_bias=gdir.settings['temp_bias']``). One change since
+  v1.6: without ``glen_a`` and ``fs``, the inversion tasks use the values
+  of the last inversion of the glacier if there is one, and the defaults
+  otherwise (always the defaults before).
 
-  - Before the task has run, ``gdir.settings['melt_f']`` (and the three
-    others) raises a ``KeyError``. It used to return the default.
-  - The mass balance calibration starts from ``melt_f_default`` and
-    ``prcp_fac_default``, also when the glacier directory was calibrated
-    before. It used to start from the result of the previous calibration,
-    so that the same call could give different results. To calibrate
-    another parameter and keep a calibrated melt factor, pass it:
-    ``mb_calibration_from_scalar_mb(gdir, melt_f=gdir.settings['melt_f'],
-    calibrate_param1='temp_bias', overwrite_gdir=True, ...)``.
-  - The A factor of ``calibrate_inversion_from_ref_table`` and
-    ``calibrate_inversion_from_volume`` (``a_bounds``, ``glen_a_factor``)
-    is relative to ``inversion_glen_a_default``, also when an inversion
-    was done before. It used to be relative to the A of that inversion.
-    The inversion tasks themselves are unchanged: without ``glen_a`` and
-    ``fs`` they use the values of the last inversion of the glacier, and
-    the defaults if there is none.
-  - To preset the precipitation factor of a calibration in a settings
-    file, set ``prcp_fac_default`` there. Setting ``prcp_fac`` no longer
-    has an effect on the calibration, and gives no warning.
-  - Runs with ``use_inversion_params_for_run`` on a glacier without
-    inversion use ``glen_a`` and ``fs``. They used the defaults of the
-    inversion before (the same values unless you changed them).
-
+  For users of the development version of the last months, the following
+  is different from before: ``gdir.settings['melt_f']`` (or one of the
+  three others) raises a ``KeyError`` as long as the glacier has no
+  value, where it returned the default (writing it, or passing a value
+  to a model or a task, works as before); a calibration no longer starts
+  from the results of the previous one (also for ``temp_bias``), and the
+  A factor is no longer relative to the A of the previous inversion;
+  ``melt_f``, ``prcp_fac`` or ``temp_bias`` written to a settings file
+  are no longer used by the next calibration (set ``melt_f_default``,
+  ``prcp_fac_default`` or ``temp_bias_default`` there, or pass the values
+  to the task).
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - A glacier directory now remembers the parameters it was built with, and
   OGGM raises an error instead of silently continuing with other values

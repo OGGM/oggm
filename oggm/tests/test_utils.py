@@ -2186,20 +2186,33 @@ class TestParamsFollowUps:
         # directory. The parameters are their defaults or first guesses.
         keys = ['melt_f', 'prcp_fac', 'inversion_glen_a', 'inversion_fs']
         for k in keys:
-            assert k not in cfg.PARAMS
+            assert k not in cfg.PARAMS.keys()
             assert k + '_default' in cfg.FREE_PARAMS
-        # the old names still work until v1.8, with a warning
+        # (temp_bias never was a global parameter: its default is new)
+        assert cfg.PARAMS['temp_bias_default'] == 0
+        assert 'temp_bias' not in cfg.PARAMS
+        # the old names still work until v1.8, with a warning: they stand
+        # for the new ones
         msg = '`melt_f` was renamed to `melt_f_default`'
         with pytest.warns(FutureWarning, match=msg):
             assert cfg.PARAMS['melt_f'] == cfg.PARAMS['melt_f_default']
         with pytest.warns(FutureWarning, match=msg):
             cfg.PARAMS['melt_f'] = 7
         assert cfg.PARAMS['melt_f_default'] == 7
-        assert 'melt_f' not in cfg.PARAMS
+        with pytest.warns(FutureWarning, match=msg):
+            assert cfg.PARAMS.get('melt_f') == 7
+        with pytest.warns(FutureWarning, match=msg):
+            assert 'melt_f' in cfg.PARAMS
+        assert 'melt_f' not in cfg.PARAMS.keys()
+        with pytest.warns(FutureWarning, match='`prcp_fac` was renamed'):
+            assert cfg.PARAMS.get('prcp_fac', 'unset') is None
         with pytest.warns(FutureWarning, match=msg):
             cfg.initialize(params={'melt_f': 8})
         assert cfg.PARAMS['melt_f_default'] == 8
-        assert 'melt_f' not in cfg.PARAMS
+        assert 'melt_f' not in cfg.PARAMS.keys()
+        # both names at once is an error
+        with pytest.raises(InvalidParamsError, match='also given with its'):
+            cfg.initialize(params={'melt_f': 8, 'melt_f_default': 9})
         # also in a parameter file (prcp_fac has no default value)
         fp = os.path.join(self.testdir, 'params.cfg')
         with open(fp, 'w') as f:
@@ -2208,6 +2221,8 @@ class TestParamsFollowUps:
             cfg.initialize(file=fp)
         assert cfg.PARAMS['prcp_fac_default'] == 2.5
         assert cfg.PARAMS['inversion_glen_a_default'] == 1e-24
+        with pytest.raises(InvalidParamsError, match='also given with its'):
+            cfg.initialize(file=fp, params={'prcp_fac_default': 3})
         # the new names give no warning
         with open(fp, 'w') as f:
             f.write('melt_f_default = 6\n')

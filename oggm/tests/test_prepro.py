@@ -1679,6 +1679,40 @@ class TestClimate:
         assert pdf['melt_f'] == cfg.PARAMS['melt_f_default']
         assert pdf['prcp_fac'] == cfg.PARAMS['prcp_fac_default']
 
+        # A calibration of melt_f with these settings does not keep the
+        # temp_bias of the calibration before: same result as above
+        reset_observation_file(gdir)
+        df = mb_calibration_from_scalar_mb(gdir,
+                                           settings_filesuffix='_temp_bias',
+                                           ref_mb=ref_mb,
+                                           ref_mb_period=ref_mb_period,
+                                           write_to_gdir=False)
+        assert df['temp_bias'] == 0
+        assert df['melt_f'] == gdir.read_settings(['melt_f'],
+                                                  filesuffix='_default')['melt_f']
+        # unless asked for
+        reset_observation_file(gdir)
+        df = mb_calibration_from_scalar_mb(gdir,
+                                           settings_filesuffix='_temp_bias',
+                                           ref_mb=ref_mb,
+                                           ref_mb_period=ref_mb_period,
+                                           temp_bias=pdf['temp_bias'],
+                                           write_to_gdir=False)
+        assert df['temp_bias'] == pdf['temp_bias']
+        np.testing.assert_allclose(df['melt_f'], cfg.PARAMS['melt_f_default'])
+        # or preset in the settings file of an experiment
+        utils.ModelSettings(gdir, filesuffix='_preset')
+        gdir.settings_filesuffix = '_preset'
+        gdir.settings['temp_bias_default'] = pdf['temp_bias']
+        reset_observation_file(gdir)
+        df = mb_calibration_from_scalar_mb(gdir,
+                                           settings_filesuffix='_preset',
+                                           ref_mb=ref_mb,
+                                           ref_mb_period=ref_mb_period,
+                                           write_to_gdir=False)
+        assert df['temp_bias'] == pdf['temp_bias']
+        np.testing.assert_allclose(df['melt_f'], cfg.PARAMS['melt_f_default'])
+
         # Let's calibrate on precip
         reset_observation_file(gdir)
         mb_calibration_from_scalar_mb(gdir,

@@ -66,13 +66,15 @@ you get the one of ``cfg.PARAMS``:
     # use another creep parameter for the runs of this glacier only
     gdir.settings['glen_a'] = 1e-24
 
-What a task computes for a glacier (``melt_f``, ``prcp_fac``,
-``inversion_glen_a``, ``inversion_fs``) is not a parameter: it is only in
-the settings of the glacier, once the task has run. The corresponding
-parameters are ``melt_f_default``, ``prcp_fac_default``,
-``inversion_glen_a_default`` and ``inversion_fs_default``: the values the
-tasks use or start from. A calibration always starts from them, not from
-the result of a calibration made before.
+The parameters which a task computes for each glacier (``melt_f``,
+``prcp_fac``, ``temp_bias``, ``inversion_glen_a``, ``inversion_fs``) are
+not global parameters: they are only in the settings of the glacier, once
+the task has run. The corresponding global parameters in ``cfg.PARAMS``
+are ``melt_f_default``, ``prcp_fac_default``,
+``temp_bias_default``, ``inversion_glen_a_default`` and
+``inversion_fs_default``: the values the tasks use or start from. A
+calibration always starts from them, not from the result of a calibration
+made before.
 
 The file is part of the glacier directory: it is copied and compressed with
 it, and the preprocessed directories you download come with theirs.

@@ -6380,6 +6380,9 @@ class TestMassBalanceModels:
         mbdf = gdir.get_ref_mb_data()['ANNUAL_BALANCE']
         ref_mb = mbdf.mean()
         ref_mb_period = f'{mbdf.index[0]}-01-01_{mbdf.index[-1] + 1}-01-01'
+        # keep the temperature bias of the preprocessed directory (a
+        # calibration starts from 0 otherwise)
+        temp_bias = gdir.settings['temp_bias']
 
         # prepare settings for pure Daily and SfcTypeDaily
         ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
@@ -6391,6 +6394,7 @@ class TestMassBalanceModels:
             observations_filesuffix='_daily',
             overwrite_gdir=True,
             ref_mb=ref_mb, ref_mb_period=ref_mb_period,
+            temp_bias=temp_bias,
             calibrate_param1='prcp_fac',
             calibrate_param2='melt_f',
             calibrate_param3='temp_bias',
@@ -6401,6 +6405,7 @@ class TestMassBalanceModels:
             observations_filesuffix='_daily_sfc',
             overwrite_gdir=True,
             ref_mb=ref_mb, ref_mb_period=ref_mb_period,
+            temp_bias=temp_bias,
             calibrate_param1='prcp_fac',
             calibrate_param2='melt_f',
             calibrate_param3='temp_bias',
