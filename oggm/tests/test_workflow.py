@@ -1048,7 +1048,7 @@ class TestGdirSettings:
         # test with a larger glen a parameter in the settings file
         custom_settings = ModelSettings(gdir,
                                         filesuffix='_large_glen_a', )
-        custom_settings['inversion_glen_a'] = gdir.settings['inversion_glen_a'] * 10
+        custom_settings['inversion_glen_a_default'] = gdir.settings['inversion_glen_a'] * 10
         workflow.inversion_tasks(gdir, settings_filesuffix='_large_glen_a',
                                  input_filesuffix='')
         assert default_volume > get_inversion_volume(gdir,

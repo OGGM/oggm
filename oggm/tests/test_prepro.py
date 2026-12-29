@@ -2773,6 +2773,26 @@ class TestInversion:
         np.testing.assert_allclose(glen_a_target, out['glen_a'],
                                    rtol=2e-3)
 
+    def test_inversion_starts_from_defaults(self, hef_entity):
+
+        gdir = self._hef_inversion_ready(self.testdir, hef_entity,
+                                         downstream=True)
+        tasks.prepare_for_inversion(gdir)
+        def_a = cfg.PARAMS['inversion_glen_a_default']
+        # the inversion uses the default A, not the one of the inversion
+        # before
+        vols = []
+        for fac in [1, 3]:
+            cfg.PARAMS['inversion_glen_a_default'] = def_a * fac
+            vols.append(tasks.mass_conservation_inversion(gdir))
+            assert gdir.settings['inversion_glen_a'] == def_a * fac
+        assert vols[0] > vols[1]
+        # what uses the inversion reads its A, not the default
+        cfg.PARAMS['inversion_glen_a_default'] = def_a
+        from oggm.core.inversion import _inversion_glen_a_and_fs
+        fs = cfg.PARAMS['inversion_fs_default']
+        assert _inversion_glen_a_and_fs(gdir.settings) == (def_a * 3, fs)
+
     def test_invert_hef_fs_fallback(self, hef_entity):
 
         gdir = self._hef_inversion_ready(self.testdir, hef_entity,
@@ -2907,8 +2927,8 @@ class TestInversion:
         hef_entity['RGIId'] = 'RGI60-11.00897'
         gdir = self._hef_inversion_ready(self.testdir, hef_entity)
 
-        gdir.settings['inversion_fs'] = 5.7e-20
-        gdir.settings['inversion_glen_a'] = 2.4e-24
+        cfg.PARAMS['inversion_fs_default'] = 5.7e-20
+        cfg.PARAMS['inversion_glen_a_default'] = 2.4e-24
 
         inversion.prepare_for_inversion(gdir,
                                         invert_with_rectangular=False,

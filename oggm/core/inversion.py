@@ -56,10 +56,12 @@ TRAPEZOID_MIN_BOTTOM_WIDTH = 1.
 
 
 def _inversion_glen_a_and_fs(settings, glen_a=None, fs=None):
-    """Glen A and the sliding parameter to use for the inversion.
+    """Glen A and the sliding parameter of the inversion of a glacier.
 
-    In this order: the given value, the one which the last inversion wrote
-    to the settings (``inversion_glen_a``, ``inversion_fs``), the default
+    For the functions which use the result of an inversion (not for the
+    inversion itself, which starts from the defaults). In this order: the
+    given value, the one which the last inversion wrote to the settings
+    (``inversion_glen_a``, ``inversion_fs``), the default
     (``inversion_glen_a_default``, ``inversion_fs_default``).
     """
     def _get(key):
@@ -505,7 +507,12 @@ def mass_conservation_inversion(gdir, settings_filesuffix='',
     """
 
     # Defaults
-    glen_a, fs = _inversion_glen_a_and_fs(gdir.settings, glen_a, fs)
+    # The defaults, not the values of a previous inversion: the result must
+    # not depend on what was done before
+    if glen_a is None:
+        glen_a = gdir.settings['inversion_glen_a_default']
+    if fs is None:
+        fs = gdir.settings['inversion_fs_default']
     if t_lambda is None:
         t_lambda = gdir.settings['trapezoid_lambdas']
 

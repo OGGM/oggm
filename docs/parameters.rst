@@ -72,9 +72,32 @@ not global parameters: they are only in the settings of the glacier, once
 the task has run. The corresponding global parameters in ``cfg.PARAMS``
 are ``melt_f_default``, ``prcp_fac_default``,
 ``temp_bias_default``, ``inversion_glen_a_default`` and
-``inversion_fs_default``: the values the tasks use or start from. A
-calibration always starts from them, not from the result of a calibration
-made before.
+``inversion_fs_default``: the values the tasks use or start from. Two
+rules hold for all of them:
+
+1. A task which **computes** a parameter of a glacier takes it from its
+   arguments, otherwise from the default. It never starts from what is
+   stored for the glacier: the same call gives the same result, whatever
+   was done before.
+2. A task which **uses** a parameter of a glacier reads what is stored for
+   it.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Parameters of a glacier
+     - Computed by
+     - Used by
+   * - ``melt_f``, ``prcp_fac``, ``temp_bias``
+     - the mass balance calibrations
+     - the mass balance models
+   * - ``inversion_glen_a``, ``inversion_fs``
+     - ``mass_conservation_inversion`` and the inversion calibrations
+     - ``compute_inversion_velocities``, the runs with
+       ``use_inversion_params_for_run``
+
+To keep a stored value in a new computation, pass it, for example
+``temp_bias=gdir.settings['temp_bias']``.
 
 The file is part of the glacier directory: it is copied and compressed with
 it, and the preprocessed directories you download come with theirs.
