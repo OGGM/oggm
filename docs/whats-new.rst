@@ -839,6 +839,23 @@ Breaking changes
   ``prepro_border`` gives a ``FutureWarning`` and still uses
   ``cfg.PARAMS['border']``: the argument will be required in v1.8.
   By `Fabien Maussion <https://github.com/fmaussion>`_
+- ``cfg.PARAMS['ref_mb_valid_window']`` is deprecated and will be removed
+  in v1.8 (:issue:`2092`). It was only read by ``gdir.get_ref_mb_data``:
+  use the ``y0`` and ``y1`` arguments of this method, of
+  ``get_ref_mb_glaciers`` and of ``mb_calibration_from_wgms_mb`` (new
+  arguments) instead. A value set by the user in ``cfg.PARAMS`` or in a
+  parameter file gives a ``FutureWarning`` and is still used.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
+- ``run_dynamic_spinup`` with ``store_model_evolution=True`` (the default)
+  now raises an ``InvalidParamsError`` when ``area_min_h`` or ``volume``
+  are not in ``store_diagnostic_variables`` (:issue:`2092`). Before, it
+  added ``area_min_h`` to the settings file of the glacier directory for
+  the time of the run and removed it afterwards. Both variables are in the
+  default list: only scripts which set their own list are concerned.
+  ``run_with_hydro`` now also checks at the start that ``mass`` is in the
+  list, and raises an ``InvalidParamsError`` (before: an
+  ``InvalidWorkflowError`` after the run).
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - The default map projection of the glacier directories
   (``cfg.PARAMS['map_proj']``) is now ``'utm'`` instead of ``'tmerc'``.
   This is what the preprocessed directories have been using for a while.

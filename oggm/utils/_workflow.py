@@ -669,11 +669,11 @@ def get_ref_mb_glaciers(gdirs, y0=None, y1=None):
     gdirs : list of :py:class:`oggm.GlacierDirectory` objects
         list of glaciers to check for valid reference mass balance data
     y0 : int
-        override the default behavior which is to check the available
-        climate data (or PARAMS['ref_mb_valid_window']) and decide
+        first year of the period to consider. Default: the first year of
+        the baseline climate data
     y1 : int
-        override the default behavior which is to check the available
-        climate data (or PARAMS['ref_mb_valid_window']) and decide
+        last year of the period to consider. Default: the last year of
+        the baseline climate data
 
     Returns
     -------
@@ -5025,11 +5025,11 @@ class GlacierDirectory(object):
         Parameters
         ----------
         y0 : int
-            override the default behavior which is to check the available
-            climate data (or PARAMS['ref_mb_valid_window']) and decide
+            first year of the period to return. Default: the first year of
+            the baseline climate data
         y1 : int
-            override the default behavior which is to check the available
-            climate data (or PARAMS['ref_mb_valid_window']) and decide
+            last year of the period to return. Default: the last year of
+            the baseline climate data
         input_filesuffix : str
             input_filesuffix of the climate_historical that should be used
             if y0 and y1 are not given. The default is to take the
@@ -5039,8 +5039,9 @@ class GlacierDirectory(object):
         if self._mbdf is None:
             self.set_ref_mb_data()
 
-        # logic for period
-        t0, t1 = self.settings['ref_mb_valid_window']
+        # logic for period. The deprecated parameter is still used if the
+        # user has set it (to be removed in OGGM v1.8)
+        t0, t1 = cfg.deprecated_param('ref_mb_valid_window') or (0, 0)
         if t0 > 0 and y0 is None:
             y0 = t0
         if t1 > 0 and y1 is None:

@@ -186,6 +186,21 @@ class TestPreproHelpers:
         assert gdir.has_file("climate_historical")
         assert "apparent_mb_from_any_mb_residual" in gdir.get_diagnostics()
 
+    def test_calibrate_wgms_mb_period(self, hef_entity):
+        gdir = _hef_widths(self.testdir, hef_entity)
+        climate.process_custom_climate_data(gdir)
+        massbalance.mb_calibration_from_wgms_mb(gdir, y0=1980, y1=1989)
+        mbdf = gdir.get_ref_mb_data(y0=1980, y1=1989)
+        ref_mb = gdir.observations["ref_mb"]
+        assert list(ref_mb["years"]) == list(range(1980, 1990))
+        np.testing.assert_allclose(ref_mb["value"],
+                                   mbdf["ANNUAL_BALANCE"].mean())
+        # the calibrated model matches the observations of this period
+        mb_mod = massbalance.MonthlyTIModel(gdir)
+        h, w = gdir.get_inversion_flowline_hw()
+        mb = mb_mod.get_specific_mb(heights=h, widths=w, year=ref_mb["years"])
+        np.testing.assert_allclose(np.mean(mb), ref_mb["value"], atol=1e-2)
+
     def test_cru_gdir(self, hef_entity):
         cfg.PATHS["climate_file"] = ""
         cfg.PARAMS["baseline_climate"] = "CRU"
