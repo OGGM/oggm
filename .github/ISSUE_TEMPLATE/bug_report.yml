@@ -1,0 +1,36 @@
+name: Bug report
+description: Something does not work as expected
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Code to reproduce the problem
+      description: As short as possible, with the RGI ids of the glaciers and the preprocessed directories you used, if any.
+      render: python
+  - type: textarea
+    id: log
+    attributes:
+      label: Error message
+      description: The full traceback, if there is one.
+      render: text
+  - type: textarea
+    id: versions
+    attributes:
+      label: OGGM version and system
+      description: The output of `python -c "from oggm import utils; print(utils.show_versions())"`
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: ai
+    attributes:
+      label: Use of AI
+      description: If you used AI to find the problem or write this report, tell us which tool and model. See our [policy](https://docs.oggm.org/en/latest/contributing.html#automated-contributions-policy).
