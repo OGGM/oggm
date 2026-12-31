@@ -6518,6 +6518,7 @@ def _mb_global_params_from_model(mb_mod):
 @entity_task(log, writes=['mb_calib'])
 def mb_calibration_from_wgms_mb(gdir, settings_filesuffix='',
                                 observations_filesuffix='',
+                                y0=None, y1=None,
                                 **kwargs):
     """Calibrate for in-situ, annual MB.
 
@@ -6538,6 +6539,12 @@ def mb_calibration_from_wgms_mb(gdir, settings_filesuffix='',
         The observations filesuffix, where the used calibration data will be
         stored. Code-wise the observations_filesuffix is set in the @entity-task
         decorater.
+    y0 : int
+        first year of the observations to use. Default: the first year of
+        the baseline climate data
+    y1 : int
+        last year of the observations to use. Default: the last year of
+        the baseline climate data
     **kwargs : any kwarg accepted by mb_calibration_from_scalar_mb
     except `ref_mb` and `ref_mb_years`
     """
@@ -6545,7 +6552,7 @@ def mb_calibration_from_wgms_mb(gdir, settings_filesuffix='',
     # Note that this currently does not work for hydro years (WGMS uses hydro)
     # A way to go would be to teach the mb models to use calendar years
     # internally but still output annual MB in hydro convention.
-    mbdf = gdir.get_ref_mb_data()
+    mbdf = gdir.get_ref_mb_data(y0=y0, y1=y1)
     # Keep only valid values
     mbdf = mbdf.loc[~mbdf['ANNUAL_BALANCE'].isnull()]
 

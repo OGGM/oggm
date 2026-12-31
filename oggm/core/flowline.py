@@ -4961,6 +4961,11 @@ def run_with_hydro(gdir, settings_filesuffix='',
         raise InvalidParamsError('run_with_hydro only works with '
                                  "PARAMS['store_model_geometry'] = True "
                                  "for now.")
+    if 'mass' not in gdir.settings['store_diagnostic_variables']:
+        raise InvalidParamsError('run_with_hydro needs the total glacier '
+                                 "mass of the dynamical run. Please add "
+                                 "'mass' to "
+                                 "PARAMS['store_diagnostic_variables'].")
 
     if fixed_geometry_spinup_yr is not None:
         kwargs['fixed_geometry_spinup_yr'] = fixed_geometry_spinup_yr
@@ -5041,11 +5046,6 @@ def run_with_hydro(gdir, settings_filesuffix='',
     # and firn with lower densities.
     fpath_diag = gdir.get_filepath('model_diagnostics', filesuffix=suffix)
     with xr.open_dataset(fpath_diag) as ds_diag:
-        if 'mass_kg' not in ds_diag:
-            raise InvalidWorkflowError(
-                'run_with_hydro needs the total glacier mass of the '
-                "dynamical run. Please add 'mass' to "
-                "PARAMS['store_diagnostic_variables'].")
         model_mass_kg = dict(zip(ds_diag['time'].values,
                                  ds_diag['mass_kg'].values))
 
