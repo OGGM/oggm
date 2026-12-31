@@ -12949,8 +12949,13 @@ class TestSemiImplicitModel:
         gdir.create_new_settings(
             sfx, data={'trapezoid_lambdas': 12,
                        'downstream_line_shape': 'trapezoidal'})
+        # keep the A and fs calibrated for the test glacier (an inversion
+        # starts from the defaults otherwise)
+        glen_a = gdir.settings['inversion_glen_a']
+        fs = gdir.settings['inversion_fs']
         inversion.prepare_for_inversion(gdir)
-        inversion.mass_conservation_inversion(gdir, settings_filesuffix=sfx)
+        inversion.mass_conservation_inversion(gdir, settings_filesuffix=sfx,
+                                              glen_a=glen_a, fs=fs)
         inversion.filter_inversion_output(gdir, settings_filesuffix=sfx)
         init_present_time_glacier(gdir, settings_filesuffix=sfx,
                                   input_filesuffix='', output_filesuffix='')
@@ -12970,8 +12975,6 @@ class TestSemiImplicitModel:
         assert is_tri.sum() > 10
         assert np.all(fl._w0_m[is_tri] > 0)
 
-        glen_a = gdir.settings['inversion_glen_a']
-        fs = gdir.settings['inversion_fs']
         mb = massbalance.ConstantMassBalance(gdir, y0=1930)
         vols = []
         for model_class in [SemiImplicitModel, FluxBasedModel]:

@@ -54,7 +54,6 @@ MIN_WIDTH_FOR_INV = 10
 TRAPEZOID_MIN_BOTTOM_WIDTH = 1.
 
 
-
 def _inversion_glen_a_and_fs(settings, glen_a=None, fs=None):
     """Glen A and the sliding parameter of the inversion of a glacier.
 
@@ -489,9 +488,11 @@ def mass_conservation_inversion(gdir, settings_filesuffix='',
         this add a suffix to the output file (useful to avoid overwriting
         previous experiments)
     glen_a : float
-        glen's creep parameter A. Defaults to gdir.settings.
+        glen's creep parameter A. Defaults to
+        gdir.settings['inversion_glen_a_default'].
     fs : float
-        sliding parameter. Defaults to gdir.settings.
+        sliding parameter. Defaults to
+        gdir.settings['inversion_fs_default'].
     write: bool
         default behavior is to compute the thickness and write the
         results in the pickle. Set to False in order to spare time
@@ -506,7 +507,6 @@ def mass_conservation_inversion(gdir, settings_filesuffix='',
         rectangular and NaN for parabolic grid points).
     """
 
-    # Defaults
     # The defaults, not the values of a previous inversion: the result must
     # not depend on what was done before
     if glen_a is None:

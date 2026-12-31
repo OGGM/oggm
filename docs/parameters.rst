@@ -78,7 +78,9 @@ rules hold for all of them:
 1. A task which **computes** a parameter of a glacier takes it from its
    arguments, otherwise from the default. It never starts from what is
    stored for the glacier: the same call gives the same result, whatever
-   was done before.
+   was done before. The one exception is
+   ``run_dynamic_melt_f_calibration``, which refines an existing
+   calibration: it starts from the stored ``melt_f`` and replaces it.
 2. A task which **uses** a parameter of a glacier reads what is stored for
    it.
 

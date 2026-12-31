@@ -787,7 +787,8 @@ Breaking changes
   by a task (``gdir.settings['melt_f']``). They are no longer global
   parameters in ``cfg.PARAMS``, which only has their defaults. The
   old names still work in ``cfg.PARAMS`` and in parameter files until
-  v1.8, with a ``FutureWarning``: they stand for the new local parameters.
+  v1.8, with a ``FutureWarning``: they stand for the new ``_default``
+  parameters.
   As in v1.6, the tasks which compute these parameters start from the
   defaults, whatever was computed for the glacier before: the mass
   balance calibration from ``melt_f_default``, ``prcp_fac_default`` and
