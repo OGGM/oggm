@@ -450,8 +450,12 @@ class DisableLogger():
         logging.disable(logging.NOTSET)
 
 
+class _TaskTimeoutError(TimeoutError):
+    """Raised in a task which runs longer than PARAMS['task_timeout']."""
+
+
 def _timeout_handler(signum, frame):
-    raise TimeoutError('This task was killed because of timeout')
+    raise _TaskTimeoutError('This task was killed because of timeout')
 
 
 class entity_task(object):
@@ -554,15 +558,29 @@ class entity_task(object):
             # the settings record which task read a build parameter first
             running_tasks = gdir.__dict__.setdefault('_running_tasks', [])
             running_tasks.append(task_func.__name__)
+            # The timeout is for the outermost task: a task called by
+            # another task (run_with_hydro calls the run tasks, the dynamic
+            # melt_f calibration calls run_dynamic_spinup many times) must
+            # not restart or cancel the alarm of the task which called it
+            is_nested = len(running_tasks) > 1
+            # an integer number of seconds (signal.alarm accepts nothing
+            # else), also when the parameter was set as a float
+            task_timeout = 0
+            if not is_nested:
+                task_timeout = int(np.ceil(gdir.settings['task_timeout']))
             try:
-                if gdir.settings['task_timeout'] > 0:
+                if task_timeout > 0:
                     signal.signal(signal.SIGALRM, _timeout_handler)
-                    signal.alarm(gdir.settings['task_timeout'])
+                    signal.alarm(task_timeout)
                 ex_t = time.time()
-                out = task_func(gdir, **kwargs)
+                try:
+                    out = task_func(gdir, **kwargs)
+                finally:
+                    # also when the task fails: the alarm would otherwise
+                    # go off later, outside of the task
+                    if task_timeout > 0:
+                        signal.alarm(0)
                 ex_t = time.time() - ex_t
-                if gdir.settings['task_timeout'] > 0:
-                    signal.alarm(0)
                 # these delete the directory: there is nothing to log to
                 if task_name not in ('gdir_to_tar', 'gdir_to_archive'):
                     if add_to_log_file:
@@ -577,8 +595,11 @@ class entity_task(object):
                     self.log.error('%s occurred during task %s on %s: %s',
                                    type(err).__name__, task_name,
                                    gdir.rgi_id, str(err))
+                # a timeout ends the outermost task, not only the nested
+                # task which was running when the time was over
                 if (not continue_on_error or
-                        isinstance(err, BuildParamsMismatchError)):
+                        isinstance(err, BuildParamsMismatchError) or
+                        (is_nested and isinstance(err, _TaskTimeoutError))):
                     raise
 
                 if self.fallback is not None:

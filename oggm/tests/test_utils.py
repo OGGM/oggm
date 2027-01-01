@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
+import signal
 import hashlib
 import tarfile
 import zipfile
@@ -91,6 +92,29 @@ def _task_reading_settings(gdir, settings_filesuffix='', keys=None):
 def _other_task_reading_settings(gdir, settings_filesuffix='', keys=None):
     """A second dummy task which reads parameters from the settings."""
     return [gdir.settings[k] for k in keys]
+
+
+@utils.entity_task(logging.getLogger(__name__))
+def _task_sleeping(gdir, seconds=None):
+    """Dummy task which sleeps, by default only for RGI60-11.00002."""
+    if seconds is None:
+        seconds = 30 if gdir.rgi_id == 'RGI60-11.00002' else 0
+    time.sleep(seconds)
+    return gdir.rgi_id
+
+
+@utils.entity_task(logging.getLogger(__name__))
+def _task_failing(gdir):
+    """Dummy task which fails."""
+    raise RuntimeError('This task fails')
+
+
+@utils.entity_task(logging.getLogger(__name__))
+def _task_calling_sleeping_tasks(gdir, n=1, seconds=0, **kwargs):
+    """Dummy task which calls another task several times."""
+    for _ in range(n):
+        _task_sleeping(gdir, seconds=seconds, **kwargs)
+    return n
 
 
 def _download_lock_type(gdir):
@@ -2394,6 +2418,111 @@ class TestParamsFollowUps:
         assert cfg.PARAMS['evolution_model'] == 'auto'
 
 
+@pytest.mark.skipif(not hasattr(signal, 'SIGALRM'),
+                    reason='task_timeout needs signal.SIGALRM')
+class TestTaskTimeout:
+    """PARAMS['task_timeout'] ends the entity tasks which run too long."""
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, tmp_path):
+        cfg.initialize()
+        cfg.PARAMS['use_intersects'] = False
+        cfg.PARAMS['use_multiprocessing'] = False
+        cfg.PARAMS['continue_on_error'] = True
+        self.testdir = str(tmp_path)
+        hef_file = utils.get_demo_file('Hintereisferner_RGI6.shp')
+        self.entity = gpd.read_file(hef_file).iloc[0]
+        yield
+        # whatever happens in a test, no alarm is left for the next ones
+        signal.alarm(0)
+
+    def _new_gdir(self, rgi_id='RGI60-11.00897'):
+        entity = self.entity.copy()
+        entity['RGIId'] = rgi_id
+        return oggm.GlacierDirectory(entity, base_dir=self.testdir)
+
+    @staticmethod
+    def _no_alarm_left():
+        return signal.getitimer(signal.ITIMER_REAL)[0] == 0
+
+    def test_parameter_is_an_integer(self, tmp_path):
+        # signal.alarm only accepts integers
+        assert cfg.PARAMS['task_timeout'] == 0
+        assert isinstance(cfg.PARAMS['task_timeout'], int)
+        # given as for oggm_prepro: --override-params or --params-file
+        for value in [5, 5., '5']:
+            cfg.initialize(params={'task_timeout': value})
+            assert cfg.PARAMS['task_timeout'] == 5
+            assert isinstance(cfg.PARAMS['task_timeout'], int)
+        params_file = str(tmp_path / 'params.cfg')
+        with open(params_file, 'w') as f:
+            f.write('task_timeout = 7\n')
+        cfg.initialize(file=params_file)
+        assert cfg.PARAMS['task_timeout'] == 7
+        assert isinstance(cfg.PARAMS['task_timeout'], int)
+
+    @pytest.mark.parametrize('timeout', [1, 1., 0.2])
+    def test_timeout(self, timeout):
+        # also when the parameter is set as a float after the initialisation
+        cfg.PARAMS['task_timeout'] = timeout
+        gdirs = [self._new_gdir('RGI60-11.00001'),
+                 self._new_gdir('RGI60-11.00002'),
+                 self._new_gdir('RGI60-11.00003')]
+        assert gdirs[1].settings['task_timeout'] == timeout
+        t0 = time.time()
+        out = workflow.execute_entity_task(_task_sleeping, gdirs)
+        assert time.time() - t0 < 10
+        # the slow glacier is an error, the other ones carry on
+        assert out == ['RGI60-11.00001', None, 'RGI60-11.00003']
+        assert gdirs[0].get_task_status('_task_sleeping') == 'SUCCESS'
+        assert gdirs[2].get_task_status('_task_sleeping') == 'SUCCESS'
+        status = gdirs[1].get_task_status('_task_sleeping')
+        assert status == ('_TaskTimeoutError: This task was killed because '
+                          'of timeout')
+        assert self._no_alarm_left()
+
+        # no timeout: the task is not stopped
+        cfg.PARAMS['task_timeout'] = 0
+        assert _task_sleeping(gdirs[1], seconds=1.5) == 'RGI60-11.00002'
+
+    def test_alarm_is_cancelled_when_the_task_fails(self):
+        cfg.PARAMS['task_timeout'] = 2
+        gdir = self._new_gdir()
+        assert _task_failing(gdir) is None
+        assert self._no_alarm_left()
+        # otherwise the alarm would end the process here
+        time.sleep(2.5)
+        with pytest.raises(RuntimeError, match='This task fails'):
+            _task_failing(gdir, continue_on_error=False)
+        assert self._no_alarm_left()
+
+    def test_timeout_is_for_the_outermost_task(self):
+        # Each nested task is shorter than the timeout, all of them together
+        # are longer: nested tasks neither restart nor cancel the alarm
+        cfg.PARAMS['task_timeout'] = 2
+        gdir = self._new_gdir()
+        t0 = time.time()
+        out = _task_calling_sleeping_tasks(gdir, n=20, seconds=0.5)
+        assert 1.5 < time.time() - t0 < 5
+        assert out is None
+        for task in ['_task_calling_sleeping_tasks', '_task_sleeping']:
+            assert 'killed because of timeout' in gdir.get_task_status(task)
+        assert self._no_alarm_left()
+
+        # all of them together are shorter than the timeout
+        assert _task_calling_sleeping_tasks(gdir, n=2, seconds=0.5) == 2
+        assert gdir.get_task_status('_task_sleeping') == 'SUCCESS'
+        assert self._no_alarm_left()
+
+        # the timeout also ends the outermost task when the nested one is
+        # called with continue_on_error=False and the outermost one is not
+        # (as in the dynamic melt_f calibration)
+        with pytest.raises(TimeoutError):
+            _task_calling_sleeping_tasks(gdir, n=20, seconds=0.5,
+                                         continue_on_error=False)
+        assert self._no_alarm_left()
+
+
 class TestAutoShapeAndModel:
     """The defaults which adapt to the flowline type."""
 
@@ -4642,7 +4771,9 @@ class TestPreproCLI:
         run_prepro_levels(rgi_version='61', rgi_reg='11', border=20,
                           output_folder=odir, working_dir=wdir, is_test=True,
                           rgi_file=rgidf, intersects_file=inter,
-                          override_params={**params, 'use_mp_spawn': True},
+                          # task_timeout: a wrong type would fail all tasks
+                          override_params={**params, 'use_mp_spawn': True,
+                                           'task_timeout': 3600},
                           disable_mp=False,
                           mb_calibration_strategy='melt_temp',
                           inversion_volume_dataset='consensus',

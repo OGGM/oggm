@@ -731,6 +731,7 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
     PARAMS['use_compression'] = cp.as_bool('use_compression')
     PARAMS['border'] = cp.as_int('border')
     PARAMS['mpi_recv_buf_size'] = cp.as_int('mpi_recv_buf_size')
+    PARAMS['task_timeout'] = cp.as_int('task_timeout')
     PARAMS['use_multiple_flowlines'] = cp.as_bool('use_multiple_flowlines')
     PARAMS['filter_min_slope'] = cp.as_bool('filter_min_slope')
     PARAMS['downstream_line_shape'] = cp['downstream_line_shape']
@@ -817,7 +818,7 @@ def initialize_minimal(file=None, logging_level='INFO', params=None):
            'mpi_recv_buf_size', 'map_proj', 'evolution_model',
            'hydro_month_sh', 'hydro_month_nh', 'by_bin_bins',
            'use_intersects', 'filter_min_slope', 'clip_tidewater_border',
-           'auto_skip_task', 'ref_mb_valid_window',
+           'auto_skip_task', 'task_timeout', 'ref_mb_valid_window',
            'rgi_version', 'use_mp_spawn', 'calving_use_limiter',
            'use_rgi_area', 'baseline_climate',
            'calving_line_extension', 'use_kcalving_for_run', 'lru_maxsize',
