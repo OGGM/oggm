@@ -579,6 +579,23 @@ Enhancements
 Bug fixes
 ~~~~~~~~~
 
+- ``PARAMS['task_timeout']`` did not work:
+
+  - the parameter was read as a float, and ``signal.alarm`` only accepts
+    integers. Every entity task failed with a ``TypeError`` when it was set
+    through a parameter file or ``cfg.initialize(params=...)`` (and so also
+    through ``oggm_prepro --params-file`` or ``--override-params``). It is
+    now read as an integer, and a float set in ``cfg.PARAMS`` is rounded up
+    to the next second.
+  - tasks which call other tasks (``run_with_hydro`` calls the run tasks,
+    the dynamic melt_f calibration calls ``run_dynamic_spinup`` many times)
+    restarted and cancelled the alarm with each nested task. The time limit
+    was for each nested task alone, and no limit was left after the first
+    one. The timeout is now for the outermost task and ends it.
+  - the alarm was not cancelled when a task failed, and could end the
+    process later.
+
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - With 12 monthly values for ``temp_bias`` or ``prcp_fac``, the
   ``DailyTIModel`` repeated the 12 values along the days instead of using
   the value of the month of each day (and raised an error if the number of
