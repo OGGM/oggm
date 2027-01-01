@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation
+    url: https://docs.oggm.org
+    about: Many questions are answered in the documentation and its FAQ.

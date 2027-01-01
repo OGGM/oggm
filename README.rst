@@ -28,13 +28,15 @@ Get in touch
 
 - View the source code `on GitHub`_.
 - Report bugs or share your ideas on the `issue tracker`_.
-- Improve the model by submitting a `pull request`_.
+- Improve the model by submitting a `pull request`_. Please read our
+  `contributing guidelines`_ first, including the policy on the use of AI.
 - Or you can always send us an `e-mail`_ the good old way.
 
 .. _e-mail: info@oggm.org
 .. _on GitHub: https://github.com/OGGM/oggm
 .. _issue tracker: https://github.com/OGGM/oggm/issues
 .. _pull request: https://github.com/OGGM/oggm/pulls
+.. _contributing guidelines: https://docs.oggm.org/en/latest/contributing.html
 
 
 About

@@ -1,0 +1,15 @@
+name: Idea or question
+description: Suggest an improvement, or ask something about OGGM
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Your idea or question
+      description: For an idea, tell us what you would use it for. For a question, tell us what you already tried or read.
+    validations:
+      required: true
+  - type: input
+    id: ai
+    attributes:
+      label: Use of AI
+      description: If you used AI to write this, tell us which tool and model. See our [policy](https://docs.oggm.org/en/latest/contributing.html#automated-contributions-policy).
