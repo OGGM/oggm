@@ -1801,13 +1801,13 @@ class TestSettingsBuildParams:
         assert data[fr]['glen_n'] == '_task_reading_settings'
 
         # free parameters are never recorded
-        for k in ['cfl_number', 'evolution_model', 'melt_f', 'glen_a',
+        for k in ['cfl_number', 'evolution_model', 'melt_f_default', 'glen_a',
                   'continue_on_error']:
             assert gdir.settings[k] == cfg.PARAMS[k]
         cfg.PARAMS['cfl_number'] = 0.01
         # (a change of cfg.PARAMS is seen directly, without a task)
         assert gdir.settings['cfl_number'] == 0.01
-        _task_reading_settings(gdir, keys=['cfl_number', 'melt_f'])
+        _task_reading_settings(gdir, keys=['cfl_number', 'melt_f_default'])
         assert gdir.settings['cfl_number'] == 0.01
         data2 = gdir.read_yml('settings')
         assert data2 == data
@@ -2181,6 +2181,77 @@ class TestParamsFollowUps:
             gdir.settings['rgi_version']
         assert gdir.rgi_version == '60'
 
+    def test_defaults_of_task_results(self):
+        # melt_f & co are results of a task in the settings of a glacier
+        # directory. The parameters are their defaults or first guesses.
+        keys = ['melt_f', 'prcp_fac', 'inversion_glen_a', 'inversion_fs']
+        for k in keys:
+            assert k not in cfg.PARAMS.keys()
+            assert k + '_default' in cfg.FREE_PARAMS
+        # (temp_bias never was a global parameter: its default is new)
+        assert cfg.PARAMS['temp_bias_default'] == 0
+        assert 'temp_bias' not in cfg.PARAMS
+        # the old names still work until v1.8, with a warning: they stand
+        # for the new ones
+        msg = '`melt_f` was renamed to `melt_f_default`'
+        with pytest.warns(FutureWarning, match=msg):
+            assert cfg.PARAMS['melt_f'] == cfg.PARAMS['melt_f_default']
+        with pytest.warns(FutureWarning, match=msg):
+            cfg.PARAMS['melt_f'] = 7
+        assert cfg.PARAMS['melt_f_default'] == 7
+        with pytest.warns(FutureWarning, match=msg):
+            assert cfg.PARAMS.get('melt_f') == 7
+        with pytest.warns(FutureWarning, match=msg):
+            assert 'melt_f' in cfg.PARAMS
+        assert 'melt_f' not in cfg.PARAMS.keys()
+        with pytest.warns(FutureWarning, match='`prcp_fac` was renamed'):
+            assert cfg.PARAMS.get('prcp_fac', 'unset') is None
+        with pytest.warns(FutureWarning, match=msg):
+            cfg.initialize(params={'melt_f': 8})
+        assert cfg.PARAMS['melt_f_default'] == 8
+        assert 'melt_f' not in cfg.PARAMS.keys()
+        # both names at once is an error
+        with pytest.raises(InvalidParamsError, match='also given with its'):
+            cfg.initialize(params={'melt_f': 8, 'melt_f_default': 9})
+        # also in a parameter file (prcp_fac has no default value)
+        fp = os.path.join(self.testdir, 'params.cfg')
+        with open(fp, 'w') as f:
+            f.write('prcp_fac = 2.5\ninversion_glen_a = 1e-24\n')
+        with pytest.warns(FutureWarning, match='was renamed to'):
+            cfg.initialize(file=fp)
+        assert cfg.PARAMS['prcp_fac_default'] == 2.5
+        assert cfg.PARAMS['inversion_glen_a_default'] == 1e-24
+        with pytest.raises(InvalidParamsError, match='also given with its'):
+            cfg.initialize(file=fp, params={'prcp_fac_default': 3})
+        # the new names give no warning
+        with open(fp, 'w') as f:
+            f.write('melt_f_default = 6\n')
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', FutureWarning)
+            cfg.initialize(file=fp)
+            assert cfg.PARAMS['melt_f_default'] == 6
+            assert cfg.PARAMS['prcp_fac_default'] is None
+
+        cfg.initialize()
+        cfg.PARAMS['use_intersects'] = False
+        gdir = self._new_gdir()
+        for k in keys:
+            # no task has run: there is no result, only a default
+            with pytest.raises(KeyError):
+                gdir.settings[k]
+            assert gdir.settings[k + '_default'] == cfg.PARAMS[k + '_default']
+        # the inversion functions use the result if there is one
+        from oggm.core.inversion import _inversion_glen_a_and_fs
+        def_a = cfg.PARAMS['inversion_glen_a_default']
+        with warnings.catch_warnings():
+            warnings.simplefilter('error', FutureWarning)
+            assert _inversion_glen_a_and_fs(gdir.settings) == (def_a, 0)
+            assert _inversion_glen_a_and_fs(cfg.PARAMS) == (def_a, 0)
+        assert _inversion_glen_a_and_fs(gdir.settings, 1, 2) == (1, 2)
+        gdir.settings['inversion_glen_a'] = def_a * 2
+        assert _inversion_glen_a_and_fs(gdir.settings) == (def_a * 2, 0)
+        assert _inversion_glen_a_and_fs(gdir.settings, fs=3) == (def_a * 2, 3)
+
     def test_ref_mb_valid_window_is_not_a_parameter(self):
         k = 'ref_mb_valid_window'
         assert k not in cfg.PARAMS
@@ -2408,8 +2479,7 @@ class TestBuildParamsOfRealDirectory:
         # only build parameters are recorded
         assert set(fr) <= cfg.BUILD_PARAMS
         assert set(fr) <= set(data)
-        for k in cfg.FREE_PARAMS - {'melt_f', 'prcp_fac', 'inversion_glen_a',
-                                    'inversion_fs'}:
+        for k in cfg.FREE_PARAMS:
             assert k not in data, k
 
         # Copies and tar files keep the record
@@ -2809,7 +2879,7 @@ class TestStartFromV14:
                                                   prepro_rgi_version='62',
                                                   prepro_border=40)
 
-        cfg.PARAMS['prcp_fac'] = 2.5
+        cfg.PARAMS['prcp_fac_default'] = 2.5
 
         n_intersects = 0
         for gdir in gdirs:
@@ -4016,7 +4086,7 @@ class TestPreproCLI:
         assert glen_a['glen_a_factor'] > 0
         np.testing.assert_allclose(glen_a['glen_a'],
                                    glen_a['glen_a_factor'] *
-                                   cfg.PARAMS['inversion_glen_a'])
+                                   cfg.PARAMS['inversion_glen_a_default'])
 
         # Given back, it reproduces the inversion without calibrating again
         redo_dir = os.path.join(self.testdir, 'redo_out')
@@ -4207,7 +4277,7 @@ class TestPreproCLI:
                           continue_on_error=False,
                           override_params={'geodetic_mb_period': ref_mb_period,
                                            'baseline_climate': 'CRU',
-                                           'prcp_fac': 2.5,
+                                           'prcp_fac_default': 2.5,
                                            'use_mp_spawn': True,
                                            }
                           )
@@ -4413,7 +4483,7 @@ class TestPreproCLI:
                                                'baseline_climate': 'CRU',
                                                'evolution_model': evolution_model,
                                                'downstream_line_shape': downstream_line_shape,
-                                               'prcp_fac': 2.5,
+                                               'prcp_fac_default': 2.5,
                                                'use_mp_spawn': True,
                                                })
 
@@ -4562,7 +4632,7 @@ class TestPreproCLI:
 
         params = {'geodetic_mb_period': '2000-01-01_2010-01-01',
                   'baseline_climate': 'CRU',
-                  'prcp_fac': 2.5,
+                  'prcp_fac_default': 2.5,
                   'evolution_model': 'MassRedistributionCurve',
                   'downstream_line_shape': 'parabola',
                   }
@@ -4697,7 +4767,7 @@ class TestPreproCLI:
                           logging_level='INFO', max_level=5, elev_bands=True,
                           override_params={'geodetic_mb_period': ref_mb_period,
                                            'baseline_climate': 'CRU',
-                                           'prcp_fac': 2.5,
+                                           'prcp_fac_default': 2.5,
                                            'use_mp_spawn': True,
                                            }
                           )

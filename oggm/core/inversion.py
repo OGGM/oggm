@@ -54,6 +54,30 @@ MIN_WIDTH_FOR_INV = 10
 TRAPEZOID_MIN_BOTTOM_WIDTH = 1.
 
 
+def _inversion_glen_a_and_fs(settings, glen_a=None, fs=None):
+    """Glen A and the sliding parameter of the inversion of a glacier.
+
+    For the functions which use the result of an inversion (not for the
+    inversion itself, which starts from the defaults). In this order: the
+    given value, the one which the last inversion wrote to the settings
+    (``inversion_glen_a``, ``inversion_fs``), the default
+    (``inversion_glen_a_default``, ``inversion_fs_default``).
+    """
+    def _get(key):
+        if settings is not cfg.PARAMS:
+            try:
+                return settings[key]
+            except KeyError:
+                pass
+        return settings[key + '_default']
+
+    if glen_a is None:
+        glen_a = _get('inversion_glen_a')
+    if fs is None:
+        fs = _get('inversion_fs')
+    return glen_a, fs
+
+
 @entity_task(log, writes=['inversion_input'])
 def prepare_for_inversion(gdir,
                           settings_filesuffix='',
@@ -250,10 +274,7 @@ def sia_thickness_via_optim(slope, width, flux, settings=None,
     if width <= MIN_WIDTH_FOR_INV:
         return 0
 
-    if glen_a is None:
-        glen_a = settings['inversion_glen_a']
-    if fs is None:
-        fs = settings['inversion_fs']
+    glen_a, fs = _inversion_glen_a_and_fs(settings, glen_a, fs)
     if t_lambda is None:
         t_lambda = settings['trapezoid_lambdas']
     if shape not in ['parabolic', 'rectangular', 'trapezoid']:
@@ -310,10 +331,7 @@ def sia_thickness(slope, width, flux, settings=None,
     if settings is None:
         settings = cfg.PARAMS
 
-    if glen_a is None:
-        glen_a = settings['inversion_glen_a']
-    if fs is None:
-        fs = settings['inversion_fs']
+    glen_a, fs = _inversion_glen_a_and_fs(settings, glen_a, fs)
     if shape not in ['parabolic', 'rectangular']:
         raise InvalidParamsError('shape must be `parabolic` or `rectangular`, '
                                  'not: {}'.format(shape))
@@ -470,9 +488,11 @@ def mass_conservation_inversion(gdir, settings_filesuffix='',
         this add a suffix to the output file (useful to avoid overwriting
         previous experiments)
     glen_a : float
-        glen's creep parameter A. Defaults to gdir.settings.
+        glen's creep parameter A. Defaults to
+        gdir.settings['inversion_glen_a_default'].
     fs : float
-        sliding parameter. Defaults to gdir.settings.
+        sliding parameter. Defaults to
+        gdir.settings['inversion_fs_default'].
     write: bool
         default behavior is to compute the thickness and write the
         results in the pickle. Set to False in order to spare time
@@ -487,11 +507,12 @@ def mass_conservation_inversion(gdir, settings_filesuffix='',
         rectangular and NaN for parabolic grid points).
     """
 
-    # Defaults
+    # The defaults, not the values of a previous inversion: the result must
+    # not depend on what was done before
     if glen_a is None:
-        glen_a = gdir.settings['inversion_glen_a']
+        glen_a = gdir.settings['inversion_glen_a_default']
     if fs is None:
-        fs = gdir.settings['inversion_fs']
+        fs = gdir.settings['inversion_fs_default']
     if t_lambda is None:
         t_lambda = gdir.settings['trapezoid_lambdas']
 
@@ -782,16 +803,15 @@ def compute_inversion_velocities(gdir, settings_filesuffix='',
         the default is to check if sliding was used for the inversion
         (fs != 0)
     glen_a : float
-        Glen's deformation parameter A. Defaults to PARAMS['inversion_glen_a']
+        Glen's deformation parameter A. Defaults to the one of the
+        inversion (``gdir.settings['inversion_glen_a']``)
     fs : float
-        sliding paramter, defaults to PARAMS['inversion_fs']
+        sliding parameter. Defaults to the one of the inversion
+        (``gdir.settings['inversion_fs']``)
     """
 
     # Defaults
-    if glen_a is None:
-        glen_a = gdir.settings['inversion_glen_a']
-    if fs is None:
-        fs = gdir.settings['inversion_fs']
+    glen_a, fs = _inversion_glen_a_and_fs(gdir.settings, glen_a, fs)
 
     rho = gdir.settings['ice_density']
     glen_n = gdir.settings['glen_n']

@@ -175,7 +175,7 @@ def test_multiple_inversion(tmp_path):
     cfg.PARAMS['border'] = 40
     cfg.PARAMS['baseline_climate'] = 'CUSTOM'
     cfg.PARAMS['trapezoid_lambdas'] = 1
-    cfg.PARAMS['prcp_fac'] = 2.5
+    cfg.PARAMS['prcp_fac_default'] = 2.5
     cfg.PARAMS['map_proj'] = 'tmerc'
     cfg.PATHS['working_dir'] = testdir
 
@@ -259,7 +259,7 @@ def test_multiple_models(tmp_path):
     cfg.PATHS['working_dir'] = testdir
     cfg.PARAMS['baseline_climate'] = 'CUSTOM'
     cfg.PARAMS['trapezoid_lambdas'] = 1
-    cfg.PARAMS['prcp_fac'] = 2.5
+    cfg.PARAMS['prcp_fac_default'] = 2.5
     cfg.PARAMS['border'] = 40
     cfg.PARAMS['map_proj'] = 'tmerc'
 
@@ -376,7 +376,7 @@ def test_chhota_shigri(tmp_path):
     cfg.PARAMS['use_intersects'] = False
     cfg.PATHS['working_dir'] = testdir
     cfg.PARAMS['trapezoid_lambdas'] = 1
-    cfg.PARAMS['prcp_fac'] = 2.5
+    cfg.PARAMS['prcp_fac_default'] = 2.5
     cfg.PARAMS['map_proj'] = 'tmerc'
 
     hef_file = get_demo_file('divides_RGI50-14.15990.shp')
@@ -419,7 +419,7 @@ def test_ice_cap(tmp_path):
     cfg.PARAMS['border'] = 60
     cfg.PATHS['working_dir'] = testdir
     cfg.PARAMS['trapezoid_lambdas'] = 1
-    cfg.PARAMS['prcp_fac'] = 2.5
+    cfg.PARAMS['prcp_fac_default'] = 2.5
     cfg.PARAMS['map_proj'] = 'tmerc'
 
     df = gpd.read_file(get_demo_file('divides_RGI50-05.08389.shp'))
@@ -462,7 +462,7 @@ def test_coxe(tmp_path):
     # (the reference image was made with the former default)
     cfg.PARAMS['calving_line_extension'] = 30
     cfg.PARAMS['trapezoid_lambdas'] = 1
-    cfg.PARAMS['prcp_fac'] = 2.5
+    cfg.PARAMS['prcp_fac_default'] = 2.5
     cfg.PARAMS['map_proj'] = 'tmerc'
 
     hef_file = get_demo_file('rgi_RGI50-01.10299.shp')

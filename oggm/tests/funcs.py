@@ -449,7 +449,7 @@ def init_hef(
     cfg.PARAMS['border'] = border
     cfg.PARAMS['evolution_model'] = 'FluxBased'
     cfg.PARAMS['downstream_line_shape'] = 'parabola'
-    cfg.PARAMS['prcp_fac'] = 2.5
+    cfg.PARAMS['prcp_fac_default'] = 2.5
     cfg.PARAMS['temp_bias_min'] = -10
     cfg.PARAMS['temp_bias_max'] = 10
     cfg.PARAMS['map_proj'] = 'tmerc'
@@ -564,7 +564,7 @@ def init_columbia(reset=False, *, base_dir):
     cfg.PARAMS['border'] = 10
     cfg.PARAMS['use_kcalving_for_inversion'] = True
     cfg.PARAMS['use_kcalving_for_run'] = True
-    cfg.PARAMS['prcp_fac'] = 2.5
+    cfg.PARAMS['prcp_fac_default'] = 2.5
     cfg.PARAMS['baseline_climate'] = 'CRU'
     cfg.PARAMS['evolution_model'] = 'FluxBased'
     cfg.PARAMS['map_proj'] = 'tmerc'
@@ -614,7 +614,7 @@ def init_columbia_eb(dir_name, reset=False, round_dem=True, *, base_dir):
     cfg.PARAMS['border'] = 10
     cfg.PARAMS['use_kcalving_for_inversion'] = True
     cfg.PARAMS['use_kcalving_for_run'] = True
-    cfg.PARAMS['prcp_fac'] = 2.5
+    cfg.PARAMS['prcp_fac_default'] = 2.5
     cfg.PARAMS['baseline_climate'] = 'CRU'
     cfg.PARAMS['evolution_model'] = 'FluxBased'
     cfg.PARAMS['map_proj'] = 'tmerc'

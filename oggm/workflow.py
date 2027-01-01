@@ -842,7 +842,7 @@ def init_glacier_directories(rgidf=None, *, reset=False, force=False,
         # '3a' and '4a', which do not compare against an int
         if ('oggm_v1.4' in url and
                 str(from_prepro_level)[0] >= '3' and
-                not cfg.PARAMS['prcp_fac']):
+                not cfg.PARAMS['prcp_fac_default']):
             log.warning('You seem to be using v1.4 directories with a more '
                         'recent version of OGGM. While this is possible, be '
                         'aware that some defaults parameters have changed. '
@@ -1285,7 +1285,7 @@ def calibrate_inversion_from_ref_table(gdirs, settings_filesuffix='',
         factor to apply to default A
     glen_a_factor : float
         set this to skip the calibration altogether and invert all glaciers
-        with the given A factor (relative to the `inversion_glen_a` setting)
+        with the given A factor (relative to `inversion_glen_a_default`)
         and the given `fs`. This is useful to reproduce a previous
         calibration, for example when the glaciers of a region are processed
         in several independent jobs: calibrate once, then pass the resulting
@@ -1390,10 +1390,8 @@ def calibrate_inversion_from_ref_table(gdirs, settings_filesuffix='',
                           for gdir in gdirs], index=rids)
 
     # Optimize the diff to ref, using the settings of the first gdir.
-    # Read the default A only once, here: the inversion writes each A it
-    # tries back into the settings.
     gdirs_use[0].settings_filesuffix = settings_filesuffix
-    def_a = gdirs_use[0].settings['inversion_glen_a']
+    def_a = gdirs_use[0].settings['inversion_glen_a_default']
 
     def compute_vol(x, fs_x):
         inversion_tasks(gdirs_use, settings_filesuffix=settings_filesuffix,
@@ -1817,9 +1815,8 @@ def calibrate_inversion_from_volume(gdir,
     if ref_volume_m3 is None:
         raise InvalidParamsError('vol_ref_m3 must be provided (float or Series).')
 
-    # Optimize the diff to ref. Read the default A only once, here: the
-    # inversion writes each A it tries back into the settings.
-    def_a = gdir.settings['inversion_glen_a']
+    # Optimize the diff to ref
+    def_a = gdir.settings['inversion_glen_a_default']
 
     if gdir.settings['use_kcalving_for_inversion']:
         raise NotImplementedError('Calving not implemented yet')

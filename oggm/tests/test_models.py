@@ -546,7 +546,7 @@ def other_glacier_cfg():
     cfg.initialize()
     cfg.PATHS['dem_file'] = get_demo_file('srtm_oetztal.tif')
     cfg.PATHS['climate_file'] = get_demo_file('histalp_merged_hef.nc')
-    cfg.PARAMS['prcp_fac'] = 2.5
+    cfg.PARAMS['prcp_fac_default'] = 2.5
     cfg.PARAMS['baseline_climate'] = 'CRU'
 
 
@@ -3323,7 +3323,7 @@ class TestMassBalanceModels:
         # save old precipitation/temperature time series
         prcp_old = mb_mod.prcp.copy()
         temp_old = mb_mod.temp.copy()
-        prcp_fac_old = cfg.PARAMS['prcp_fac']
+        prcp_fac_old = cfg.PARAMS['prcp_fac_default']
         temp_bias_old = 0
         # basic checks
         assert mb_mod.prcp_fac == prcp_fac_old
@@ -5458,8 +5458,11 @@ class TestMassBalanceModels:
         ref_vol = tasks.get_inversion_volume(gdir)
         sfx = '_inv_firn'
         ModelSettings(gdir, filesuffix=sfx, parent_filesuffix='')
+        # (the test glacier was inverted with sliding and an A far from the
+        # default: without sliding, A is outside of the default bounds)
         kwargs = dict(settings_filesuffix=sfx, observations_filesuffix=sfx,
-                      input_filesuffix=sfx, output_filesuffix=sfx)
+                      input_filesuffix=sfx, output_filesuffix=sfx,
+                      a_bounds=(0.1, 100))
 
         # without buckets there is no firn
         massbalance.apparent_mb_from_any_mb(
@@ -6378,6 +6381,9 @@ class TestMassBalanceModels:
         mbdf = gdir.get_ref_mb_data()['ANNUAL_BALANCE']
         ref_mb = mbdf.mean()
         ref_mb_period = f'{mbdf.index[0]}-01-01_{mbdf.index[-1] + 1}-01-01'
+        # keep the temperature bias of the preprocessed directory (a
+        # calibration starts from 0 otherwise)
+        temp_bias = gdir.settings['temp_bias']
 
         # prepare settings for pure Daily and SfcTypeDaily
         ModelSettings(gdir, filesuffix='_daily', parent_filesuffix='')
@@ -6389,6 +6395,7 @@ class TestMassBalanceModels:
             observations_filesuffix='_daily',
             overwrite_gdir=True,
             ref_mb=ref_mb, ref_mb_period=ref_mb_period,
+            temp_bias=temp_bias,
             calibrate_param1='prcp_fac',
             calibrate_param2='melt_f',
             calibrate_param3='temp_bias',
@@ -6399,6 +6406,7 @@ class TestMassBalanceModels:
             observations_filesuffix='_daily_sfc',
             overwrite_gdir=True,
             ref_mb=ref_mb, ref_mb_period=ref_mb_period,
+            temp_bias=temp_bias,
             calibrate_param1='prcp_fac',
             calibrate_param2='melt_f',
             calibrate_param3='temp_bias',
@@ -12688,7 +12696,7 @@ class TestMassRedis:
         cfg.PARAMS['baseline_climate'] = ''
         cfg.PARAMS['use_multiprocessing'] = False
         cfg.PARAMS['min_ice_thick_for_length'] = 5
-        cfg.PARAMS['prcp_fac'] = 2.5
+        cfg.PARAMS['prcp_fac_default'] = 2.5
 
         hef_file = get_demo_file('Hintereisferner_RGI5.shp')
         entity = gpd.read_file(hef_file).iloc[0]
@@ -12731,7 +12739,7 @@ class TestMassRedis:
         # RGI5 id not estimate is available and here we just use the first guess
         # as it is done in calibrate_inversion_from_consensus
         workflow.inversion_tasks(gdir, settings_filesuffix=settings_filesuffix,
-                                 glen_a=0.1 * cfg.PARAMS['inversion_glen_a'])
+                                 glen_a=0.1 * cfg.PARAMS['inversion_glen_a_default'])
         tasks.init_present_time_glacier(gdir,
                                         settings_filesuffix=settings_filesuffix)
 
@@ -12819,7 +12827,7 @@ def merged_hef_cfg(class_case_dir):
     # should this be resetting working_dir at teardown?
     cfg.PATHS['working_dir'] = class_case_dir
     cfg.PARAMS['border'] = 100
-    cfg.PARAMS['prcp_fac'] = 1.75
+    cfg.PARAMS['prcp_fac_default'] = 1.75
     cfg.PARAMS['temp_melt'] = -1.75
 
 
@@ -12959,8 +12967,13 @@ class TestSemiImplicitModel:
         gdir.create_new_settings(
             sfx, data={'trapezoid_lambdas': 12,
                        'downstream_line_shape': 'trapezoidal'})
+        # keep the A and fs calibrated for the test glacier (an inversion
+        # starts from the defaults otherwise)
+        glen_a = gdir.settings['inversion_glen_a']
+        fs = gdir.settings['inversion_fs']
         inversion.prepare_for_inversion(gdir)
-        inversion.mass_conservation_inversion(gdir, settings_filesuffix=sfx)
+        inversion.mass_conservation_inversion(gdir, settings_filesuffix=sfx,
+                                              glen_a=glen_a, fs=fs)
         inversion.filter_inversion_output(gdir, settings_filesuffix=sfx)
         init_present_time_glacier(gdir, settings_filesuffix=sfx,
                                   input_filesuffix='', output_filesuffix='')
@@ -12980,8 +12993,6 @@ class TestSemiImplicitModel:
         assert is_tri.sum() > 10
         assert np.all(fl._w0_m[is_tri] > 0)
 
-        glen_a = gdir.settings['inversion_glen_a']
-        fs = gdir.settings['inversion_fs']
         mb = massbalance.ConstantMassBalance(gdir, y0=1930)
         vols = []
         for model_class in [SemiImplicitModel, FluxBasedModel]:

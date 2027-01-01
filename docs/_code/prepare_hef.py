@@ -36,7 +36,7 @@ tasks.catchment_width_correction(gdir)
 tasks.compute_downstream_line(gdir)
 tasks.compute_downstream_bedshape(gdir)
 cfg.PARAMS['baseline_climate'] = 'HISTALP'
-cfg.PARAMS['prcp_fac'] = 2.5
+cfg.PARAMS['prcp_fac_default'] = 2.5
 tasks.process_histalp_data(gdir)
 tasks.mb_calibration_from_wgms_mb(gdir)
 
