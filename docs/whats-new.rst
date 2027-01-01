@@ -579,6 +579,21 @@ Enhancements
 Bug fixes
 ~~~~~~~~~
 
+- The ``FluxBasedModel`` created mass where the ice flow asked for more ice
+  than a grid point has: the negative section was set to zero. The typical
+  case is a step in the bed (real, or a DEM artefact), with an ice free grid
+  point above the step and ice below it: the model took ice out of the
+  empty grid point for ever. In the "cliff" case of the test suite
+  (``test_numerics.py``) the volume was 66 % too large. The model now limits
+  the flux to the ice available at the grid point, and gives the same
+  volume as the mass conserving ``MUSCLSuperBeeModel`` there (within
+  0.03 %). Glaciers where the section never became negative are not
+  affected; the check costs about 3 % of run time. Where the limiter acts,
+  runs can get much slower (6 times in the cliff case, 28 times on
+  RGI60-05.02621 with centerlines): the created ice used to fill the step,
+  now the steep slope stays and keeps the time step small. The
+  ``SemiImplicitModel`` still has this problem.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - ``PARAMS['task_timeout']`` did not work - it's now fixed (:pull:`2103`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - With 12 monthly values for ``temp_bias`` or ``prcp_fac``, the
