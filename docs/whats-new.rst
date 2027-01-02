@@ -586,6 +586,9 @@ Bug fixes
   runs can get much slower: the created ice used to fill the step,
   now the steep slope stays and keeps the time step small (:pull:`2104`). 
   By `Fabien Maussion <https://github.com/fmaussion>`_
+- ``SemiImplicitModel`` now conserves mass at bed steps too, with the same
+  flux limiter as ``FluxBasedModel``. The check costs about 5 % of run time.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - ``PARAMS['task_timeout']`` did not work - it's now fixed (:pull:`2103`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - With 12 monthly values for ``temp_bias`` or ``prcp_fac``, the
