@@ -3085,7 +3085,8 @@ class SemiImplicitModel(FlowlineModel):
 
         # prepare rhs
         smb = self.get_mb(surface_h, self.yr, fl_id=0, fls=self.fls)
-        rhs = thick + smb * dt + dt / width * (b_corr[:-1] - b_corr[1:]) / dx
+        source = smb * dt
+        rhs = thick + source + dt / width * (b_corr[:-1] - b_corr[1:]) / dx
 
         # Upstream flux gate (Neumann BC) which adds ice in the upper
         # boundary q_in is m3/s of ice. Like in the FluxBasedModel
@@ -3097,6 +3098,7 @@ class SemiImplicitModel(FlowlineModel):
             self._flux_gate_current_m3s = q_in
             self.flux_gate_m3_since_y0 += q_in * dt
             if q_in != 0.0:
+                source[0] += dt * q_in / (width[0] * dx)
                 rhs[0] += dt * q_in / (width[0] * dx)
 
         # this strips scipy.linalg.solve_banded to our use case and removes
@@ -3108,6 +3110,34 @@ class SemiImplicitModel(FlowlineModel):
               overwrite_d=True,
               overwrite_du=True,
               overwrite_b=True)
+
+        # Flux limiter: a grid point cannot give more ice than it has.
+        # Without it the thickness becomes negative and is clipped to zero
+        # below, which creates mass (see the FluxBasedModel for the typical
+        # case, a step in the bed). The thickness can also be negative
+        # because of the mass balance (melt where there is no ice): this is
+        # not our concern here, so we check the change by the ice flow only.
+        if (rhs - source).min() < -1e-10:
+            # The fluxes (m3 s-1) between the grid points which belong to
+            # the solution of the system above: the new thickness is
+            # thick + source + dt / (width * dx) * (q[:-1] - q[1:])
+            q = b_corr.copy()
+            q[1:-1] -= d_stag[1:-1] * (rhs[1:] - rhs[:-1]) / dx
+            # the ice each grid point can give: what it has, plus what it
+            # gets in this step (accumulation, flux gate)
+            avail = (thick + utils.clip_min(source, 0)) * width * dx / dt
+            # what leaves each grid point, to the right and to the left
+            out = utils.clip_min(q[1:], 0) + utils.clip_min(-q[:-1], 0)
+            too_much = out > avail
+            fac = np.ones(fl.nx)
+            fac[too_much] = avail[too_much] / out[too_much]
+            # (views: this changes q)
+            right = q[1:]
+            left = q[:-1]
+            right[right > 0] *= fac[right > 0]
+            left[left < 0] *= fac[left < 0]
+            rhs = thick + source + dt / (width * dx) * (q[:-1] - q[1:])
+
         fl.thick = utils.clip_min(rhs, 0)
 
         # the old implementation using solve_banded looks like this:

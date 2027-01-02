@@ -351,25 +351,26 @@ class TestIdealisedCases:
     @pytest.mark.slow
     def test_ice_below_bed_step_conserves_mass(self):
         # Ice only below a bed step, with its surface lower than the bed
-        # above the step. The FluxBasedModel used to take ice out of the ice
-        # free grid point above the step (positive staggered thickness, steep
-        # surface slope), which created mass.
+        # above the step. The FluxBasedModel and the SemiImplicitModel used
+        # to take ice out of the ice free grid point above the step (positive
+        # staggered thickness, steep surface slope), which created mass.
         nx = 30
         bed_h = np.linspace(3000, 2710, nx)
         bed_h[5:] -= 150
         thick = np.zeros(nx)
         thick[5:10] = 80.
-        fl = flowline.RectangularBedFlowline(dx=1., map_dx=100.,
-                                             surface_h=bed_h + thick,
-                                             bed_h=bed_h,
-                                             widths=np.full(nx, 3.))
-        model = FluxBasedModel([fl], mb_model=ScalarMassBalance(), y0=0.)
-        vol = model.volume_m3
-        for yr in [1, 10, 100]:
-            model.run_until(yr)
-            np.testing.assert_allclose(model.volume_m3, vol, rtol=1e-10)
-        # and nothing went up the step
-        assert np.all(model.fls[0].thick[:5] == 0)
+        for model_class in [FluxBasedModel, SemiImplicitModel]:
+            fl = flowline.RectangularBedFlowline(dx=1., map_dx=100.,
+                                                 surface_h=bed_h + thick,
+                                                 bed_h=bed_h,
+                                                 widths=np.full(nx, 3.))
+            model = model_class([fl], mb_model=ScalarMassBalance(), y0=0.)
+            vol = model.volume_m3
+            for yr in [1, 10, 100]:
+                model.run_until(yr)
+                np.testing.assert_allclose(model.volume_m3, vol, rtol=1e-10)
+            # and nothing went up the step
+            assert np.all(model.fls[0].thick[:5] == 0)
 
     def test_cliff(self):
         """ a test case for mass conservation in the flowline models
@@ -438,21 +439,22 @@ class TestIdealisedCases:
                         'Implicit'], loc=3)
             plt.show()
 
-        # OK, so basically, Alex's tests below show that the Karthaus and
-        # SemiImplicit models are wrong and produce too much mass. There is
+        # OK, so basically, Alex's tests below show that the Karthaus
+        # model is wrong and produces too much mass. There is
         # also another more trivial issue with the computation of the
         # length, I added a "to do" in the code.
 
-        # The FluxBasedModel has a flux limiter and conserves mass: same
-        # volume as the MUSCL-SuperBee model, at all times
-        np.testing.assert_allclose(volume[1][-1], volume[2][-1], rtol=1e-3)
-        assert utils.rmsd(volume[1], volume[2]) < 1e-3
+        # The FluxBasedModel and the SemiImplicitModel have a flux limiter
+        # and conserve mass: same volume as the MUSCL-SuperBee model, at
+        # all times
+        for i in [1, 3]:
+            np.testing.assert_allclose(volume[i][-1], volume[2][-1],
+                                       rtol=1e-3)
+            assert utils.rmsd(volume[i], volume[2]) < 1e-3
 
         # Unit-testing perspective:
-        # "verify" that indeed the other models are wrong of more than 50%
-        assert volume[3][-1] > volume[2][-1] * 1.5
-        # Karthaus is even worse
-        assert volume[0][-1] > volume[3][-1]
+        # "verify" that indeed Karthaus is wrong of more than 50%
+        assert volume[0][-1] > volume[2][-1] * 1.5
 
         if False:  # pragma: no cover
             # TODO: this will always fail so ignore it for now
