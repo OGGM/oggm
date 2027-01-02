@@ -2,6 +2,7 @@
 
 A number of globals are defined here to be available everywhere.
 """
+import copy
 import logging
 import os
 import shutil
@@ -28,6 +29,22 @@ except ImportError:
     pass
 
 from oggm.exceptions import InvalidParamsError
+
+# Add a custom logging level - just for us. This is done at import and not in
+# set_logging_config(), so that `log.workflow` is available in all processes
+# (multiprocessing workers which are not forked only import the module)
+logging.addLevelName(45, 'WORKFLOW')
+logging.WORKFLOW = 45
+
+
+def _log_workflow(self, message, *args, **kws):
+    """Standard log message with a custom level."""
+    if self.isEnabledFor(45):
+        # Yes, logger takes its '*args' as 'args'.
+        self._log(45, message, args, **kws)
+
+
+logging.Logger.workflow = _log_workflow
 
 # Local logger
 log = logging.getLogger(__name__)
@@ -160,6 +177,18 @@ class ParamsLoggingDict(ResettingOrderedDict):
                           stacklevel=2)
             return self[DEPRECATED_PARAM_NAMES[key]]
         raise KeyError(key)
+
+    def __deepcopy__(self, memo):
+        # The default would set the keys one by one with __setitem__: each of
+        # them would be logged as a new parameter, and the multiprocessing
+        # pool would be reset. This happens often: the model and its settings
+        # are copied at each iteration of the dynamic spinup
+        new = type(self)()
+        memo[id(self)] = new
+        for k, v in self.items():
+            OrderedDict.__setitem__(new, k, copy.deepcopy(v, memo))
+        new.do_log = self.do_log
+        return new
 
     def _log_param_change(self, key, value):
 
@@ -542,18 +571,6 @@ def set_logging_config(logging_level='INFO'):
         to `None` is equivalent to `'CRITICAL'`, i.e. no log output will be
         generated.
     """
-
-    # Add a custom level - just for us
-    logging.addLevelName(45, 'WORKFLOW')
-
-    def workflow(self, message, *args, **kws):
-        """Standard log message with a custom level."""
-        if self.isEnabledFor(45):
-            # Yes, logger takes its '*args' as 'args'.
-            self._log(45, message, args, **kws)
-
-    logging.WORKFLOW = 45
-    logging.Logger.workflow = workflow
 
     # Remove all handlers associated with the root logger object.
     for handler in logging.root.handlers[:]:

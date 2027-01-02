@@ -122,6 +122,15 @@ def _download_lock_type(gdir):
     return type(utils.get_lock()).__name__
 
 
+@utils.entity_task(logging.getLogger(__name__))
+def _task_logging(gdir):
+    """Dummy task which logs, and returns the logging level of its process."""
+    log = logging.getLogger(__name__)
+    log.info('info message from a worker')
+    log.workflow('workflow message from a worker')
+    return logging.getLogger().level
+
+
 # module-level so they can be pickled and sent to multiprocessing workers
 @utils.entity_task(logging.getLogger(__name__), workflow_return_value=False)
 def _task_with_costly_return(gdir):
@@ -1405,6 +1414,28 @@ class TestInitialize:
         assert cfg.INTERSECTS_GDF is None
 
 
+def test_deepcopy_params_does_not_log(monkeypatch):
+    # the dynamic spinup copies the model, and cfg.PARAMS with its settings
+    import copy
+    cfg.initialize()
+    messages = []
+    monkeypatch.setattr(logging.Logger, 'workflow',
+                        lambda self, msg, *args: messages.append(msg))
+    monkeypatch.setattr(cfg, 'CONFIG_MODIFIED', False)
+
+    params = copy.deepcopy(cfg.PARAMS)
+    assert messages == []
+    assert not cfg.CONFIG_MODIFIED
+    assert type(params) is type(cfg.PARAMS)
+    assert dict(params) == dict(cfg.PARAMS)
+
+    # the copy is independent, and still logs the changes
+    params['by_bin_dx'].append(1)
+    assert params['by_bin_dx'] != cfg.PARAMS['by_bin_dx']
+    params['border'] = cfg.PARAMS['border'] + 1
+    assert len(messages) == 1
+
+
 def test_unpack_config_keeps_shared_dicts():
     # A new pool worker must not empty the dicts it shares with the workers
     # already running: they would fail on a key they just checked (seen as
@@ -1694,6 +1725,29 @@ class TestWorkflowTools:
         gdir = self.hef_gdir
         out = workflow.execute_entity_task(_download_lock_type, [gdir, gdir])
         assert out == ['AcquirerProxy', 'AcquirerProxy']
+
+    @pytest.mark.parametrize('logging_level', ['WORKFLOW', 'INFO'])
+    def test_logging_in_spawned_workers(self, logging_level, capfd):
+        # spawned workers inherit nothing from the main process: log.workflow
+        # was missing there, as well as the logging level and format. Same
+        # for forkserver, the default on Linux since Python 3.14
+        cfg.initialize(logging_level=logging_level)
+        cfg.PARAMS['use_multiprocessing'] = True
+        cfg.PARAMS['mp_processes'] = 2
+        cfg.PARAMS['use_mp_spawn'] = True
+
+        gdir = self.hef_gdir
+        out = workflow.execute_entity_task(_task_logging, [gdir, gdir])
+        assert out == [getattr(logging, logging_level)] * 2
+        # wait for the workers to exit
+        workflow.reset_multiprocessing()
+
+        err = capfd.readouterr().err
+        # with the name of the logger, i.e. in the OGGM format
+        name = _task_logging.__module__
+        assert err.count(f': {name}: workflow message from a worker') == 2
+        n_info = 2 if logging_level == 'INFO' else 0
+        assert err.count(f': {name}: info message from a worker') == n_info
 
     def test_workflow_return_value(self):
         # tasks flagged with workflow_return_value=False must not have their
