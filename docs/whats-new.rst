@@ -579,6 +579,13 @@ Enhancements
 Bug fixes
 ~~~~~~~~~
 
+- ``FluxBasedModel`` is now better at conserving mass (was a known issue).
+  The model now limits the flux to the ice available at the grid point, and gives 
+  the same volume as the mass conserving ``MUSCLSuperBeeModel`` there, 
+  The check costs about 3 % of run time. Where the limiter acts,
+  runs can get much slower: the created ice used to fill the step,
+  now the steep slope stays and keeps the time step small (:pull:`2104`). 
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - ``PARAMS['task_timeout']`` did not work - it's now fixed (:pull:`2103`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - With 12 monthly values for ``temp_bias`` or ``prcp_fac``, the

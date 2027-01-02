@@ -2426,6 +2426,32 @@ class FluxBasedModel(FlowlineModel):
             if is_trib:
                 flx_stag = flx_stag[:-1]
 
+            # Change of the section by the ice flow
+            section = fl.section
+            flux_div = (flx_stag[0:-1] - flx_stag[1:]) * dt / dx
+
+            # Flux limiter: a grid point cannot give more ice than it has.
+            # Without it the section becomes negative and is clipped to zero
+            # below, which creates mass. Typical case: an ice free grid
+            # point above a bed step, with ice below the step. The staggered
+            # thickness (the average) is positive and the surface slope is
+            # steep, so ice "flows" out of the empty grid point.
+            new_section = section + flux_div
+            if new_section.min() < 0:
+                # what leaves each grid point, to the right and to the left
+                out = (utils.clip_min(flx_stag[1:], 0) +
+                       utils.clip_min(-flx_stag[:-1], 0)) * dt / dx
+                too_much = out > section
+                fac = np.ones(fl.nx)
+                fac[too_much] = section[too_much] / out[too_much]
+                # (views: this changes flx_stag)
+                right = flx_stag[1:]
+                left = flx_stag[:-1]
+                right[right > 0] *= fac[right > 0]
+                left[left < 0] *= fac[left < 0]
+                flux_div = (flx_stag[0:-1] - flx_stag[1:]) * dt / dx
+                new_section = section + flux_div
+
             # Mass balance
             widths = fl.widths_m
             mb = mbs[fl_id]
@@ -2433,8 +2459,7 @@ class FluxBasedModel(FlowlineModel):
             mb = dt * mb * np.where((mb > 0.) & (widths == 0), 10., widths)
 
             # Update section with ice flow and mass balance
-            new_section = (fl.section + (flx_stag[0:-1] - flx_stag[1:])*dt/dx +
-                           trib_flux*dt/dx + mb)
+            new_section = new_section + trib_flux*dt/dx + mb
 
             # Keep positive values only and store
             fl.section = utils.clip_min(new_section, 0)
