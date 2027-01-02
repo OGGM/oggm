@@ -588,6 +588,8 @@ Bug fixes
   By `Fabien Maussion <https://github.com/fmaussion>`_
 - ``PARAMS['task_timeout']`` did not work - it's now fixed (:pull:`2103`).
   By `Fabien Maussion <https://github.com/fmaussion>`_
+- Fixed logging with py3.14 and dynamic spinup.
+  By `Fabien Maussion <https://github.com/fmaussion>`_
 - With 12 monthly values for ``temp_bias`` or ``prcp_fac``, the
   ``DailyTIModel`` repeated the 12 values along the days instead of using
   the value of the month of each day (and raised an error if the number of

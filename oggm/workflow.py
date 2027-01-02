@@ -60,7 +60,10 @@ _mp_manager = None
 _mp_pool = None
 
 
-def _init_pool_globals(_cfg_contents, global_lock):
+def _init_pool_globals(_cfg_contents, global_lock, logging_level=None):
+    if logging_level is not None:
+        cfg.set_logging_config()
+        logging.getLogger().setLevel(logging_level)
     cfg.unpack_config(_cfg_contents, pool_worker=True)
     utils.set_lock(global_lock)
 
@@ -93,9 +96,16 @@ def init_mp_pool(reset=False):
 
     global_lock = _mp_manager.Lock()
 
+    # Forked workers inherit the logging setup of the main process (including
+    # handlers added by the user). The others (spawn, and forkserver which is
+    # the default on Linux since Python 3.14) start without any.
+    logging_level = None
+    if mp.get_start_method() != 'fork':
+        logging_level = logging.getLogger().level
+
     mpp = cfg.PARAMS['mp_processes']
     _mp_pool = mp.Pool(mpp, initializer=_init_pool_globals,
-                       initargs=(cfg_contents, global_lock))
+                       initargs=(cfg_contents, global_lock, logging_level))
     return _mp_pool
 
 
